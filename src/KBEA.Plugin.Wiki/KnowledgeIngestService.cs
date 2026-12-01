@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 
 namespace KBEA.Core.Knowledge;
@@ -64,9 +65,12 @@ public sealed class KnowledgeIngestService : IWikiOperations
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var entry = kind == MetadataJobKind.Basic
-                    ? ProcessFile(file, root, manifest, existing, liveHashes)
-                    : ProcessFileForLayer(file, root, manifest, existing, liveHashes, kind);
+                var entry = kind switch
+                {
+                    MetadataJobKind.Basic => ProcessFile(file, root, manifest, existing, liveHashes),
+                    MetadataJobKind.Semantic => ProcessFileForSemantic(file, root, manifest, existing, liveHashes),
+                    _ => ProcessFileForLayer(file, root, manifest, existing, liveHashes, kind)
+                };
                 if (entry is not null)
                 {
                     entries.Add(entry);
@@ -108,6 +112,10 @@ public sealed class KnowledgeIngestService : IWikiOperations
         report.Scanned = entries.Count;
         layerProgress?.Report(new LayerProgress("扫描完成", total, total));
         ReportPluginProgress(pluginHits, pluginProgress, "扫描完成", total, total);
+
+        // 专题层：并发生成 LLM 语义摘要（Ollama 等本地模型；单文件失败保留机械摘要，不中断）
+        if (kind == MetadataJobKind.Semantic)
+            GenerateSemanticSummaries(entries, progress, layerProgress, cancellationToken);
 
         // 版本聚类
         progress?.Report($"正在聚类版本谱系（{entries.Count} 个文件）…");
@@ -335,6 +343,159 @@ public sealed class KnowledgeIngestService : IWikiOperations
         return entry;
     }
 
+    /// <summary>可读文本扩展名白名单：这些格式读正文开头交给 LLM 概括；其余格式仅凭结构化事实概括。</summary>
+    private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".md", ".mdx", ".txt", ".log", ".csv", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg",
+        ".html", ".htm", ".css", ".sql", ".sh", ".bat", ".ps1",
+        ".cs", ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp"
+    };
+
+    /// <summary>专题层：为文件准备语义摘要输入。hash 未变且已有摘要时幂等跳过（不重复调用 LLM）。</summary>
+    private CatalogEntry? ProcessFileForSemantic(string filePath, string root, KbManifest manifest,
+        Dictionary<string, CatalogEntry> existing, HashSet<string> liveHashes)
+    {
+        var info = new FileInfo(filePath);
+        if (!info.Exists) return null;
+
+        var extension = info.Extension.ToLowerInvariant();
+        if (manifest.ExcludeExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase)) return null;
+
+        var hash = ComputeSha256(filePath);
+        liveHashes.Add(hash);
+        if (!existing.TryGetValue(hash, out var baseEntry)) return null;
+
+        var relative = Path.GetRelativePath(root, filePath).Replace('/', '\\');
+        var entry = new CatalogEntry
+        {
+            Id = baseEntry.Id,
+            Paths = baseEntry.Paths.Count > 0 ? [.. baseEntry.Paths] : [relative],
+            Format = baseEntry.Format,
+            Size = baseEntry.Size,
+            Mtime = baseEntry.Mtime,
+            Tags = [.. baseEntry.Tags],
+            Facts = new Dictionary<string, double>(baseEntry.Facts),
+            Properties = new Dictionary<string, string>(baseEntry.Properties),
+            Entities = [.. baseEntry.Entities],
+            Concepts = [.. baseEntry.Concepts],
+            Related = [.. baseEntry.Related],
+            ClusterId = baseEntry.ClusterId,
+            DescribeRef = baseEntry.DescribeRef,
+            GeneratedAt = baseEntry.GeneratedAt,
+            Generator = baseEntry.Generator,
+            PluginState = baseEntry.PluginState
+        };
+
+        // 幂等：内容未变且上一轮已生成过摘要，直接沿用
+        if (entry.Properties.ContainsKey("kb_summary")) return entry;
+
+        var preview = TryReadTextPreview(filePath);
+        entry.Properties["__summary_input"] = preview is not null
+            ? $"正文开头：\n{preview}"
+            : "补充说明：该文件无可直接读取的正文，请依据上述结构化事实概括。";
+        return entry;
+    }
+
+    /// <summary>并发生成 LLM 语义摘要（并发 4，适配本地 Ollama）；未配置端点或调用失败时保留机械摘要。</summary>
+    private static void GenerateSemanticSummaries(List<CatalogEntry> entries,
+        IProgress<string>? progress, IProgress<LayerProgress>? layerProgress, CancellationToken ct)
+    {
+        // 临时属性不入库：无论成败都先摘除
+        var pending = entries.Where(e => e.Properties.ContainsKey("__summary_input")).ToList();
+        foreach (var entry in entries)
+            entry.Properties.Remove("__summary_input");
+
+        var settings = LlmSettingsProvider.Current;
+        if (settings is null)
+        {
+            progress?.Report("未配置 LLM 端点，跳过语义摘要（设置 → 模型设置）");
+            return;
+        }
+        if (pending.Count == 0)
+        {
+            progress?.Report("所有文件均已具有语义摘要");
+            return;
+        }
+
+        progress?.Report($"正在生成语义摘要（{pending.Count} 个文件，模型 {settings.Model}）…");
+        layerProgress?.Report(new LayerProgress("语义摘要", 0, pending.Count));
+        var done = 0;
+        using var gate = new SemaphoreSlim(4);
+        var tasks = pending.Select(async entry =>
+        {
+            try
+            {
+                await gate.WaitAsync(ct);
+                var input = entry.Properties.TryGetValue("__summary_input", out var value) ? value : string.Empty;
+                var summary = await LlmClient.ChatAsync(
+                    settings.Endpoint, settings.Token, settings.Model,
+                    BuildSummaryPrompt(entry, input), maxTokens: 0, ct);
+                if (!string.IsNullOrWhiteSpace(summary))
+                {
+                    entry.Properties["kb_summary"] = summary.Trim();
+                    entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
+                    entry.Generator = $"semantic+llm:{settings.Model}";
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                // 单文件失败保留机械摘要，不中断整体
+            }
+            finally
+            {
+                var count = Interlocked.Increment(ref done);
+                if (count % 10 == 0 || count == pending.Count)
+                {
+                    layerProgress?.Report(new LayerProgress("语义摘要", count, pending.Count));
+                    progress?.Report($"语义摘要 {count}/{pending.Count}…");
+                }
+            }
+        }).ToArray();
+        Task.WaitAll(tasks, ct);
+
+        var generated = entries.Count(e => e.Properties.ContainsKey("kb_summary"));
+        progress?.Report($"语义摘要完成：{generated}/{entries.Count} 个文件已生成");
+        layerProgress?.Report(new LayerProgress("语义摘要完成", pending.Count, pending.Count));
+    }
+
+    /// <summary>组装语义摘要 prompt：机械事实 + 类型要点 + 正文开头。</summary>
+    private static string BuildSummaryPrompt(CatalogEntry entry, string input)
+    {
+        var facts = entry.Facts.Count > 0
+            ? string.Join("，", entry.Facts.Select(f => $"{f.Key}={f.Value:0.##}"))
+            : "无";
+        entry.Properties.TryGetValue("type_highlights", out var highlights);
+        return $"""
+            你是知识库整理助手。请用 2-3 句中文概括下面这份文件的用途与内容要点。
+            要求：直接输出摘要正文，不要列表、不要标题、不要客套话。
+            文件名：{Path.GetFileName(entry.PrimaryPath)}
+            格式：{entry.Format}
+            结构化事实：{facts}
+            类型要点：{(string.IsNullOrWhiteSpace(highlights) ? "无" : highlights)}
+            {input}
+            """;
+    }
+
+    /// <summary>读取文本类文件的正文开头（≤4KB，最多 60 行）；非文本或读取失败返回 null。</summary>
+    private static string? TryReadTextPreview(string filePath)
+    {
+        if (!TextExtensions.Contains(Path.GetExtension(filePath))) return null;
+        try
+        {
+            using var stream = File.OpenRead(filePath);
+            var buffer = new byte[4096];
+            var read = stream.Read(buffer, 0, buffer.Length);
+            var text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+            return string.Join('\n', lines.Take(60));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>把各插件的覆盖情况上报给调用方（面板按 plugin 展示构建情况）。</summary>
     private static void ReportPluginProgress(
         Dictionary<string, (int Count, PluginProgress Info)> pluginHits,
@@ -405,6 +566,15 @@ public sealed class KnowledgeIngestService : IWikiOperations
             builder.AppendLine();
             foreach (var line in highlights.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 builder.AppendLine($"- {line}");
+        }
+
+        // 专题层产出的 LLM 语义摘要
+        if (entry.Properties.TryGetValue("kb_summary", out var llmSummary) && !string.IsNullOrWhiteSpace(llmSummary))
+        {
+            builder.AppendLine();
+            builder.AppendLine("## 语义摘要");
+            builder.AppendLine();
+            builder.AppendLine(llmSummary);
         }
 
         var tags = entry.Tags.Where(t => !t.StartsWith("size/", StringComparison.Ordinal)).ToArray();

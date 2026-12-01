@@ -46,6 +46,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _isAssistantOpen;
     private bool _disposed;
     private readonly TeamShareService _team;
+    private readonly McpServerService _mcp;
     private PluginHostService? _pluginHost;
 
     public MainViewModel(WorkspaceStore store, FileBrowserService files, PluginCatalog plugins, IDialogService dialogs, WorkerClient worker)
@@ -56,6 +57,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _dialogs = dialogs;
         _worker = worker;
         _configuration = store.Load();
+        // LLM 摘要设置进程内快照（取第一个端点 + 默认模型名；设置保存时刷新）
+        var llmEndpoint = _configuration.LlmEndpoints.FirstOrDefault();
+        KBEA.Core.Models.LlmSettingsProvider.Update(llmEndpoint is null
+            ? null
+            : new KBEA.Core.Models.LlmSettings(llmEndpoint.Endpoint, llmEndpoint.Token, _configuration.LlmModel));
+        KBEA.Core.Models.LlmClient.Log = message => DiagLog.Write(message);
+        // 内嵌 MCP 只读服务（127.0.0.1，供 Claude/Cursor 等接入；开关与端口在设置 → 组织与共享）
+        _mcp = new McpServerService();
+        _mcp.Start(() => _configuration);
         _team = new TeamShareService(
             id => _configuration.Spaces.FirstOrDefault(s => s.Id == id),
             () => new TeamShareService.TeamSettings(_configuration.TeamCacheLimitGb, _configuration.TeamSyncIntervalMinutes, _configuration.TeamServicePort),
@@ -864,6 +874,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                         metadata.IndexFiles();
                         _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Basic, "space-created");
                         _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Type, "space-created");
+                        _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Semantic, "space-created");
                         Application.Current?.Dispatcher.BeginInvoke(() =>
                             GlobalStatus = $"空间“{space.Name}”元数据已就绪。");
                         return;

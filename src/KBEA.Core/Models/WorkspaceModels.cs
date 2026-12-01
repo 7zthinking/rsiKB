@@ -27,6 +27,18 @@ public sealed class AppConfiguration
     /// <summary>团队共享服务起始端口（被占用时自动向后尝试）。</summary>
     public int TeamServicePort { get; set; } = 52235;
 
+    // ---- LLM / AI 接入（模型设置页） ----
+    /// <summary>默认模型名（语义摘要等 AI 功能使用，如 qwen3.5:4b）。</summary>
+    public string LlmModel { get; set; } = "qwen3.5:4b";
+
+    // ---- MCP 只读服务（AI 接入；改动重启后生效） ----
+    /// <summary>是否启用内嵌 MCP 服务端（127.0.0.1 只读，供 Claude/Cursor 等接入）。</summary>
+    public bool McpEnabled { get; set; } = true;
+    /// <summary>MCP 服务端口（Streamable HTTP，路径 /mcp）。</summary>
+    public int McpPort { get; set; } = 52245;
+    /// <summary>访问令牌（空 = 不校验；非空时要求 Authorization: Bearer）。</summary>
+    public string McpToken { get; set; } = string.Empty;
+
     /// <summary>旧结构（空间装目录），仅用于一次性迁移；迁移完成后会被清空。</summary>
     public List<WorkspaceDefinition> Workspaces { get; set; } = [];
 

@@ -55,11 +55,16 @@ public sealed class KnowledgeSearchService
         public string VersionRole { get; set; } = string.Empty;
         public double Score { get; set; }
 
+        /// <summary>专题层生成的 LLM 语义摘要（未生成时为 null，回落到机械摘要行）。</summary>
+        public string? LlmSummary { get; init; }
+
         /// <summary>同簇的其他版本（折叠展示用）。</summary>
         public List<SearchHit> Siblings { get; set; } = [];
 
-        /// <summary>结果摘要行，如 "type/howto · 30页 · 2026-08 · 简化版"。</summary>
-        public string Summary => string.Join(" · ", BuildSummaryParts());
+        /// <summary>结果摘要行：优先 LLM 语义摘要，否则拼接机械信息（如 "type/howto · 30页 · 2026-08 · 简化版"）。</summary>
+        public string Summary => string.IsNullOrWhiteSpace(LlmSummary)
+            ? string.Join(" · ", BuildSummaryParts())
+            : LlmSummary;
 
         private IEnumerable<string> BuildSummaryParts()
         {
@@ -365,7 +370,9 @@ public sealed class KnowledgeSearchService
             Facts = new Dictionary<string, double>(entry.Facts),
             ClusterId = entry.ClusterId,
             VersionRole = versionRole,
-            Score = score
+            Score = score,
+            LlmSummary = entry.Properties.TryGetValue("kb_summary", out var llmSummary)
+                && !string.IsNullOrWhiteSpace(llmSummary) ? llmSummary : null
         };
     }
 
