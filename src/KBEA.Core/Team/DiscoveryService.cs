@@ -216,7 +216,9 @@ public sealed class DiscoveryService : IDisposable
             IPAddress? address = null;
             var isGoodbye = false;
 
-            foreach (var answer in message.Answers)
+            // 实测（Makaretu.Dns.Multicast 0.27）：标准应答 Answers 区只有 PTR，SRV/TXT/A 全在
+            // AdditionalRecords 区——只遍历 Answers 会把所有 peer 过滤掉（0 条应答、永远发现不了对方的根因）
+            foreach (var answer in message.Answers.Concat(message.AdditionalRecords))
             {
                 switch (answer)
                 {
