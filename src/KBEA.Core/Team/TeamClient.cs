@@ -160,15 +160,40 @@ public sealed class TeamClient
         }
     }
 
+    /// <summary>HTTPS 握手失败过的对端机器码缓存：降级 HTTP 后不再对同一对端反复撞 TLS 超时。</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> HttpsBroken = new();
+
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, PeerInfo peer, string path,
         HttpContent? content = null, CancellationToken token = default)
     {
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
-        using var request = new HttpRequestMessage(method, peer.BaseUrl + path);
-        request.Headers.Add("X-KBEA-Mc", _identity.MachineCode);
+        var signature = _identity.Sign(MachineIdentity.SignaturePayload(_identity.MachineCode, timestamp, method.Method, path));
+        // 优先 HTTPS（公钥钉扎防中间人）；该对端 TLS 曾失败则直接走 HTTP
+        var url = peer.HttpsPort > 0 && !HttpsBroken.ContainsKey(peer.MachineCode)
+            ? $"https://{peer.Ip}:{peer.HttpsPort}"
+            : $"http://{peer.Ip}:{peer.Port}";
+        try
+        {
+            return await SendOnce(url + path, method, timestamp, _identity.MachineCode, signature, content, token)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when ((ex is HttpRequestException or IOException)
+            && url.StartsWith("https", StringComparison.Ordinal))
+        {
+            // HTTPS（自签证书 TLS）握手/传输失败 → 降级 HTTP 重试一次（签名只含 path，与 host 无关，直接复用）
+            HttpsBroken.TryAdd(peer.MachineCode, 0);
+            return await SendOnce($"http://{peer.Ip}:{peer.Port}{path}", method, timestamp, _identity.MachineCode,
+                signature, content, token).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<HttpResponseMessage> SendOnce(string url, HttpMethod method, string timestamp,
+        string machineCode, string signature, HttpContent? content, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(method, url);
+        request.Headers.Add("X-KBEA-Mc", machineCode);
         request.Headers.Add("X-KBEA-Ts", timestamp);
-        request.Headers.Add("X-KBEA-Sig",
-            _identity.Sign(MachineIdentity.SignaturePayload(_identity.MachineCode, timestamp, method.Method, path)));
+        request.Headers.Add("X-KBEA-Sig", signature);
         if (content is not null) request.Content = content;
         return await Http.SendAsync(request, token).ConfigureAwait(false);
     }

@@ -164,12 +164,32 @@ public sealed class MachineIdentity
     /// 导出身份自签证书（CN=RSI-xxxxxxxx，NotAfter 10 年）。
     /// 证书公钥 == 身份公钥 → 客户端可按成员表公钥钉扎（TeamTrustStore），无需 CA 链。
     /// CreateSelfSigned 在 Windows 上产生 ephemeral 私钥，导出 PFX 重建以兼容 Kestrel 绑定。
+    /// 必须带 Server Authentication EKU 与 DigitalSignature KeyUsage：Windows schannel
+    /// （curl 与 .NET SslStream 同源）作 TLS 服务端时强校验 EKU，缺失直接
+    /// SEC_E_INTERNAL_ERROR 握手失败（Linux OpenSSL 不校验所以只在这类系统上暴露）。
     /// </summary>
     public X509Certificate2 ExportIdentityCertificate()
     {
         var request = new CertificateRequest($"CN={DisplayCode}", _key!, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyAgreement, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new("1.3.6.1.5.5.7.3.1") /* Server Authentication */ }, true));
         using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-        return new X509Certificate2(ephemeral.Export(X509ContentType.Pfx));
+        // PFX 落盘再以 DefaultKeySet|PersistKeySet 导入：ephemeral 私钥（内存构造）在 schannel
+        // 服务端握手时 SignHash 失败 → SEC_E_INTERNAL_ERROR；持久化私钥句柄后才可用
+        var pfxPath = Path.Combine(Path.GetTempPath(), $"kbea-identity-{Guid.NewGuid():N}.pfx");
+        try
+        {
+            File.WriteAllBytes(pfxPath, ephemeral.Export(X509ContentType.Pfx));
+            return new X509Certificate2(pfxPath, string.Empty,
+                X509KeyStorageFlags.DefaultKeySet | X509KeyStorageFlags.PersistKeySet);
+        }
+        finally
+        {
+            try { File.Delete(pfxPath); } catch (IOException) { }
+        }
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
