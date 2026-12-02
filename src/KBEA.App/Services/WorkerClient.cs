@@ -61,6 +61,15 @@ public sealed class WorkerClient : IDisposable
     {
         if (IsWorkerRunning) return true;
 
+        // 上一次 App 退出后 Worker 仍在运行（常驻设计）：按进程名复用已有实例，
+        // 避免拉起双 Worker 抢 MCP 服务端口与任务队列
+        var existing = Process.GetProcessesByName("KBEA.Worker").FirstOrDefault(p => !p.HasExited);
+        if (existing is not null)
+        {
+            _worker = existing;
+            return true;
+        }
+
         var path = ResolveWorkerPath();
         if (path is null) return false;
 
@@ -114,6 +123,48 @@ public sealed class WorkerClient : IDisposable
 
     /// <summary>清理历史任务记录。</summary>
     public void Cleanup() => _jobs.Cleanup();
+
+    /// <summary>
+    /// 重启后台服务进程（设置页「重启后台服务」）：Kill 全部 KBEA.Worker → 重新拉起。
+    /// 静态实现以便设置窗口直接调用（不依赖 MainViewModel 实例）。
+    /// </summary>
+    public static bool RestartWorker()
+    {
+        foreach (var process in Process.GetProcessesByName("KBEA.Worker"))
+        {
+            try
+            {
+                process.Kill();
+                process.WaitForExit(5000);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // 已退出/权限不足——继续尝试拉起
+            }
+        }
+        var path = ResolveWorkerPath();
+        if (path is null) return false;
+        try
+        {
+            var jobs = new MetadataJobStore();
+            jobs.Initialize();
+            var info = new ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+                WorkingDirectory = Path.GetDirectoryName(path)!
+            };
+            info.ArgumentList.Add("--db");
+            info.ArgumentList.Add(jobs.DatabasePath);
+            return Process.Start(info) is not null;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return false;
+        }
+    }
 
     public void Dispose()
     {

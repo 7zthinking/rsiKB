@@ -25,6 +25,7 @@
                     <ListBoxItem Content="Git 与凭证" Tag="git" />
                     <ListBoxItem Content="外观与行为" Tag="appearance" />
                     <ListBoxItem Content="模型设置" Tag="model" />
+                    <ListBoxItem Content="服务与进程" Tag="service" />
                     <ListBoxItem Content="组织与共享" Tag="organization" />
                     <ListBoxItem Content="插件管理" Tag="plugins" />
                     <ListBoxItem Content="关于我们" Tag="about" />

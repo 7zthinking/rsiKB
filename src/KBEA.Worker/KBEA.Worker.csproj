@@ -18,5 +18,8 @@
   <ItemGroup>
     <ProjectReference Include="..\KBEA.Core\KBEA.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
 
 </Project>

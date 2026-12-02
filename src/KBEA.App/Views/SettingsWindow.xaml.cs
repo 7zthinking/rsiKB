@@ -67,6 +67,7 @@ public partial class SettingsWindow : Window
         _panels["git"] = BuildGitPanel();
         _panels["appearance"] = BuildAppearancePanel();
         _panels["model"] = BuildModelPanel();
+        _panels["service"] = BuildServicePanel();
         _panels["organization"] = BuildOrganizationPanel(); // 已并入原「共享设置」内容
         _panels["plugins"] = BuildPluginsPanel();
         _panels["about"] = BuildAboutPanel();
@@ -1041,59 +1042,7 @@ public partial class SettingsWindow : Window
             nameof(AppConfiguration.TeamServicePort), dc,
             "文件服务起始端口（默认 52235），被占用时自动向后尝试 6 个。防火墙放行规则会按此端口添加。1–65535。"));
 
-        // ---- AI 接入 (MCP)：内嵌只读服务端，供 Claude/Cursor 等接入 ----
-        panel.Children.Add(new TextBlock
-        {
-            Text = "AI 接入 (MCP)",
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 16, 0, 8)
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = "内嵌只读 MCP 服务端（仅监听 127.0.0.1，隐私不出本机），供 Claude Desktop / Cursor / Cline 等 AI 工具直接检索本地知识库。开关与端口修改保存后重启应用生效。",
-            Foreground = (System.Windows.Media.Brush)FindResource("SecondaryTextBrush"),
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 8)
-        });
-        var mcpCheck = new CheckBox { Content = "启用 MCP 服务端", IsChecked = dc.McpEnabled, Margin = new Thickness(0, 0, 0, 8) };
-        mcpCheck.Checked += (_, _) => dc.McpEnabled = true;
-        mcpCheck.Unchecked += (_, _) => dc.McpEnabled = false;
-        panel.Children.Add(mcpCheck);
-
-        panel.Children.Add(MakeNumberRow("MCP 端口",
-            nameof(AppConfiguration.McpPort), dc,
-            "Streamable HTTP 监听端口（默认 52245），仅绑定本机回环地址。1–65535。"));
-
-        var mcpTokenBox = new TextBox
-        {
-            Text = dc.McpToken,
-            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
-            ToolTip = "访问令牌；留空表示不校验（本机自用可留空，多用户机器上建议设置）"
-        };
-        mcpTokenBox.TextChanged += (_, _) => dc.McpToken = mcpTokenBox.Text;
-        panel.Children.Add(MakeRow("访问令牌", mcpTokenBox));
-
-        var copyMcpBtn = new Button { Content = "复制接入配置 JSON", Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 8, 0, 0) };
-        copyMcpBtn.Click += (_, _) =>
-        {
-            var headers = string.IsNullOrWhiteSpace(dc.McpToken)
-                ? string.Empty
-                : $",\n      \"headers\": {{ \"Authorization\": \"Bearer {dc.McpToken}\" }}";
-            Clipboard.SetText(
-                "{\n" +
-                "  \"mcpServers\": {\n" +
-                "    \"rsiKB\": {\n" +
-                $"      \"url\": \"http://127.0.0.1:{dc.McpPort}/mcp\"{headers}\n" +
-                "    }\n" +
-                "  }\n" +
-                "}");
-            copyMcpBtn.Content = "已复制 ✓";
-            var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-            timer.Tick += (_, _) => { copyMcpBtn.Content = "复制接入配置 JSON"; timer.Stop(); };
-            timer.Start();
-        };
-        panel.Children.Add(copyMcpBtn);
+        // MCP 配置已整体迁至「服务与进程」面板（承载在 Worker 后台进程，状态/测试/代码段都在那里）
 
         // 共享开关说明区（预留，暂仅配置占位）
         var shareTip = new Border

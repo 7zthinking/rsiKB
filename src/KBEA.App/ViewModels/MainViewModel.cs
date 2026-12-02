@@ -46,7 +46,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _isAssistantOpen;
     private bool _disposed;
     private readonly TeamShareService _team;
-    private readonly McpServerService _mcp;
     private PluginHostService? _pluginHost;
 
     public MainViewModel(WorkspaceStore store, FileBrowserService files, PluginCatalog plugins, IDialogService dialogs, WorkerClient worker)
@@ -63,9 +62,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             ? null
             : new KBEA.Core.Models.LlmSettings(llmEndpoint.Endpoint, llmEndpoint.Token, _configuration.LlmModel));
         KBEA.Core.Models.LlmClient.Log = message => DiagLog.Write(message);
-        // 内嵌 MCP 只读服务（127.0.0.1，供 Claude/Cursor 等接入；开关与端口在设置 → 组织与共享）
-        _mcp = new McpServerService();
-        _mcp.Start(() => _configuration);
+        // MCP 只读服务承载在 Worker 后台进程（GUI 关闭后仍可用）——本进程不再启动；
+        // 状态在 设置 → 服务与进程 查看。确保 Worker 拉起（已运行则复用）。
+        _worker.EnsureWorkerRunning();
         _team = new TeamShareService(
             id => _configuration.Spaces.FirstOrDefault(s => s.Id == id),
             () => new TeamShareService.TeamSettings(_configuration.TeamCacheLimitGb, _configuration.TeamSyncIntervalMinutes, _configuration.TeamServicePort),
@@ -739,7 +738,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     Format = string.IsNullOrWhiteSpace(Path.GetExtension(entry.Path)) ? "文件夹" : Path.GetExtension(entry.Path).TrimStart('.').ToUpperInvariant(),
                     Size = entry.Size,
                     Mtime = entry.Mtime > 0 ? DateTimeOffset.FromUnixTimeSeconds(entry.Mtime) : DateTimeOffset.MinValue,
-                    Tags = [$"type/来自 {source.OwnerNickname}·{source.SpaceName}", "team/共享"],
+                    Tags = [$"type/来自 {source.OwnerNickname}·{source.SpaceName}", source.Online ? "team/共享" : "team/共享 · 离线副本"],
                     Score = 0.1
                 };
                 var item = new SearchHitItem(hit);

@@ -1,0 +1,81 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace KBEA.Core.ServiceStatus;
+
+/// <summary>Worker 内单项服务的运行状态快照。</summary>
+public sealed class ServiceStatusEntry
+{
+    /// <summary>是否启用（配置层面）。</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>实际监听端口；未运行时为 0。</summary>
+    public int Port { get; set; }
+
+    /// <summary>最近一次启动失败原因（正常为 null/空）。</summary>
+    public string? Error { get; set; }
+}
+
+/// <summary>Worker 写入、App 设置页读取的服务状态快照（service-status.json）。</summary>
+public sealed class ServiceStatusSnapshot
+{
+    /// <summary>Worker 进程 PID。</summary>
+    public int WorkerPid { get; set; }
+
+    /// <summary>Worker 本次启动时间。</summary>
+    public DateTimeOffset StartedAt { get; set; }
+
+    /// <summary>最近一次心跳时间（RunLoop 每轮刷新；超过 3 倍间隔视为僵尸）。</summary>
+    public DateTimeOffset HeartbeatAt { get; set; }
+
+    /// <summary>MCP 服务状态。</summary>
+    public ServiceStatusEntry Mcp { get; set; } = new();
+
+    /// <summary>心跳是否新鲜（60 秒内有刷新）。</summary>
+    [JsonIgnore]
+    public bool IsAlive => (DateTimeOffset.Now - HeartbeatAt).TotalSeconds < 60;
+
+    /// <summary>状态文件路径（%LOCALAPPDATA%\KBEA\service-status.json）。</summary>
+    public static string DefaultPath
+    {
+        get
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KBEA");
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "service-status.json");
+        }
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    /// <summary>Worker 侧：写入快照。</summary>
+    public static void Save(string path, ServiceStatusSnapshot snapshot)
+    {
+        try
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(snapshot, JsonOptions));
+        }
+        catch (IOException)
+        {
+            // 状态文件写失败不影响服务
+        }
+    }
+
+    /// <summary>App 侧：读取快照；文件不存在/损坏返回 null。</summary>
+    public static ServiceStatusSnapshot? Load(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            return JsonSerializer.Deserialize<ServiceStatusSnapshot>(File.ReadAllText(path));
+        }
+        catch (Exception ex) when (ex is IOException or JsonException)
+        {
+            return null;
+        }
+    }
+}

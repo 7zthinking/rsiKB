@@ -10,15 +10,19 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace KBEA.App.Services;
+namespace KBEA.Worker.Services;
 
 /// <summary>
 /// 内嵌 MCP 只读服务端（Streamable HTTP）：把知识库检索/元数据暴露给
 /// Claude Desktop / Cursor / Cline 等 AI 工具（127.0.0.1，隐私不出本机）。
+/// 承载在 Worker 后台进程 —— GUI 关闭后服务仍然可用，AI 可随时接入。
 /// 协议分发在 Core 的 McpServer（可单测）；本类只做 Kestrel 传输壳与只读 tools 组装。
 /// </summary>
 public sealed class McpServerService : IDisposable
 {
+    /// <summary>诊断日志回调（宿主可接文件/console 日志）。</summary>
+    public static Action<string>? Log;
+
     private Microsoft.AspNetCore.Builder.WebApplication? _app;
     private readonly object _gate = new();
 
@@ -74,14 +78,14 @@ public sealed class McpServerService : IDisposable
                 app.Start();
                 Port = configuration.McpPort;
                 LastError = null;
-                DiagLog.Write($"MCP 服务已启动：http://127.0.0.1:{Port}/mcp（{server.ToolCount} 个只读工具）");
+                Log?.Invoke($"MCP 服务已启动：http://127.0.0.1:{Port}/mcp（{server.ToolCount} 个只读工具）");
             }
             catch (Exception ex)
             {
                 _app = null;
                 Port = 0;
                 LastError = ex.Message;
-                DiagLog.Exception("MCP 服务启动失败", ex);
+                Log?.Invoke($"MCP 服务启动失败：{ex.Message}");
             }
         }
     }

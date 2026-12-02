@@ -72,6 +72,17 @@ internal static class Program
         }
 
         Log("进入轮询模式（Ctrl+C 退出）");
+        // 服务宿主：承载 MCP 等网络服务（GUI 关闭后仍可用；单次模式不启动）
+        using var serviceHost = new Services.WorkerServiceHost(options.ConfigPath);
+        try
+        {
+            serviceHost.Start();
+            Log("后台服务已启动（见设置 → 服务与进程）");
+        }
+        catch (Exception ex)
+        {
+            Log($"后台服务启动失败：{ex.Message}");
+        }
         var executed = scheduler.RunLoop(shutdown.Token, Log);
         Log($"Worker 退出，本次共执行 {executed} 个任务");
         return 0;
