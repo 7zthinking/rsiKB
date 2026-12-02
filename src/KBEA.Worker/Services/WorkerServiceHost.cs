@@ -160,7 +160,12 @@ public sealed class WorkerServiceHost : IDisposable
             if (trigger != "手动" && fingerprint == _lastTeamsFingerprint) return;
             _lastTeamsFingerprint = fingerprint;
             _teamShare.ReloadAdvertisement();
-            _ = _teamShare.SyncNowAsync(trigger);
+            _ = Task.Run(async () =>
+            {
+                await _teamShare.SyncNowAsync(trigger).ConfigureAwait(false);
+                // 同步完成后立即写一次状态：App 端设备列表/同步状态不必等下一个心跳周期
+                SafeHeartbeat();
+            });
             WorkerLog.Write($"[团队] 检测到团队数据变更（{trigger}），已重新广播并触发同步");
         }
         catch (Exception ex)
@@ -228,7 +233,8 @@ public sealed class WorkerServiceHost : IDisposable
                     Port = _teamShare.ServerPort,
                     HttpsPort = _teamShare.HttpsPort,
                     LastSyncAt = _teamShare.LastSyncAt,
-                    LastSyncError = _teamShare.LastSyncError
+                    LastSyncError = _teamShare.LastSyncError,
+                    Syncing = _teamShare.IsSyncing
                 }
                 : new TeamStatusEntry()
         };

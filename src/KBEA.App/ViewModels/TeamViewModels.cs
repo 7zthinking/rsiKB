@@ -93,12 +93,34 @@ public sealed class SharedSpaceItem : ObservableObject
 }
 
 /// <summary>侧栏团队共享树：团队 → 有共享的成员 → 该成员共享的空间。按我创建/我加入分组展示。</summary>
-public sealed class TeamShareTeamNode
+public sealed class TeamShareTeamNode : ObservableObject
 {
     public string TeamId { get; init; } = string.Empty;
     public string Name { get; init; } = string.Empty;
     public string MemberSummary { get; init; } = string.Empty;
     public List<TeamShareMemberNode> Members { get; init; } = [];
+
+    private bool _isSyncing;
+    /// <summary>true = 后台正在同步该团队的数据（显示 loading 动画）。</summary>
+    public bool IsSyncing
+    {
+        get => _isSyncing;
+        set => SetProperty(ref _isSyncing, value);
+    }
+
+    private bool _isPending;
+    /// <summary>true = 团队里有成员尚未同步到共享元数据（提示「等待同步」）。</summary>
+    public bool IsPending
+    {
+        get => _isPending;
+        set => SetProperty(ref _isPending, value);
+    }
+
+    /// <summary>状态提示文案（loading / 待同步 / 正常）。</summary>
+    public string SyncHint => IsSyncing ? "同步中…" : IsPending ? "等待同步" : string.Empty;
+
+    /// <summary>loading 动画可见（仅同步中显示旋转点）。</summary>
+    public bool ShowSyncSpinner => IsSyncing;
 }
 
 /// <summary>树第二层：有共享空间的成员机器。</summary>

@@ -26,12 +26,18 @@ public sealed class TeamShareClient : IDisposable
     private readonly System.Timers.Timer _sharesDebounce;
     private readonly System.Threading.Timer _snapshotTimer;
     private readonly Action<string> _log;
+    private static readonly string _storeRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KBEA", "teams");
+    private bool _lastSyncing;
 
     /// <summary>同伴在线状态变化（mDNS 后台线程触发，UI 需自行调度）。</summary>
     public event Action? PeersChanged;
 
     /// <summary>teams 目录内容变化（Worker 同步落盘 / 本机团队操作写盘），UI 刷新聚合数据。</summary>
     public event Action? SharesChanged;
+
+    /// <summary>后台同步状态变化（true = 正在同步；UI 显示 loading 动画）。</summary>
+    public event Action<bool>? SyncingChanged;
 
     public TeamShareClient(Action<string>? log = null)
     {
@@ -58,7 +64,7 @@ public sealed class TeamShareClient : IDisposable
         _watcher.Error += (_, e) => _log($"[团队] 目录监听异常：{e.GetException().Message}");
 
         // 设备快照轮询（Worker 心跳 10s 一写；这里 8s 一读）
-        _snapshotTimer = new System.Threading.Timer(_ => SafeRefreshPeers(), null,
+        _snapshotTimer = new System.Threading.Timer(_ => { SafeRefreshPeers(); SafeReloadTeams(); }, null,
             TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8));
     }
 
@@ -79,11 +85,59 @@ public sealed class TeamShareClient : IDisposable
                 Online = p.Online,
                 LastSeen = p.LastSeen
             }));
+            // 同步状态（UI 显示「同步中…」动画）
+            var syncing = snapshot.Team.Syncing;
+            if (syncing != _lastSyncing)
+            {
+                _lastSyncing = syncing;
+                SyncingChanged?.Invoke(syncing);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _log($"[团队] 读取设备快照失败：{ex.Message}");
         }
+    }
+
+    /// <summary>从磁盘重载团队（成员表 / 共享声明 / 元数据都是盘上数据，Worker 同步后 App 必须重载）。
+    /// 变化时才触发 SharesChanged，避免 UI 频繁重建。</summary>
+    private void SafeReloadTeams()
+    {
+        try
+        {
+            var teams = _store.LoadTeams(_identity.MachineCode);
+            if (TeamsSignature(teams) == TeamsSignature(Teams)) return;
+            Teams = teams;
+            TeamTrustStore.Clear();
+            TeamTrustStore.Add(_identity.PublicKey);
+            foreach (var team in teams)
+                foreach (var member in team.Members)
+                    TeamTrustStore.Add(member.PublicKey);
+            SharesChanged?.Invoke();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log($"[团队] 重载团队失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>团队内容指纹（成员集合 + 共享声明 + 磁盘上有无对端元数据目录）。</summary>
+    private static string TeamsSignature(List<TeamFolder> teams)
+    {
+        var parts = new List<string>();
+        foreach (var team in teams)
+        {
+            parts.Add(team.Definition.TeamId);
+            parts.Add(string.Join(",", team.Members.Select(m => m.MachineCode)));
+            parts.Add(string.Join(",", team.MyShares.Select(s => s.SpaceId.ToString("N"))));
+            // 对端是否已同步出元数据目录（决定侧栏能否展开共享空间）
+            foreach (var member in team.Members)
+            {
+                var metaDir = Path.Combine(_storeRoot, team.Definition.TeamId, "sync", member.MachineCode, "metadata");
+                parts.Add(Directory.Exists(metaDir) ? "1" : "0");
+            }
+        }
+        return string.Join("|", parts);
     }
 
     // ---------- 状态 ----------
@@ -102,6 +156,25 @@ public sealed class TeamShareClient : IDisposable
     public PeerInfo? GetPeer(string machineCode) => _discovery.GetPeer(machineCode);
 
     public List<PeerInfo> Peers => _discovery.SnapshotPeers();
+
+    /// <summary>后台服务当前是否正在同步（UI loading 状态）。</summary>
+    public bool IsSyncing => _lastSyncing;
+
+    /// <summary>某成员的同步数据是否已落到本机（其共享声明 + 元数据目录存在）。</summary>
+    public bool HasPeerSyncData(string teamId, string machineCode)
+    {
+        try
+        {
+            var syncDir = _store.SyncDir(teamId, machineCode);
+            if (!Directory.Exists(syncDir)) return false;
+            return File.Exists(_store.SharesPath(teamId, machineCode))
+                || Directory.Exists(Path.Combine(syncDir, "metadata"));
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>局域网诊断快照（诊断面板）。App 端不直接监听 mDNS，统计与广播状态均来自 Worker 心跳写入。</summary>
     public DiscoveryService.LanDiagnostics GetLanDiagnostics()

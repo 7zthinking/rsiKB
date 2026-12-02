@@ -51,8 +51,18 @@ public sealed class TeamShareService : IDisposable
         _syncTimer = new System.Timers.Timer(TimeSpan.FromMinutes(5)) { AutoReset = true };
         _syncTimer.Elapsed += (_, _) => _ = SyncNowAsync("定时");
 
-        _discovery.PeersChanged += () => PeersChanged?.Invoke();
+        _discovery.PeersChanged += () =>
+        {
+            PeersChanged?.Invoke();
+            // 有 peer 刚上线 → 立即同步一轮（不等周期）：对端可能刚设置好共享声明
+            var online = Peers.Count(p => p.Online);
+            if (online > _lastOnlinePeerCount)
+                _ = Task.Run(() => SyncNowAsync("对端上线"));
+            _lastOnlinePeerCount = online;
+        };
     }
+
+    private int _lastOnlinePeerCount;
 
     // ---------- 状态 ----------
 
@@ -73,6 +83,9 @@ public sealed class TeamShareService : IDisposable
 
     /// <summary>最近一轮同步的异常信息（正常为 null）。</summary>
     public string? LastSyncError { get; private set; }
+
+    /// <summary>当前是否正在同步（UI loading 状态）。</summary>
+    public bool IsSyncing { get; private set; }
 
     /// <summary>同伴在线状态变化（mDNS 线程触发，UI 需自行调度）。</summary>
     public event Action? PeersChanged;
@@ -287,6 +300,7 @@ public sealed class TeamShareService : IDisposable
     {
         if (!IsRunning) return;
         if (!await _syncGate.WaitAsync(0).ConfigureAwait(false)) return;
+        IsSyncing = true;
         try
         {
             _pullCts = new CancellationTokenSource();
@@ -308,6 +322,7 @@ public sealed class TeamShareService : IDisposable
         finally
         {
             LastSyncAt = DateTimeOffset.Now;
+            IsSyncing = false;
             _syncGate.Release();
         }
     }

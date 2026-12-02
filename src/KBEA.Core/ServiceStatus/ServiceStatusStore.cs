@@ -58,6 +58,9 @@ public sealed class TeamStatusEntry
     /// <summary>最近一轮同步完成时间。</summary>
     public DateTimeOffset? LastSyncAt { get; set; }
 
+    /// <summary>后台服务当前是否正在同步（UI 显示 loading 动画）。</summary>
+    public bool Syncing { get; set; }
+
     /// <summary>最近一轮同步的异常信息（正常为 null）。</summary>
     public string? LastSyncError { get; set; }
 }

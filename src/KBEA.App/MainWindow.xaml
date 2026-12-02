@@ -294,6 +294,44 @@
                                                     <TextBlock Text="▾" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" MaxWidth="104" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding MemberSummary}" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                                    <!-- 同步状态：旋转指示器 + 文案（同步中… / 等待同步） -->
+                                                    <ContentControl Content="{Binding SyncHint}" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                                    Visibility="{Binding SyncHint, Converter={StaticResource StringToVisibility}}">
+                                                        <ContentControl.Template>
+                                                            <ControlTemplate TargetType="ContentControl">
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <Grid Width="11" Height="11" VerticalAlignment="Center"
+                                                                          RenderTransformOrigin="0.5,0.5"
+                                                                          Visibility="{Binding DataContext.ShowSyncSpinner, RelativeSource={RelativeSource AncestorType=ItemsControl}}">
+                                                                        <Grid.RenderTransform>
+                                                                            <RotateTransform x:Name="SpinRotate" Angle="0" />
+                                                                        </Grid.RenderTransform>
+                                                                        <Grid.Triggers>
+                                                                            <DataTrigger Binding="{Binding DataContext.ShowSyncSpinner, RelativeSource={RelativeSource AncestorType=ItemsControl}}" Value="True">
+                                                                                <DataTrigger.EnterActions>
+                                                                                    <BeginStoryboard x:Name="SpinStory">
+                                                                                        <Storyboard RepeatBehavior="Forever">
+                                                                                            <DoubleAnimation Storyboard.TargetName="SpinRotate"
+                                                                                                             Storyboard.TargetProperty="Angle"
+                                                                                                             From="0" To="360" Duration="0:0:1.1" />
+                                                                                        </Storyboard>
+                                                                                    </BeginStoryboard>
+                                                                                </DataTrigger.EnterActions>
+                                                                                <DataTrigger.ExitActions>
+                                                                                    <StopStoryboard BeginStoryboardName="SpinStory" />
+                                                                                </DataTrigger.ExitActions>
+                                                                            </DataTrigger>
+                                                                        </Grid.Triggers>
+                                                                        <Ellipse Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.6"
+                                                                                 StrokeDashArray="2 2.4" StrokeDashCap="Round" />
+                                                                    </Grid>
+                                                                    <TextBlock Text="{Binding DataContext.SyncHint, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                               FontSize="10" Foreground="{DynamicResource AccentBrush}"
+                                                                               VerticalAlignment="Center" Margin="4,0,0,0" />
+                                                                </StackPanel>
+                                                            </ControlTemplate>
+                                                        </ContentControl.Template>
+                                                    </ContentControl>
                                                 </StackPanel>
                                             </Border>
                                             <ItemsControl ItemsSource="{Binding Members}" Margin="16,2,0,0">

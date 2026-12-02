@@ -14,26 +14,13 @@ namespace KBEA.Core.Team;
 /// </summary>
 public sealed class TeamSyncEngine
 {
-    private static readonly HttpClient Http = CreateHttp();
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
-
-    private static HttpClient CreateHttp()
-    {
-        var handler = new SocketsHttpHandler
-        {
-            SslOptions = new System.Net.Security.SslClientAuthenticationOptions
-            {
-                RemoteCertificateValidationCallback = (_, cert, _, _) =>
-                    TeamTrustStore.IsTrusted(cert as System.Security.Cryptography.X509Certificates.X509Certificate2)
-            }
-        };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-    }
 
     private readonly TeamStore _store;
     private readonly MachineIdentity _identity;
     private readonly Func<string, PeerInfo?> _peerLookup;
     private readonly Action<string> _log;
+    private readonly SignedHttpChannel _http;
 
     public TeamSyncEngine(TeamStore store, MachineIdentity identity, Func<string, PeerInfo?> peerLookup, Action<string>? log = null)
     {
@@ -41,6 +28,7 @@ public sealed class TeamSyncEngine
         _identity = identity;
         _peerLookup = peerLookup;
         _log = log ?? (_ => { });
+        _http = new SignedHttpChannel(identity, _log);
     }
 
     // ---------- 本机导出（写自己子目录） ----------
@@ -162,6 +150,11 @@ public sealed class TeamSyncEngine
             {
                 team.Members = members;
                 TeamStore.WriteJsonl(_store.MembersPath(teamId), members);
+                _log($"[同步] {team.Definition.Name} 成员表已更新（{members.Count} 人）");
+            }
+            else
+            {
+                _log($"[同步] {team.Definition.Name} 成员表拉取失败（owner {ownerPeer.DisplayName}）");
             }
         }
 
@@ -170,7 +163,11 @@ public sealed class TeamSyncEngine
             if (member.MachineCode == _identity.MachineCode) continue;
             token.ThrowIfCancellationRequested();
             var peer = _peerLookup(member.MachineCode);
-            if (peer is not { Online: true }) continue;
+            if (peer is not { Online: true })
+            {
+                _log($"[同步] {team.Definition.Name}：成员 {member.Nickname} 不在线，跳过其元数据");
+                continue;
+            }
             await PullFromPeerAsync(teamId, peer, token).ConfigureAwait(false);
         }
     }
@@ -182,7 +179,11 @@ public sealed class TeamSyncEngine
         var localManifest = ReadManifest(localManifestPath);
         var remote = await GetJsonAsync<TeamManifest>(peer,
             $"/t/teams/{teamId}/sync/{peer.MachineCode}/manifest.json", token).ConfigureAwait(false);
-        if (remote is null || remote.Version == 0) return;
+        if (remote is null || remote.Version == 0)
+        {
+            _log($"[同步] {peer.DisplayName} manifest 拉取失败或为空（对端可能尚未导出元数据）");
+            return;
+        }
         if (localManifest is not null && remote.Version == localManifest.Version) return;
 
         // 版本不同即更新（防备份恢复回退），不假设大小
@@ -230,37 +231,10 @@ public sealed class TeamSyncEngine
     }
 
     private async Task<T?> GetJsonAsync<T>(PeerInfo peer, string path, CancellationToken token)
-    {
-        using var request = SignedRequest(HttpMethod.Get, peer, path, _identity);
-        request.RequestUri = new Uri(peer.BaseUrl + path);
-        using var response = await Http.SendAsync(request, token).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode) return default;
-        var body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
-        return JsonSerializer.Deserialize<T>(body, JsonOptions);
-    }
+        => await _http.GetJsonAsync<T>(peer, path, token).ConfigureAwait(false);
 
     private async Task<bool> DownloadFileAsync(PeerInfo peer, string path, string targetPath, CancellationToken token)
-    {
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            using var request = SignedRequest(HttpMethod.Get, peer, path, _identity);
-            request.RequestUri = new Uri(peer.BaseUrl + path);
-            using var response = await Http.SendAsync(request, token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode) return false;
-            var tmp = targetPath + ".dl";
-            await using (var stream = File.Create(tmp))
-            {
-                await response.Content.CopyToAsync(stream, token).ConfigureAwait(false);
-            }
-            File.Move(tmp, targetPath, overwrite: true);
-            return true;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException)
-        {
-            return false;
-        }
-    }
+        => await _http.DownloadFileAsync(peer, path, targetPath, token).ConfigureAwait(false);
 
     private static string? HashFile(string path)
     {

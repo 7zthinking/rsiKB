@@ -28,6 +28,7 @@ public sealed class DiscoveryService : IDisposable
     private readonly Dictionary<string, PeerInfo> _peers = new(StringComparer.Ordinal);
     private bool _running;
     private bool _advertise;
+    private string? _advertiseFingerprint;
 
     public event Action? PeersChanged;
 
@@ -183,15 +184,19 @@ public sealed class DiscoveryService : IDisposable
     private void Advertise()
     {
         if (_sdns is null || _mdns is null) return;
+        var port = 0; // 由上层注入实际端口：通过团队 ID 提供器之外的字段
+        if (ServicePort > 0) port = ServicePort;
+        if (port == 0) return;
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+        // 内容指纹：团队列表/端口没变就不重广播（重广播会发 goodbye 噪音，且让对端状态抖动）
+        var fingerprint = $"{port}|{ServiceHttpsPort}|{string.Join(',', _teamIdProvider())}|{_identity.MachineCode}";
+        if (_profile is not null && fingerprint == _advertiseFingerprint) return;
+        _advertiseFingerprint = fingerprint;
         if (_profile is not null)
         {
             try { _sdns.Unadvertise(_profile); } catch (Exception ex) when (ex is InvalidOperationException or IOException) { }
         }
-        var port = 0; // 由上层注入实际端口：通过团队 ID 提供器之外的字段
-        if (ServicePort > 0) port = ServicePort;
-        if (port == 0) return;
         _profile = new ServiceProfile(_identity.MachineCode, ServiceName, (ushort)port, GetAdvertiseAddresses());
-        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
         _profile.AddProperty("mc", _identity.MachineCode);
         _profile.AddProperty("nm", _identity.Nickname);
         _profile.AddProperty("teams", string.Join(',', _teamIdProvider()));
@@ -291,7 +296,12 @@ public sealed class DiscoveryService : IDisposable
                     : [];
                 peer.LastSeen = DateTimeOffset.UtcNow;
                 var wasOnline = peer.Online;
-                peer.Online = !isGoodbye;
+                // goodbye（TTL=0）只更新 LastSeen，不直接置离线：mDNS 的 goodbye 是
+                // 「先撤销旧 profile 再发新 profile」的一部分（Advertise 里 Unadvertise+Advertise
+                // 连着发），收到即置离线会让对端在 true/false 间抖动，最后落在「离线」——
+                // 表现为对方明明在线，Worker 却跳过它的元数据同步。
+                // 离线判定交给 stale 机制（90 秒无任何应答才置离线）。
+                peer.Online = true;
                 if (!exists) _peers[machineCode] = peer;
                 changed = !exists || wasOnline != peer.Online;
             }

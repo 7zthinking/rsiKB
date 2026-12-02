@@ -23,7 +23,7 @@ public sealed class AppConfiguration
     /// <summary>团队文件内容缓存限额（GB，LRU 淘汰）。</summary>
     public double TeamCacheLimitGb { get; set; } = 2;
     /// <summary>团队 manifest 同步间隔（分钟）。</summary>
-    public int TeamSyncIntervalMinutes { get; set; } = 5;
+    public int TeamSyncIntervalMinutes { get; set; } = 2;
     /// <summary>团队共享服务起始端口（被占用时自动向后尝试）。</summary>
     public int TeamServicePort { get; set; } = 52235;
 

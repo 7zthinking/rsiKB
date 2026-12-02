@@ -70,6 +70,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _team = new TeamShareClient(message => GlobalStatus = message);
         _team.PeersChanged += OnTeamPresenceChanged;
         _team.SharesChanged += OnTeamSharesChanged;
+        _team.SyncingChanged += OnTeamSyncingChanged;
         NewSpaceCommand = new AsyncRelayCommand(NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(NewDirectoryAsync);
         AssignCategoryCommand = new RelayCommand(AssignCategory, () => SelectedTab?.IsLocal == false && SelectedTab.SelectedFile is not null);
@@ -512,6 +513,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
     }
 
+    /// <summary>后台同步状态变化（侧栏显示 loading 动画）。</summary>
+    private void OnTeamSyncingChanged(bool syncing)
+    {
+        Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
+    }
+
     /// <summary>重建侧栏团队共享树与状态行。</summary>
     private void RefreshTeamUi()
     {
@@ -524,17 +531,23 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         var myCode = _team.Identity.MachineCode;
         MyTeamTree.Clear();
         JoinedTeamTree.Clear();
+        var syncing = _team.IsSyncing;
         foreach (var team in _team.Teams)
         {
             var isMyTeam = team.IsOwner(myCode);
             var members = new List<TeamShareMemberNode>();
+            var pending = false;
             foreach (var member in team.Members)
             {
-                var shares = member.MachineCode == myCode
+                var isMe = member.MachineCode == myCode;
+                var shares = isMe
                     ? team.MyShares
                     : _team.Store.ReadShares(team.Definition.TeamId, member.MachineCode);
-                if (shares.Count == 0) continue;
-                var online = member.MachineCode == myCode || peers.GetValueOrDefault(member.MachineCode);
+                // 对端成员：尚未同步到其共享声明/元数据 → 标记待同步
+                var peerSynced = _team.HasPeerSyncData(team.Definition.TeamId, member.MachineCode);
+                if (!isMe && shares.Count == 0 && !peerSynced) pending = true;
+                var online = isMe || peers.GetValueOrDefault(member.MachineCode);
+                // 成员节点始终展示（即使尚未共享空间）——否则 owner 侧看不到刚加入的成员
                 members.Add(new TeamShareMemberNode
                 {
                     MachineCode = member.MachineCode,
@@ -558,7 +571,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 TeamId = team.Definition.TeamId,
                 Name = team.Definition.Name,
                 MemberSummary = members.Count == 0 ? "暂无共享" : $"{members.Count} 名成员共享中",
-                Members = members.OrderBy(n => n.Nickname).ToList()
+                Members = members.OrderBy(n => n.Nickname).ToList(),
+                IsSyncing = syncing,
+                IsPending = pending
             };
             if (team.IsOwner(myCode)) MyTeamTree.Add(node);
             else JoinedTeamTree.Add(node);
