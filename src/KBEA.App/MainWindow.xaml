@@ -171,16 +171,16 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <Grid Margin="10,10,10,0">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <ToggleButton Content="工作空间" Command="{Binding ShowWorkspaceSidebarCommand}" IsChecked="{Binding IsWorkspaceSidebar, Mode=OneWay}" Style="{StaticResource SidebarTabButton}" Margin="0,0,3,0" />
+                        <ToggleButton Content="知识库" Command="{Binding ShowWorkspaceSidebarCommand}" IsChecked="{Binding IsWorkspaceSidebar, Mode=OneWay}" Style="{StaticResource SidebarTabButton}" Margin="0,0,3,0" />
                         <ToggleButton Grid.Column="1" Content="本地目录" Command="{Binding ShowLocalSidebarCommand}" IsChecked="{Binding IsLocalSidebar, Mode=OneWay}" Style="{StaticResource SidebarTabButton}" Margin="3,0" />
                         <ToggleButton Grid.Column="2" Content="团队共享" Command="{Binding ShowRemoteSidebarCommand}" IsChecked="{Binding IsRemoteSidebar, Mode=OneWay}" Style="{StaticResource SidebarTabButton}" Margin="3,0,0,0" />
                     </Grid>
                     <Border Grid.Row="1" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="8,4" Margin="10,4,10,4" Visibility="{Binding IsWorkspaceSidebar, Converter={StaticResource BoolToVisibility}}">
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                            <Button AutomationProperties.Name="新建空间" Content="▣ 空间" Style="{StaticResource ToolbarButton}" Command="{Binding NewSpaceCommand}" ToolTip="新建空间：一个空间对应一个物理位置" Padding="4,5" Margin="0" />
-                            <Button Grid.Column="1" Content="◫ 目录" Style="{StaticResource ToolbarButton}" Command="{Binding NewDirectoryCommand}" ToolTip="新建目录：把空间逻辑归类" Padding="4,5" Margin="0" />
-                            <Button Grid.Column="2" Content="⌫ 删除" Style="{StaticResource ToolbarButton}" Command="{Binding DeleteNodeCommand}" ToolTip="删除选中的空间或目录" Padding="4,5" Margin="0" />
+                            <Button AutomationProperties.Name="新建空间" Content="＋ 知识库" Style="{StaticResource ToolbarButton}" Command="{Binding NewSpaceCommand}" ToolTip="新建知识库：一个知识库对应一个物理位置" Padding="4,5" Margin="0" />
+                            <Button Grid.Column="1" Content="新目录" Style="{StaticResource ToolbarButton}" Command="{Binding NewDirectoryCommand}" ToolTip="新建目录：把知识库逻辑归类" Padding="4,5" Margin="0" />
+                            <Button Grid.Column="2" Content="删除" Style="{StaticResource ToolbarButton}" Command="{Binding DeleteNodeCommand}" ToolTip="删除选中的知识库或目录" Padding="4,5" Margin="0" />
                         </Grid>
                     </Border>
                     <Grid Grid.Row="2" Visibility="{Binding IsWorkspaceSidebar, Converter={StaticResource BoolToVisibility}}">

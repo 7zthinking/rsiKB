@@ -22,9 +22,10 @@
                 <ListBox x:Name="CategoryList" Grid.Row="1" SelectionChanged="CategoryList_SelectionChanged"
                          Background="Transparent" BorderThickness="0" Margin="6,0">
                     <ListBoxItem Content="个人信息" Tag="profile" />
+                    <ListBoxItem Content="知识访问" Tag="kbaccess" />
+                    <ListBoxItem Content="大模型设置" Tag="model" />
                     <ListBoxItem Content="Git 与凭证" Tag="git" />
                     <ListBoxItem Content="外观与行为" Tag="appearance" />
-                    <ListBoxItem Content="模型设置" Tag="model" />
                     <ListBoxItem Content="服务与进程" Tag="service" />
                     <ListBoxItem Content="组织与共享" Tag="organization" />
                     <ListBoxItem Content="插件管理" Tag="plugins" />

@@ -64,6 +64,7 @@ public partial class SettingsWindow : Window
 
         // 构建所有分类面板
         _panels["profile"] = BuildProfilePanel();
+        _panels["kbaccess"] = BuildKnowledgeAccessPanel();
         _panels["git"] = BuildGitPanel();
         _panels["appearance"] = BuildAppearancePanel();
         _panels["model"] = BuildModelPanel();
@@ -392,14 +393,14 @@ public partial class SettingsWindow : Window
         return panel;
     }
 
-    /// <summary>模型设置（暂时隐藏：未登记到分类列表，功能恢复时在构造函数重新登记）。</summary>
+    /// <summary>大模型设置（LLM 端点与默认模型名）。</summary>
     private FrameworkElement BuildModelPanel()
     {
         var panel = new StackPanel();
 
         panel.Children.Add(new TextBlock
         {
-            Text = "模型设置",
+            Text = "大模型设置",
             FontSize = 18,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 6)

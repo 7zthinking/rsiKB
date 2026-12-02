@@ -231,8 +231,8 @@ public partial class TeamManagerViewModel : ObservableObject
         // 邀请前确保防火墙放行：否则对方无法发现/连接本机（规则齐全时静默跳过）
         ShowFirewallGuideIfNeeded();
         var code = _team.GenerateInviteCode(SelectedTeam.Team);
-        // 短码很短，剪贴板几乎不会竞争超时；失败也不影响功能
-        var copied = ClipboardHelper.TrySetText(code);
+        // 短码很短，剪贴板几乎不会竞争超时；失败也不影响功能（对话框里本身就展示完整码）
+        var copied = ClipboardHelper.TrySetText(code) is null;
         _dialogs.Info($"邀请码已生成（7 天内有效，重新生成会使旧码失效）" + (copied ? "，已复制到剪贴板：" : "：") + $"\n\n{code}\n\n把它发给同事——对方在「加入团队」里粘贴即可，你和对方都要保持在线。");
     }
 

@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
-using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
@@ -15,10 +15,144 @@ using KBEA.Core.Storage;
 
 namespace KBEA.App.Views;
 
-/// <summary>设置 → 服务与进程 面板构建逻辑（partial SettingsWindow）。
-/// 布局：三张卡片（后台服务 / MCP 服务 / 团队共享）；MCP 卡内按「① 服务配置 → ② 一键接入」分层引导。</summary>
+/// <summary>设置 →「知识访问」与「服务与进程」面板构建逻辑（partial SettingsWindow）。
+/// 知识访问：MCP 端口 → 服务运行状态/测试 → 访问令牌（一键生成并复制）→ 接入配置说明（三格式切换 + 框 + 复制）。
+/// 服务与进程：后台服务（Worker）与团队共享状态。布局用卡片 + 编号分层做视觉引导。</summary>
 public partial class SettingsWindow
 {
+    // ==================== 知识访问 ====================
+
+    private FrameworkElement BuildKnowledgeAccessPanel()
+    {
+        var dc = (AppConfiguration)DataContext;
+        var panel = new StackPanel { Margin = new Thickness(0, 0, 12, 24) };
+
+        panel.Children.Add(new TextBlock
+        {
+            Text = "知识访问",
+            FontSize = 18,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 4)
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "通过 MCP 协议把本机知识库开放给 Claude、Cursor 等支持 MCP 的 AI 工具：仅监听本机回环地址，隐私不出电脑。服务运行在后台服务进程里，关闭主界面后仍可用。",
+            Foreground = SecondaryText(),
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 12)
+        });
+
+        var card = AddCard(panel, "MCP 服务", "配置端口与访问令牌，然后把接入配置复制给 AI 工具。");
+
+        // ---- 1. 服务端口（最前：决定接入地址） ----
+        card.Children.Add(MakeStepTitle("①", "服务端口", "保存后后台服务几秒内自动重载，无需重启应用。"));
+        var portRow = MakeNumberRow("MCP 端口",
+            nameof(AppConfiguration.McpPort), dc,
+            "Streamable HTTP 监听端口（默认 52245），仅绑定本机回环地址。1–65535。");
+        portRow.Margin = new Thickness(24, 8, 0, 8);
+        card.Children.Add(portRow);
+
+        // ---- 2. 服务运行状态 + 测试连接 ----
+        card.Children.Add(MakeStepTitle("②", "服务运行状态", "「测试连接」会真实走一遍 initialize + tools/list，并报告延迟与工具数。"));
+        var mcpStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(24, 8, 0, 0) };
+        Action refreshMcp = () => mcpStatus.Text = DescribeMcpStatus();
+        refreshMcp();
+        card.Children.Add(mcpStatus);
+
+        var mcpButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24, 8, 0, 0) };
+        var testBtn = MakeLinkButton("测试连接");
+        testBtn.Click += async (_, _) =>
+        {
+            testBtn.IsEnabled = false;
+            testBtn.Content = "测试中…";
+            var result = await TestMcpConnectionAsync(dc);
+            MessageBox.Show(Application.Current?.MainWindow, result, "MCP 连接测试", MessageBoxButton.OK,
+                result.StartsWith("✓") ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            testBtn.IsEnabled = true;
+            testBtn.Content = "测试连接";
+            refreshMcp();
+        };
+        var refreshBtn = MakeLinkButton("刷新状态", refreshMcp);
+        mcpButtons.Children.Add(testBtn);
+        mcpButtons.Children.Add(refreshBtn);
+        card.Children.Add(mcpButtons);
+
+        // ---- 3. 访问令牌（一键生成并复制，不让用户手填） ----
+        card.Children.Add(MakeStepTitle("③", "访问令牌", "留空表示不校验（本机自用）；多用户机器或更严格场景建议生成。生成后自动复制到剪贴板。"));
+        var tokenBox = new TextBox
+        {
+            Text = dc.McpToken,
+            FontFamily = new FontFamily("Consolas"),
+            IsReadOnly = true,
+            Background = (System.Windows.Media.Brush)Application.Current.TryFindResource("PanelBackground")!,
+            ToolTip = "访问令牌；用「生成」按钮创建，不要手填"
+        };
+        tokenBox.TextChanged += (_, _) => dc.McpToken = tokenBox.Text;
+        var tokenRow = MakeRow("令牌", tokenBox);
+        tokenRow.Margin = new Thickness(24, 8, 0, 8);
+        card.Children.Add(tokenRow);
+
+        var generateBtn = MakeLinkButton("生成令牌并复制");
+        generateBtn.Margin = new Thickness(24, 0, 0, 8);
+        generateBtn.Click += (_, _) =>
+        {
+            var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            tokenBox.Text = token; // 写入配置（保存后生效）
+            StartCopy(generateBtn, () => token, "生成令牌并复制", "已生成并复制 ✓", "复制失败");
+        };
+        card.Children.Add(generateBtn);
+
+        // ---- 4. 接入配置说明（三格式切换 + 框 + 复制） ----
+        card.Children.Add(MakeStepTitle("④", "接入配置说明", "选择格式，把框里的内容复制给 AI 工具或 Agent；改动端口/令牌后重新复制即可（内容实时生成）。"));
+
+        var formats = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24, 8, 0, 6) };
+        var jsonBtn = new RadioButton { Content = "接入配置 JSON", GroupName = "mcpFormat", IsChecked = true, Margin = new Thickness(0, 0, 16, 0) };
+        var pythonBtn = new RadioButton { Content = "Python 示例", GroupName = "mcpFormat", Margin = new Thickness(0, 0, 16, 0) };
+        var nodeBtn = new RadioButton { Content = "Node.js 示例", GroupName = "mcpFormat" };
+        formats.Children.Add(jsonBtn);
+        formats.Children.Add(pythonBtn);
+        formats.Children.Add(nodeBtn);
+        card.Children.Add(formats);
+
+        var snippetBox = new TextBox
+        {
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 11.5,
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Background = (System.Windows.Media.Brush)Application.Current.TryFindResource("PanelBackground")!,
+            Height = 230,
+            TextWrapping = TextWrapping.NoWrap,
+            Margin = new Thickness(24, 0, 0, 0)
+        };
+        Action refreshSnippet = () => snippetBox.Text = (jsonBtn.IsChecked == true ? BuildMcpConfigJson(dc)
+            : pythonBtn.IsChecked == true ? BuildMcpPythonSnippet(dc)
+            : BuildMcpNodeSnippet(dc));
+        jsonBtn.Checked += (_, _) => refreshSnippet();
+        pythonBtn.Checked += (_, _) => refreshSnippet();
+        nodeBtn.Checked += (_, _) => refreshSnippet();
+        refreshSnippet();
+        card.Children.Add(snippetBox);
+
+        var snippetButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24, 8, 0, 0) };
+        snippetButtons.Children.Add(MakeCopyButton("复制", () => snippetBox.Text, "复制"));
+        snippetButtons.Children.Add(new TextBlock
+        {
+            Text = "提示：AI 工具的 MCP 设置里粘贴 JSON 配置；写代码接入用 Python / Node.js 示例。",
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = SecondaryText(),
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap
+        });
+        card.Children.Add(snippetButtons);
+
+        return panel;
+    }
+
+    // ==================== 服务与进程 ====================
+
     private FrameworkElement BuildServicePanel()
     {
         var dc = (AppConfiguration)DataContext;
@@ -33,22 +167,21 @@ public partial class SettingsWindow
         });
         panel.Children.Add(new TextBlock
         {
-            Text = "KBEA 的常驻服务（MCP 接入、团队共享、元数据任务）运行在独立的后台服务进程里——关闭主界面后它们仍然可用。",
+            Text = "KBEA 的常驻服务（MCP 知识访问、团队共享、元数据任务）运行在独立的后台服务进程里——关闭主界面后它们仍然可用。",
             Foreground = SecondaryText(),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 12)
         });
 
-        // ==================== 卡片 1：后台服务 ====================
-        var workerCard = AddCard(panel, "后台服务", "KBEA.Worker 进程：元数据任务、MCP 服务与团队共享的承载者。");
+        // ---- 卡片 1：后台服务 ----
+        var workerCard = AddCard(panel, "后台服务", "KBEA.Worker 进程：元数据任务、MCP 知识访问与团队共享的承载者。");
         var workerStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
         Action refreshWorker = () => workerStatus.Text = DescribeWorkerStatus();
         refreshWorker();
         workerCard.Children.Add(workerStatus);
 
         var workerButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        var refreshBtn = MakeLinkButton("刷新状态");
-        refreshBtn.Click += (_, _) => refreshWorker();
+        workerButtons.Children.Add(MakeLinkButton("刷新状态", refreshWorker));
         var restartBtn = MakeLinkButton("重启后台服务");
         restartBtn.Click += (_, _) =>
         {
@@ -59,7 +192,6 @@ public partial class SettingsWindow
                 ok ? MessageBoxImage.Information : MessageBoxImage.Warning);
             refreshWorker();
         };
-        workerButtons.Children.Add(refreshBtn);
         workerButtons.Children.Add(restartBtn);
         workerCard.Children.Add(workerButtons);
 
@@ -89,73 +221,18 @@ public partial class SettingsWindow
         autoStartCheck.Unchecked += (_, _) => AutoStartManager.Disable();
         workerCard.Children.Add(autoStartCheck);
 
-        // ==================== 卡片 2：MCP 服务 ====================
-        var mcpCard = AddCard(panel, "MCP 服务（AI 接入）", "把本机知识库开放给 Claude、Cursor 等支持 MCP 的 AI 工具：仅监听本机回环地址，隐私不出电脑。");
-        var mcpStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        Action refreshMcp = () => mcpStatus.Text = DescribeMcpStatus();
-        refreshMcp();
-        mcpCard.Children.Add(mcpStatus);
-
-        var mcpButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-        var testBtn = MakeLinkButton("测试连接");
-        testBtn.Click += async (_, _) =>
-        {
-            testBtn.IsEnabled = false;
-            testBtn.Content = "测试中…";
-            var result = await TestMcpConnectionAsync(dc);
-            MessageBox.Show(Application.Current?.MainWindow, result, "MCP 连接测试", MessageBoxButton.OK,
-                result.StartsWith("✓") ? MessageBoxImage.Information : MessageBoxImage.Warning);
-            testBtn.IsEnabled = true;
-            testBtn.Content = "测试连接";
-            refreshMcp();
-        };
-        mcpButtons.Children.Add(testBtn);
-        mcpCard.Children.Add(mcpButtons);
-
-        // ---- 第 1 层：服务配置（开关 / 端口 / 令牌） ----
-        mcpCard.Children.Add(MakeStepTitle("①", "服务配置", "保存后后台服务几秒内自动重载，无需重启应用。"));
-        var mcpCheck = new CheckBox { Content = "启用 MCP 服务端", IsChecked = dc.McpEnabled, Margin = new Thickness(24, 8, 0, 8) };
-        mcpCheck.Checked += (_, _) => dc.McpEnabled = true;
-        mcpCheck.Unchecked += (_, _) => dc.McpEnabled = false;
-        mcpCard.Children.Add(mcpCheck);
-
-        var portRow = MakeNumberRow("MCP 端口",
-            nameof(AppConfiguration.McpPort), dc,
-            "Streamable HTTP 监听端口（默认 52245），仅绑定本机回环地址。1–65535。");
-        portRow.Margin = new Thickness(24, 0, 0, 8);
-        mcpCard.Children.Add(portRow);
-
-        var tokenBox = new TextBox
-        {
-            Text = dc.McpToken,
-            FontFamily = new FontFamily("Consolas"),
-            ToolTip = "访问令牌；留空表示不校验（本机自用可留空，多用户机器上建议设置）"
-        };
-        tokenBox.TextChanged += (_, _) => dc.McpToken = tokenBox.Text;
-        var tokenRow = MakeRow("访问令牌", tokenBox);
-        tokenRow.Margin = new Thickness(24, 0, 0, 8);
-        mcpCard.Children.Add(tokenRow);
-
-        // ---- 第 2 层：一键接入（复制给 AI 工具） ----
-        mcpCard.Children.Add(MakeStepTitle("②", "一键接入", "把下面任一段配置复制给 AI 工具或 Agent 即可。改动端口/令牌后请重新复制（示例会带上当前值）。"));
-        var copyButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(24, 8, 0, 0) };
-        copyButtons.Children.Add(MakeCopyButton("复制接入配置 JSON", () => BuildMcpConfigJson(dc)));
-        copyButtons.Children.Add(MakeCopyButton("复制 Python 调用示例", () => BuildMcpPythonSnippet(dc)));
-        copyButtons.Children.Add(MakeCopyButton("复制 Node.js 调用示例", () => BuildMcpNodeSnippet(dc)));
-        mcpCard.Children.Add(copyButtons);
-
-        // ==================== 卡片 3：团队共享 ====================
+        // ---- 卡片 2：团队共享 ----
         var teamCard = AddCard(panel, "团队共享", "运行时（服务端口、mDNS 广播、定时元数据同步）在后台服务进程里——关闭主界面后本机仍持续向团队提供共享元数据。");
         var teamStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
         Action refreshTeam = () => teamStatus.Text = DescribeTeamStatus();
         refreshTeam();
         teamCard.Children.Add(teamStatus);
-
-        var teamButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        var teamRefreshBtn = MakeLinkButton("刷新状态");
-        teamRefreshBtn.Click += (_, _) => refreshTeam();
-        teamButtons.Children.Add(teamRefreshBtn);
-        teamCard.Children.Add(teamButtons);
+        teamCard.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 10, 0, 0),
+            Children = { MakeLinkButton("刷新状态", refreshTeam) }
+        });
         teamCard.Children.Add(new TextBlock
         {
             Text = $"同步间隔 {dc.TeamSyncIntervalMinutes} 分钟；在线成员、共享配置与诊断见主界面「团队管理」「局域网诊断」。",
@@ -186,7 +263,7 @@ public partial class SettingsWindow
             lines.Add($"心跳：{snapshot.HeartbeatAt:HH:mm:ss}{(snapshot.IsAlive ? "" : "（已超时）")} · 启动于 {snapshot.StartedAt:HH:mm:ss}");
             lines.Add(snapshot.Mcp.Port > 0
                 ? $"MCP：● http://127.0.0.1:{snapshot.Mcp.Port}/mcp"
-                : $"MCP：○ 未运行{(string.IsNullOrEmpty(snapshot.Mcp.Error) ? "" : $"（{snapshot.Mcp.Error}）")}");
+                : $"MCP：○ 未运行（在「知识访问」中查看端口/令牌配置）");
         }
         return string.Join(Environment.NewLine, lines);
     }
@@ -195,10 +272,10 @@ public partial class SettingsWindow
     {
         var snapshot = ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath);
         if (snapshot?.Mcp.Port > 0)
-            return $"✓ MCP 服务运行中：http://127.0.0.1:{snapshot.Mcp.Port}/mcp";
+            return $"✓ 服务运行中：http://127.0.0.1:{snapshot.Mcp.Port}/mcp";
         if (snapshot is { IsAlive: true })
-            return $"○ MCP 未运行{(string.IsNullOrEmpty(snapshot.Mcp.Error) ? "（可能已在设置中禁用）" : $"：{snapshot.Mcp.Error}")}";
-        return "○ 后台服务未运行，MCP 状态未知（保存任一设置或整理空间会拉起后台服务）";
+            return $"○ 未运行{(string.IsNullOrEmpty(snapshot.Mcp.Error) ? "（检查上方端口配置或等待后台服务重载）" : $"：{snapshot.Mcp.Error}")}";
+        return "○ 后台服务未运行（保存任一设置或整理空间会拉起后台服务）";
     }
 
     private static string DescribeTeamStatus()
@@ -264,7 +341,7 @@ public partial class SettingsWindow
     private static string BuildMcpNodeSnippet(AppConfiguration dc)
     {
         var tokenLine = string.IsNullOrWhiteSpace(dc.McpToken)
-            ? "// 未设置访问令牌，无需 headers"
+            ? "// 未设置访问令牌，无需 requestInit"
             : "  requestInit: { headers: { Authorization: \"Bearer " + dc.McpToken + "\" } }, // 已设置令牌";
         return $$"""
             // npm install @modelcontextprotocol/sdk
@@ -414,48 +491,26 @@ public partial class SettingsWindow
         return button;
     }
 
-    /// <summary>复制按钮：点击把 builder 产物放剪贴板并短暂显示「已复制 ✓」。
-    /// 剪贴板可能被其他程序长期占用（剪贴板管理器/云剪贴板/输入法），WPF 的 Clipboard.SetText
-    /// 会在 UI 线程内同步重试导致界面卡死——这里放到独立 STA 线程做有限重试，UI 始终可响应。</summary>
-    private static Button MakeCopyButton(string text, Func<string> builder)
+    /// <summary>后台线程把内容写入剪贴板并反馈按钮文案。剪贴板操作必须离开 UI 线程（见 ClipboardHelper 注释）。</summary>
+    private static async void StartCopy(Button button, Func<string> builder, string normalText, string doneText, string failText)
+    {
+        button.IsEnabled = false;
+        button.Content = "复制中…";
+        var payload = builder();
+        var owner = Application.Current?.MainWindow;
+        var error = await Task.Run(() => ClipboardHelper.TrySetText(payload, ClipboardHelper.GetWindowHandle(owner)));
+        button.IsEnabled = true;
+        button.Content = error is null ? doneText : $"{failText}（剪贴板被占用）";
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        timer.Tick += (_, _) => { button.Content = normalText; timer.Stop(); };
+        timer.Start();
+    }
+
+    /// <summary>复制按钮：点击把 builder 产物写入剪贴板并短暂显示「已复制 ✓」。</summary>
+    private static Button MakeCopyButton(string text, Func<string> builder, string normalText)
     {
         var button = MakeLinkButton(text);
-        button.Click += (_, _) =>
-        {
-            var payload = builder();
-            button.IsEnabled = false;
-            button.Content = "复制中…";
-            var thread = new Thread(() =>
-            {
-                var ok = false;
-                for (var attempt = 0; attempt < 10 && !ok; attempt++)
-                {
-                    try
-                    {
-                        Clipboard.SetDataObject(payload, copy: true);
-                        ok = true;
-                    }
-                    catch (Exception ex) when (ex is ExternalException or COMException or InvalidOperationException)
-                    {
-                        Thread.Sleep(100);
-                    }
-                }
-                button.Dispatcher.BeginInvoke(() =>
-                {
-                    button.IsEnabled = true;
-                    button.Content = ok ? "已复制 ✓" : "复制失败（剪贴板被占用）";
-                    var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-                    timer.Tick += (_, _) => { button.Content = text; timer.Stop(); };
-                    timer.Start();
-                });
-            })
-            {
-                IsBackground = true,
-                Name = "kbea-clipboard"
-            };
-            thread.SetApartmentState(ApartmentState.STA);
-            thread.Start();
-        };
+        button.Click += (_, _) => StartCopy(button, builder, normalText, "已复制 ✓", "复制失败");
         return button;
     }
 }
