@@ -17,13 +17,19 @@ namespace KBEA.App.Views;
 public partial class LanDiagnosticsWindow : Window
 {
     private readonly TeamShareClient _team;
+    private readonly int _configuredServicePort;
 
-    public LanDiagnosticsWindow(TeamShareClient team)
+    public LanDiagnosticsWindow(TeamShareClient team, int configuredServicePort)
     {
         InitializeComponent();
         _team = team;
+        _configuredServicePort = configuredServicePort;
         Loaded += async (_, _) => await RefreshAsync().ConfigureAwait(true);
     }
+
+    /// <summary>当前应放行的服务端口：优先 Worker 实际端口（状态文件），否则配置端口。</summary>
+    private int ResolveServicePort(ServiceStatusSnapshot? snapshot)
+        => snapshot is { Team: { Enabled: true, Port: > 0 } team } ? team.Port : _configuredServicePort;
 
     /// <summary>设备行 VM：peer 信息 + 端口连通性测试结果。</summary>
     public sealed class LanDeviceRow
@@ -62,12 +68,16 @@ public partial class LanDiagnosticsWindow : Window
             WorkerInfoText.Text = "后台服务未运行（mDNS 广播与团队服务端口都由它承载）——保存设置或整理空间会拉起";
         }
 
-        // 2) 防火墙放行状态（UDP 5353 入站被拦 = 双方对称 0 条应答的最常见原因）
-        var rulePresent = await Task.Run(FirewallHelper.IsRulePresent).ConfigureAwait(true);
+        // 2) 防火墙放行状态（UDP 5353 入站被拦 = 双方对称 0 条应答的最常见原因）——
+        //    与「团队管理 → 防火墙检测」同一套规则（KBEA TeamShare mDNS/Service），避免两套体系各自误报
+        var servicePort = ResolveServicePort(snapshot);
+        var rulePresent = await Task.Run(() =>
+            FirewallGuide.RulesReady(servicePort) && FirewallGuide.ServiceRuleMatches(servicePort)).ConfigureAwait(true);
         FirewallHintText.Text = rulePresent
-            ? "✓ 防火墙放行规则已存在（KBEA Team Share）"
+            ? $"✓ 防火墙放行规则已存在（KBEA TeamShare mDNS + 服务端口 {servicePort}）"
             : "⚠ 防火墙放行规则不存在：mDNS 组播应答（UDP 5353 入站）可能被拦截——点左下角「修复防火墙」弹 UAC 确认即可";
         FirewallHintText.Visibility = Visibility.Visible;
+        _resolvedServicePort = servicePort;
 
         // 3) 主动扫描一轮 + 等待应答
         HintText.Text = "扫描中…";
@@ -104,19 +114,23 @@ public partial class LanDiagnosticsWindow : Window
             : "";
     }
 
-    /// <summary>一键添加防火墙放行规则（UAC），成功后自动重新扫描。</summary>
+    private int _resolvedServicePort;
+
+    /// <summary>一键添加防火墙放行规则（UAC），成功后自动重新扫描。
+    /// 统一走 FirewallGuide（端口级规则 mDNS 5353/UDP + 服务端口范围 TCP，回读验证）。</summary>
     private async void OnFixFirewall(object sender, RoutedEventArgs e)
     {
         var button = (System.Windows.Controls.Button)sender;
         button.IsEnabled = false;
         button.Content = "添加中…";
-        var error = await Task.Run(FirewallHelper.AddRules).ConfigureAwait(true);
+        var ok = await Task.Run(() => FirewallGuide.TryAddRules(_resolvedServicePort)).ConfigureAwait(true);
         button.IsEnabled = true;
         button.Content = "修复防火墙";
-        if (error is not null)
+        if (!ok)
         {
-            MessageBox.Show(Application.Current?.MainWindow, $"防火墙规则未添加：{error}", "修复防火墙",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(Application.Current?.MainWindow,
+                "防火墙规则未能添加：可能取消了 UAC 确认，或组策略限制了修改。\n可尝试「团队管理 → 防火墙检测」，或手动放行 UDP 5353 入站。",
+                "修复防火墙", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         MessageBox.Show(Application.Current?.MainWindow, "防火墙放行规则已就绪，正在重新扫描…", "修复防火墙",

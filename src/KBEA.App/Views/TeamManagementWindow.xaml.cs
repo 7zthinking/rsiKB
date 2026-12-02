@@ -169,7 +169,7 @@ public partial class TeamManagerViewModel : ObservableObject
     /// <summary>局域网诊断面板：可视化查看 mDNS 发现链路与端口连通性。</summary>
     private void OpenLanDiagnostics()
     {
-        var win = new LanDiagnosticsWindow(_team) { Owner = System.Windows.Application.Current.MainWindow };
+        var win = new LanDiagnosticsWindow(_team, _configuration.TeamServicePort) { Owner = System.Windows.Application.Current.MainWindow };
         win.ShowDialog();
     }
 
