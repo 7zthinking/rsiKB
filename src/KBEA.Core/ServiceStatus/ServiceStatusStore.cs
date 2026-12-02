@@ -28,6 +28,12 @@ public sealed class TeamStatusEntry
     /// <summary>HTTPS 服务端口（0 = 未启用）。</summary>
     public int HttpsPort { get; set; }
 
+    /// <summary>mDNS 是否在广播（Worker 端发现服务运行状态）。</summary>
+    public bool MdnsRunning { get; set; }
+
+    /// <summary>mDNS 广播 IP 列表（诊断面板核对「对方有没有广播」用）。</summary>
+    public List<string> BroadcastIps { get; set; } = [];
+
     /// <summary>最近一轮同步完成时间。</summary>
     public DateTimeOffset? LastSyncAt { get; set; }
 

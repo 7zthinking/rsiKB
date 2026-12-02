@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Media;
 using KBEA.Core.Team;
+using KBEA.Core.ServiceStatus;
 using KBEA.Core.Storage;
 using KBEA.App.Services;
 
@@ -42,19 +43,37 @@ public partial class LanDiagnosticsWindow : Window
 
     private async Task RefreshAsync()
     {
-        // 1) 本机广播状态 + 应答统计 + 网卡
+        // 1) 本机链路状态：GUI 端监听（listen-only）+ 后台服务的广播状态（真正的 mDNS 广播方）
         var diag = _team.GetLanDiagnostics();
         SelfInfoText.Text = diag.Running
-            ? $"本机 {_team.Identity.Nickname}（机器码 {_team.Identity.MachineCode[..8]}…）正在广播：服务端口 {diag.ServicePort}，HTTPS {diag.HttpsPort}，广播 IP：{(diag.AdvertiseIps.Count > 0 ? string.Join("、", diag.AdvertiseIps) : "无（网卡过滤后为空！）")}"
-            : "mDNS 服务未运行";
-        StatsText.Text = $"mDNS 应答统计：收到 {diag.AnswerTotal} 条（有效 peer 计入设备列表；本机回环忽略 {diag.AnswerSelfIgnored}、服务名不符 {diag.AnswerNameMismatch}）——收到 0 条通常意味着组播被路由器/VPN 拦截或不在同一子网";
-        InterfaceList.ItemsSource = diag.Interfaces;
+            ? $"本机 {_team.Identity.Nickname}（机器码 {_team.Identity.MachineCode[..8]}…）GUI 端 mDNS 监听中（本端不广播，广播由后台服务进程负责）"
+            : "GUI 端 mDNS 监听未运行";
+        StatsText.Text = $"mDNS 应答统计：收到 {diag.AnswerTotal} 条（有效 peer 计入设备列表；本机回环忽略 {diag.AnswerSelfIgnored}、服务名不符 {diag.AnswerNameMismatch}）";
 
-        // 2) 主动扫描一轮 + 等待应答
+        var snapshot = ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath);
+        if (snapshot is { IsAlive: true } && snapshot.Team is { Enabled: true })
+        {
+            WorkerInfoText.Text = snapshot.Team.MdnsRunning
+                ? $"后台服务广播中：服务端口 {snapshot.Team.Port}，广播 IP {(snapshot.Team.BroadcastIps.Count > 0 ? string.Join("、", snapshot.Team.BroadcastIps) : "无（网卡过滤后为空！）")} · 最近同步 {snapshot.Team.LastSyncAt:HH:mm:ss}"
+                : $"后台服务在运行（端口 {snapshot.Team.Port}）但 mDNS 未广播——重启后台服务或查看 Worker 日志";
+        }
+        else
+        {
+            WorkerInfoText.Text = "后台服务未运行（mDNS 广播与团队服务端口都由它承载）——保存设置或整理空间会拉起";
+        }
+
+        // 2) 防火墙放行状态（UDP 5353 入站被拦 = 双方对称 0 条应答的最常见原因）
+        var rulePresent = await Task.Run(FirewallHelper.IsRulePresent).ConfigureAwait(true);
+        FirewallHintText.Text = rulePresent
+            ? "✓ 防火墙放行规则已存在（KBEA Team Share）"
+            : "⚠ 防火墙放行规则不存在：mDNS 组播应答（UDP 5353 入站）可能被拦截——点左下角「修复防火墙」弹 UAC 确认即可";
+        FirewallHintText.Visibility = Visibility.Visible;
+
+        // 3) 主动扫描一轮 + 等待应答
         HintText.Text = "扫描中…";
         await _team.ScanLanAsync(2500).ConfigureAwait(true);
 
-        // 3) 设备列表 + TCP 连通性
+        // 4) 设备列表 + TCP 连通性
         var rows = new ObservableCollection<LanDeviceRow>();
         foreach (var peer in _team.Peers)
         {
@@ -81,8 +100,28 @@ public partial class LanDiagnosticsWindow : Window
             DeviceList.Items.Refresh();
         }
         HintText.Text = rows.Count == 0
-            ? "提示：两台机器都打开本面板互相对照——若双方都显示 0 条应答，多半是路由器 AP 隔离/访客网络隔离组播，或 VPN 虚拟网卡干扰。"
+            ? "排查顺序：① 本行上方「后台服务广播状态」是否正常（异常→重启后台服务）② 防火墙放行（点「修复防火墙」）③ 两台机器都打开本面板互相对照 ④ 仍为 0 条则查路由器 AP 隔离/访客网络"
             : "";
+    }
+
+    /// <summary>一键添加防火墙放行规则（UAC），成功后自动重新扫描。</summary>
+    private async void OnFixFirewall(object sender, RoutedEventArgs e)
+    {
+        var button = (System.Windows.Controls.Button)sender;
+        button.IsEnabled = false;
+        button.Content = "添加中…";
+        var error = await Task.Run(FirewallHelper.AddRules).ConfigureAwait(true);
+        button.IsEnabled = true;
+        button.Content = "修复防火墙";
+        if (error is not null)
+        {
+            MessageBox.Show(Application.Current?.MainWindow, $"防火墙规则未添加：{error}", "修复防火墙",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        MessageBox.Show(Application.Current?.MainWindow, "防火墙放行规则已就绪，正在重新扫描…", "修复防火墙",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+        await RefreshAsync().ConfigureAwait(true);
     }
 
     private async Task<(bool Ok, string Note)> TestPortAsync(string ip, int port)

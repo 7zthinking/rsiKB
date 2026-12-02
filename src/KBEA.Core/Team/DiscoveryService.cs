@@ -27,12 +27,14 @@ public sealed class DiscoveryService : IDisposable
     private ServiceProfile? _profile;
     private readonly Dictionary<string, PeerInfo> _peers = new(StringComparer.Ordinal);
     private bool _running;
+    private bool _advertise;
 
     public event Action? PeersChanged;
 
     /// <summary>局域网诊断快照：本机广播状态 + mDNS 应答统计 + 网卡信息（供诊断面板展示）。</summary>
     public sealed record LanDiagnostics(
         bool Running,
+        bool AdvertiseEnabled,
         int ServicePort,
         int HttpsPort,
         IReadOnlyList<string> AdvertiseIps,
@@ -66,7 +68,7 @@ public sealed class DiscoveryService : IDisposable
             var advertised = _profile is not null
                 ? GetAdvertiseAddresses().Select(a => a.ToString()).ToList()
                 : [];
-            return new LanDiagnostics(_running, ServicePort, ServiceHttpsPort, advertised,
+            return new LanDiagnostics(_running, _advertise, ServicePort, ServiceHttpsPort, advertised,
                 _answerTotal, _answerSelfIgnored, _answerNameMismatch, interfaces);
         }
     }
@@ -76,7 +78,16 @@ public sealed class DiscoveryService : IDisposable
         _identity = identity;
         _teamIdProvider = teamIdProvider;
         _staleTimer = new System.Timers.Timer(30_000) { AutoReset = true };
-        _staleTimer.Elapsed += (_, _) => MarkStalePeers();
+        _staleTimer.Elapsed += (_, _) =>
+        {
+            MarkStalePeers();
+            // listen-only 端没有广播陪伴刷新，主动重发查询以维持在线列表新鲜
+            if (!_advertise)
+            {
+                try { _sdns?.QueryServiceInstances(new DomainName(ServiceName)); }
+                catch (Exception ex) when (ex is SocketException or IOException) { }
+            }
+        };
     }
 
     /// <summary>当前全部已知同伴（含离线）。</summary>
@@ -105,6 +116,7 @@ public sealed class DiscoveryService : IDisposable
     {
         if (_running) return;
         _running = true;
+        _advertise = advertise;
         _mdns = new MulticastService();
         _mdns.AnswerReceived += OnAnswerReceived;
         _sdns = new ServiceDiscovery(_mdns);

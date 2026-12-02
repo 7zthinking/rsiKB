@@ -14,10 +14,14 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <TextBlock Text="mDNS 发现链路诊断" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8" />
             <TextBlock x:Name="SelfInfoText" Grid.Row="1" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" Text="读取中…" />
-            <TextBlock x:Name="StatsText" Grid.Row="2" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,6,0,0" Text="—" />
+            <TextBlock x:Name="WorkerInfoText" Grid.Row="2" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" Text="—" />
+            <TextBlock x:Name="StatsText" Grid.Row="3" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,6,0,0" Text="—" />
+            <TextBlock x:Name="FirewallHintText" Grid.Row="4" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
         </Grid>
 
         <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
@@ -63,6 +67,7 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="HintText" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" FontSize="12" />
             <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button Content="修复防火墙" Style="{StaticResource ToolbarButton}" Click="OnFixFirewall" Margin="0,0,8,0" ToolTip="把 KBEA 与后台服务加入 Windows 防火墙入站放行（弹 UAC 确认）；mDNS 组播应答被防火墙拦截是「0 条应答」最常见的原因" />
                 <Button Content="重新扫描" Style="{StaticResource ToolbarButton}" Click="OnRescan" Margin="0,0,8,0" />
                 <Button Content="重测端口" Style="{StaticResource ToolbarButton}" Click="OnRetest" />
             </StackPanel>

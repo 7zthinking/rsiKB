@@ -90,6 +90,9 @@ public sealed class TeamShareService : IDisposable
     /// <summary>主动发一轮 mDNS 查询并等待应答落缓存（诊断面板「重新扫描」）。</summary>
     public Task ScanLanAsync(int waitMs = 2500) => _discovery.QueryPeersAsync(waitMs);
 
+    /// <summary>mDNS 发现链路诊断快照（Worker 广播状态写入 service-status.json，供 App 诊断面板显示）。</summary>
+    public DiscoveryService.LanDiagnostics GetDiscoveryDiagnostics() => _discovery.GetDiagnostics();
+
     // ---------- 生命周期 ----------
 
     public void Start()

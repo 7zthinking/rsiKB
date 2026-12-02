@@ -219,6 +219,20 @@ public sealed class WorkerServiceHost : IDisposable
                 }
                 : new TeamStatusEntry()
         };
+        // mDNS 广播状态（诊断面板「后台服务广播状态」行——两台机器对拍时核对对方是否真的在广播）
+        if (_teamShare is { IsRunning: true })
+        {
+            try
+            {
+                var diag = _teamShare.GetDiscoveryDiagnostics();
+                snapshot.Team.MdnsRunning = diag.Running && diag.ServicePort > 0;
+                snapshot.Team.BroadcastIps = [.. diag.AdvertiseIps];
+            }
+            catch (Exception ex)
+            {
+                WorkerLog.Write("[团队] 读取发现诊断失败：" + ex.Message);
+            }
+        }
         ServiceStatusSnapshot.Save(_statusPath, snapshot);
     }
 
