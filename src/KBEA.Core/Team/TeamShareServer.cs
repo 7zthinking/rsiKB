@@ -25,6 +25,9 @@ public sealed class TeamShareServer : IDisposable
 {
     private const string DavUserItemKey = "KBEA-DavUser";
 
+    /// <summary>运行期诊断回调（RunAsync 阶段崩溃经此暴露；宿主接 WorkerLog / GlobalStatus）。</summary>
+    public static Action<string>? Log;
+
     private readonly TeamStore _store;
     private readonly MachineIdentity _identity;
     private readonly Func<List<TeamFolder>> _teamsProvider;
@@ -244,9 +247,10 @@ public sealed class TeamShareServer : IDisposable
         // 之前用 fire-and-forget RunAsync，绑定异常（端口占用）落在未观察 Task 里，
         // Start 误报成功、异常经 finalizer 线程炸进程
         app.StartAsync().GetAwaiter().GetResult();
-        _ = app.RunAsync().ContinueWith(
-            t => _ = t.Exception,
-            TaskContinuationOptions.OnlyOnFaulted);
+        // 注意：不能在 StartAsync 之后再调 RunAsync——RunAsync 内部会再次 Host.StartAsync，
+        // Kestrel 二次启动抛 "Server has already started" → 整个 Host 停止 → socket 全关，
+        // 而 Port 属性照旧、状态文件继续虚报运行中（两台机器 TCP 服务全死的根因）。
+        // StartAsync 后 Host 已在处理请求，无需 RunAsync 阻塞；停止走 Dispose → StopAsync。
     }
 
     public void Dispose() => _app?.StopAsync(TimeSpan.FromSeconds(2)).Wait(TimeSpan.FromSeconds(3));

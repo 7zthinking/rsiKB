@@ -86,6 +86,7 @@ public sealed class WorkerServiceHost : IDisposable
             var store = new TeamStore();
             var settings = new TeamShareService.TeamSettings(
                 config.TeamCacheLimitGb, config.TeamSyncIntervalMinutes, config.TeamServicePort);
+            TeamShareServer.Log = message => WorkerLog.Write("[团队] " + message);
             var team = new TeamShareService(
                 id => LoadConfiguration().Spaces.FirstOrDefault(s => s.Id == id),
                 () => settings,
