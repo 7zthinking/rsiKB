@@ -1,6 +1,6 @@
 using System.IO;
 
-namespace KBEA.App.Services;
+namespace KBEA.Core.Team;
 
 /// <summary>
 /// 内容寻址缓存（LRU）：预览/打开过的团队共享文件按 SHA-256 键存本地，

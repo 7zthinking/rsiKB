@@ -1,5 +1,6 @@
 using KBEA.Core.Archive;
 using KBEA.Core.Models;
+using KBEA.Core.Team;
 
 namespace KBEA.App.Services;
 
@@ -27,5 +28,5 @@ public interface IDialogService
     void ShowHistory(string title, string repositoryPath);
     void ShowArchives(IEnumerable<ArchiveRecord> records, string title);
     IGitProgress BeginGitOperation(string title, string subtitle);
-    void ShowTeamManager(TeamShareService teamService, AppConfiguration configuration, Action onChanged);
+    void ShowTeamManager(TeamShareClient teamService, AppConfiguration configuration, Action onChanged);
 }

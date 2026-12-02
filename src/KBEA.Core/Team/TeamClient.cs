@@ -2,9 +2,8 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using KBEA.Core.Team;
 
-namespace KBEA.App.Services;
+namespace KBEA.Core.Team;
 
 /// <summary>团队共享 HTTP 客户端：全部请求带机器签名。HTTPS 对端按成员表公钥钉扎（自签证书无 CA 链）。</summary>
 public sealed class TeamClient

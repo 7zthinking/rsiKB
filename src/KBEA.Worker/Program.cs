@@ -145,7 +145,7 @@ internal static class Program
         }
     }
 
-    private static void Log(string message) => Console.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}");
+    private static void Log(string message) => Services.WorkerLog.Write($"[{DateTime.Now:HH:mm:ss}] {message}");
 
     private static void PrintHelp()
     {

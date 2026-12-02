@@ -143,11 +143,19 @@ public partial class SettingsWindow
 
         // ==================== 团队共享 ====================
         panel.Children.Add(SectionTitle("团队共享"));
+        var teamStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+        Action refreshTeam = () => teamStatus.Text = DescribeTeamStatus();
+        refreshTeam();
+        panel.Children.Add(teamStatus);
+        var refreshTeamBtn = MakeLinkButton("刷新状态");
+        refreshTeamBtn.Click += (_, _) => refreshTeam();
+        panel.Children.Add(refreshTeamBtn);
         panel.Children.Add(new TextBlock
         {
-            Text = $"团队共享服务与主界面一起运行（局域网协作，双方都要开着 KBEA）：本机服务端口默认 {dc.TeamServicePort}，同步间隔 {dc.TeamSyncIntervalMinutes} 分钟。在线成员、同步状态与诊断见主界面「团队管理」。",
+            Text = $"团队共享运行时（服务端口、mDNS 广播、定时元数据同步）已迁入后台服务进程——关闭主界面后本机仍持续向团队提供共享元数据；同步间隔 {dc.TeamSyncIntervalMinutes} 分钟。在线成员与诊断见主界面「团队管理」「局域网诊断」。",
             Foreground = (System.Windows.Media.Brush)FindResource("SecondaryTextBrush"),
-            TextWrapping = TextWrapping.Wrap
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 8, 0, 0)
         });
 
         return panel;
@@ -184,6 +192,22 @@ public partial class SettingsWindow
         if (snapshot is { IsAlive: true })
             return $"○ MCP 未运行{(string.IsNullOrEmpty(snapshot.Mcp.Error) ? "（可能已在设置中禁用）" : $"：{snapshot.Mcp.Error}")}";
         return "○ 后台服务未运行，MCP 状态未知（保存任一设置或整理空间会拉起后台服务）";
+    }
+
+    private static string DescribeTeamStatus()
+    {
+        var snapshot = ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath);
+        if (snapshot is not { IsAlive: true } || snapshot.Team is not { Enabled: true, Port: > 0 })
+            return "○ 团队共享服务未运行（保存设置或整理空间时会拉起后台服务）";
+        var lines = new List<string>
+        {
+            $"✓ 团队共享服务运行中：端口 {snapshot.Team.Port}" +
+            (snapshot.Team.HttpsPort > 0 ? $"（HTTPS {snapshot.Team.HttpsPort}）" : "")
+        };
+        lines.Add(snapshot.Team.LastSyncAt is { } syncAt
+            ? $"最近同步：{syncAt:yyyy-MM-dd HH:mm:ss}{(string.IsNullOrEmpty(snapshot.Team.LastSyncError) ? "" : $" · 上次异常：{snapshot.Team.LastSyncError}")}"
+            : "尚未执行过同步（加入团队或声明共享后自动开始）");
+        return string.Join(Environment.NewLine, lines);
     }
 
     // ==================== MCP 接入片段 ====================

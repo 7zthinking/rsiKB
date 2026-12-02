@@ -4,6 +4,7 @@ using KBEA.App.Views;
 using KBEA.Core.Archive;
 using KBEA.Core.Git;
 using KBEA.Core.Models;
+using KBEA.Core.Team;
 using Microsoft.Win32;
 
 namespace KBEA.App.Services;
@@ -90,7 +91,7 @@ public sealed class DialogService : IDialogService
         dialog.ShowDialog();
     }
 
-    public void ShowTeamManager(TeamShareService teamService, AppConfiguration configuration, Action onChanged)
+    public void ShowTeamManager(TeamShareClient teamService, AppConfiguration configuration, Action onChanged)
     {
         var dialog = new TeamManagementWindow(teamService, configuration, this) { Owner = Application.Current.MainWindow };
         dialog.ShowDialog();

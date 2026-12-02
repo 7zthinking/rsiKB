@@ -7,6 +7,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- TeamShareServer（团队共享 Kestrel 服务）已从 App 迁入 Core，Worker 进程承载 -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="DiffPlex" Version="1.7.2" />
     <!-- LibGit2Sharp 已随 P2 迁入 kbea-plugin-git（docs/plugin-architecture.md §5）-->
     <PackageReference Include="Makaretu.Dns.Multicast" Version="0.27.0" />

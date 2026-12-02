@@ -16,6 +16,25 @@ public sealed class ServiceStatusEntry
     public string? Error { get; set; }
 }
 
+/// <summary>团队共享服务状态（设置页「服务与进程」展示）。</summary>
+public sealed class TeamStatusEntry
+{
+    /// <summary>服务是否运行中。</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>HTTP 服务端口（0 = 未启动）。</summary>
+    public int Port { get; set; }
+
+    /// <summary>HTTPS 服务端口（0 = 未启用）。</summary>
+    public int HttpsPort { get; set; }
+
+    /// <summary>最近一轮同步完成时间。</summary>
+    public DateTimeOffset? LastSyncAt { get; set; }
+
+    /// <summary>最近一轮同步的异常信息（正常为 null）。</summary>
+    public string? LastSyncError { get; set; }
+}
+
 /// <summary>Worker 写入、App 设置页读取的服务状态快照（service-status.json）。</summary>
 public sealed class ServiceStatusSnapshot
 {
@@ -30,6 +49,9 @@ public sealed class ServiceStatusSnapshot
 
     /// <summary>MCP 服务状态。</summary>
     public ServiceStatusEntry Mcp { get; set; } = new();
+
+    /// <summary>团队共享服务状态（服务端口 / 最近同步）。</summary>
+    public TeamStatusEntry Team { get; set; } = new();
 
     /// <summary>心跳是否新鲜（60 秒内有刷新）。</summary>
     [JsonIgnore]

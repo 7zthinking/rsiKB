@@ -12,11 +12,11 @@ namespace KBEA.App.Views;
 
 /// <summary>
 /// 团队管理窗口：新建/加入团队、成员与 owner 信息、本机共享给各团队的空间与权限、邀请码。
-/// 共享操作直接落到 teamService（写入 spaces.jsonl + 触发导出同步）。
+/// 共享操作落到 teamService（写入 spaces.jsonl），同步由 Worker 后台进程感知并执行。
 /// </summary>
 public partial class TeamManagementWindow : Window
 {
-    public TeamManagementWindow(TeamShareService teamService, AppConfiguration configuration, IDialogService dialogs)
+    public TeamManagementWindow(TeamShareClient teamService, AppConfiguration configuration, IDialogService dialogs)
     {
         InitializeComponent();
         DataContext = new TeamManagerViewModel(teamService, configuration, dialogs);
@@ -27,11 +27,11 @@ public partial class TeamManagementWindow : Window
 /// <summary>团队管理窗口 VM。</summary>
 public partial class TeamManagerViewModel : ObservableObject
 {
-    private readonly TeamShareService _team;
+    private readonly TeamShareClient _team;
     private readonly AppConfiguration _configuration;
     private readonly IDialogService _dialogs;
 
-    public TeamManagerViewModel(TeamShareService teamService, AppConfiguration configuration, IDialogService dialogs)
+    public TeamManagerViewModel(TeamShareClient teamService, AppConfiguration configuration, IDialogService dialogs)
     {
         _team = teamService;
         _configuration = configuration;

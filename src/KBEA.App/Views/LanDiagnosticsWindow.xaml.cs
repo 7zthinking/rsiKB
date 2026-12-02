@@ -15,9 +15,9 @@ namespace KBEA.App.Views;
 /// </summary>
 public partial class LanDiagnosticsWindow : Window
 {
-    private readonly TeamShareService _team;
+    private readonly TeamShareClient _team;
 
-    public LanDiagnosticsWindow(TeamShareService team)
+    public LanDiagnosticsWindow(TeamShareClient team)
     {
         InitializeComponent();
         _team = team;

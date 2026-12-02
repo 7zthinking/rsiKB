@@ -100,7 +100,8 @@ public sealed class DiscoveryService : IDisposable
         lock (_sync) return _peers.TryGetValue(machineCode, out var peer) ? peer : null;
     }
 
-    public void Start()
+    /// <summary>启动 mDNS。<param name="advertise">false = 仅监听（App UI 端用，不广播本机 profile，避免与 Worker 双广播冲突）。</param></summary>
+    public void Start(bool advertise = true)
     {
         if (_running) return;
         _running = true;
@@ -109,7 +110,7 @@ public sealed class DiscoveryService : IDisposable
         _sdns = new ServiceDiscovery(_mdns);
         _mdns.Start();
         _staleTimer.Start();
-        Advertise();
+        if (advertise) Advertise();
         _sdns.QueryServiceInstances(new DomainName(ServiceName));
     }
 

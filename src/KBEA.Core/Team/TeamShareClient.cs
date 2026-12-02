@@ -1,58 +1,58 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.IO;
-using System.Net.Sockets;
 using KBEA.Core.Models;
-using KBEA.Core.Team;
+using KBEA.Core.ServiceStatus;
 
-namespace KBEA.App.Services;
+namespace KBEA.Core.Team;
 
 /// <summary>
-/// 团队共享总编排：身份 + mDNS 发现 + Kestrel 服务 + 同步引擎 + 引用空间镜像。
-/// 由 MainViewModel 持有并在启动时 Start。
+/// 团队共享的 App UI 门面（发现/建立连接 + 读聚合 + 按需拉取）。
+/// 与 <see cref="TeamShareService"/>（Worker 承载的运行时：Kestrel 服务 / mDNS 广播 / 定时同步）的分工：
+/// - 本类的团队操作只写 TeamStore 盘文件；Worker 端 FileSystemWatcher 感知变化后
+///   自动 ReloadTeams + 重新广播 + 立即同步（无需 IPC）。
+/// - mDNS 用 listen-only 模式（只监听应答 + 主动查询，不广播本机 profile，避免与 Worker 双广播冲突）。
+/// - Worker 同步落盘后，本类经 teams 目录 watcher 触发 SharesChanged 通知 UI 刷新。
 /// </summary>
-public sealed class TeamShareService : IDisposable
+public sealed class TeamShareClient : IDisposable
 {
-    public const int PreferredPort = 52235;
-
     private readonly TeamStore _store;
     private readonly MachineIdentity _identity;
     private readonly TeamClient _client;
-    private TeamShareServer _server = null!;
-    private readonly DiscoveryService _discovery = null!;
-    private readonly TeamSyncEngine _syncEngine = null!;
-    private ContentCache _cache = null!;
-    private readonly System.Timers.Timer _syncTimer = null!;
-    private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private readonly DiscoveryService _discovery;
+    private readonly TeamSpaceMirror _mirror;
+    private readonly ContentCache _cache;
+    private readonly FileSystemWatcher _watcher;
+    private readonly System.Timers.Timer _sharesDebounce;
     private readonly Action<string> _log;
 
-    /// <summary>SpaceId → 本机空间路径（MainViewModel 提供配置视图）。</summary>
-    private readonly Func<Guid, SpaceDefinition?> _spaceResolver;
-    private readonly Func<TeamSettings> _settings;
-    private readonly TeamSpaceMirror _mirror;
+    /// <summary>同伴在线状态变化（mDNS 后台线程触发，UI 需自行调度）。</summary>
+    public event Action? PeersChanged;
 
-    private CancellationTokenSource? _pullCts;
+    /// <summary>teams 目录内容变化（Worker 同步落盘 / 本机团队操作写盘），UI 刷新聚合数据。</summary>
+    public event Action? SharesChanged;
 
-    /// <summary>共享设置（设置页可改，启动时读取）：缓存限额 GB / 同步间隔分钟 / 服务端口。</summary>
-    public sealed record TeamSettings(double CacheLimitGb, int SyncIntervalMinutes, int ServicePort);
-
-    public TeamShareService(Func<Guid, SpaceDefinition?> spaceResolver, Func<TeamSettings> settings, Action<string>? log = null)
+    public TeamShareClient(Action<string>? log = null)
     {
         _log = log ?? (_ => { });
-        _spaceResolver = spaceResolver;
-        _settings = settings;
         _store = new TeamStore();
         _identity = MachineIdentity.LoadOrCreate();
         _client = new TeamClient(_identity);
         _mirror = new TeamSpaceMirror(_client, GetPeer);
-        _server = new TeamShareServer(_store, _identity, () => Teams, id => _spaceResolver(id));
-        _discovery = new DiscoveryService(_identity, () => Teams.Select(t => t.Definition.TeamId).ToList());
-        _syncEngine = new TeamSyncEngine(_store, _identity, GetPeer, _log);
         _cache = new ContentCache();
-        _syncTimer = new System.Timers.Timer(TimeSpan.FromMinutes(5)) { AutoReset = true };
-        _syncTimer.Elapsed += (_, _) => _ = SyncNowAsync("定时");
-
+        _discovery = new DiscoveryService(_identity, () => Teams.Select(t => t.Definition.TeamId).ToList());
         _discovery.PeersChanged += () => PeersChanged?.Invoke();
+
+        _sharesDebounce = new System.Timers.Timer(500) { AutoReset = false };
+        _sharesDebounce.Elapsed += (_, _) => SharesChanged?.Invoke();
+        _watcher = new FileSystemWatcher(_store.RootPath)
+        {
+            IncludeSubdirectories = true,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.DirectoryName
+        };
+        _watcher.Created += (_, _) => _sharesDebounce.Start();
+        _watcher.Changed += (_, _) => _sharesDebounce.Start();
+        _watcher.Deleted += (_, _) => _sharesDebounce.Start();
+        _watcher.Renamed += (_, _) => _sharesDebounce.Start();
+        _watcher.Error += (_, e) => _log($"[团队] 目录监听异常：{e.GetException().Message}");
     }
 
     // ---------- 状态 ----------
@@ -64,14 +64,9 @@ public sealed class TeamShareService : IDisposable
     public TeamStore Store => _store;
     public TeamSpaceMirror Mirror => _mirror;
     public ContentCache Cache => _cache;
-    public int ServerPort => _server.Port;
-    public bool IsRunning { get; private set; }
 
-    /// <summary>同伴在线状态变化（mDNS 线程触发，UI 需自行调度）。</summary>
-    public event Action? PeersChanged;
-
-    /// <summary>一轮同步完成（共享条目可能变化）。</summary>
-    public event Action? SharesChanged;
+    /// <summary>团队共享服务端口（由 Worker 承载；读状态快照，未运行返回 0）。</summary>
+    public int ServerPort => ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath)?.Team.Port ?? 0;
 
     public PeerInfo? GetPeer(string machineCode) => _discovery.GetPeer(machineCode);
 
@@ -83,50 +78,29 @@ public sealed class TeamShareService : IDisposable
     /// <summary>主动发一轮 mDNS 查询并等待应答落缓存（诊断面板「重新扫描」）。</summary>
     public Task ScanLanAsync(int waitMs = 2500) => _discovery.QueryPeersAsync(waitMs);
 
-    // ---------- 生命周期 ----------
-
+    /// <summary>启动：加载团队 + listen-only mDNS 监听（广播由 Worker 负责）。</summary>
     public void Start()
     {
-        if (IsRunning) return;
-        var settings = _settings();
-        var cacheLimitBytes = (long)Math.Clamp(settings.CacheLimitGb, 0.1, 100) * 1024 * 1024 * 1024;
-        _cache = new ContentCache(cacheLimitBytes);
-        _syncTimer.Interval = TimeSpan.FromMinutes(Math.Clamp(settings.SyncIntervalMinutes, 1, 120)).TotalMilliseconds;
         ReloadTeams();
-        var port = _server.Start(settings.ServicePort > 0 ? settings.ServicePort : PreferredPort);
-        if (port == 0)
-        {
-            _log("[团队] 服务端口启动失败（连续 6 个端口被占用）");
-            return;
-        }
-        _discovery.ServicePort = port;
-        _discovery.ServiceHttpsPort = _server.HttpsPort;
         try
         {
-            _discovery.Start();
+            _discovery.Start(advertise: false);
+            _watcher.EnableRaisingEvents = true;
         }
-        catch (Exception ex) when (ex is SocketException or IOException)
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
         {
-            _log($"[团队] mDNS 启动失败：{ex.Message}（可改用手动添加成员）");
+            _log($"[团队] 本机 mDNS 监听启动失败：{ex.Message}（在线状态将以广播缓存为准）");
         }
-        IsRunning = true;
-        _syncTimer.Start();
-        PushWebDavCredentials();
-        _ = Task.Run(() => SyncNowAsync("启动"));
-        _log($"[团队] 本机身份 {_identity.DisplayCode} · 服务端口 {port}" +
-             (_server.HttpsPort > 0 ? $"（HTTPS {_server.HttpsPort}）" : "") + $" · 昵称 {_identity.Nickname}");
     }
 
     public void Dispose()
     {
-        _syncTimer.Stop();
-        _pullCts?.Cancel();
+        _watcher.Dispose();
+        _sharesDebounce.Dispose();
         _discovery.Dispose();
-        _server.Dispose();
-        _syncGate.Dispose();
     }
 
-    // ---------- 团队操作 ----------
+    // ---------- 团队操作（写盘；同步/广播由 Worker watcher 感知后自动执行） ----------
 
     public void ReloadTeams()
     {
@@ -144,21 +118,17 @@ public sealed class TeamShareService : IDisposable
     {
         var team = _store.CreateTeam(_identity, name);
         ReloadTeams();
-        RefreshAdvertisement();
         return team;
     }
 
     /// <summary>生成当前团队的邀请码（owner）。</summary>
     public string GenerateInviteCode(TeamFolder team) => _store.GenerateInviteCode(team.Definition, _identity);
 
-    /// <summary>owner 接受加入请求后广播成员表已由服务端完成；这里刷新团队列表与广播。</summary>
-    public void NotifyMembersChanged()
-    {
-        ReloadTeams();
-        RefreshAdvertisement();
-    }
+    /// <summary>owner 接受加入请求后成员表由服务端下发；这里刷新本地团队列表（广播/同步由 Worker 感知）。</summary>
+    public void NotifyMembersChanged() => ReloadTeams();
 
-    /// <summary>用邀请码加入团队：短码经 mDNS+HTTP 向 owner 换取完整签名载荷（本机 invite.json 也会兜底解析）；owner 在线即自动入队，离线报错。</summary>
+    /// <summary>用邀请码加入团队：短码经 mDNS+HTTP 向 owner 换取完整签名载荷（本机 invite.json 兜底解析）；
+    /// owner 的兑换端点由其 Worker 后台进程提供——owner 关闭主界面也能加入。</summary>
     public async Task<(bool Success, string Message)> JoinTeamAsync(string inviteCode)
     {
         var invite = await ResolveInvite(inviteCode.Trim()).ConfigureAwait(false);
@@ -178,9 +148,7 @@ public sealed class TeamShareService : IDisposable
             return (false, response?.Message is { Length: > 0 } message ? message : "加入失败");
         _store.SaveJoinedTeam(response.Team, response.Members, _identity.MachineCode);
         ReloadTeams();
-        RefreshAdvertisement();
-        _ = Task.Run(() => SyncNowAsync("加入团队"));
-        return (true, $"已加入团队「{response.Team.Name}」");
+        return (true, $"已加入团队「{response.Team.Name}」（后台服务将自动开始同步）");
     }
 
     /// <summary>退出团队。</summary>
@@ -188,7 +156,6 @@ public sealed class TeamShareService : IDisposable
     {
         _store.LeaveTeam(teamId);
         ReloadTeams();
-        RefreshAdvertisement();
     }
 
     /// <summary>邀请码解析：短码（KBEA-XXXX-XXXX）经 mDNS 找在线机器逐个 HTTP 换取完整载荷，本机 invite.json 兜底；长 base64 码直接本地解析。</summary>
@@ -198,8 +165,7 @@ public sealed class TeamShareService : IDisposable
         if (code.Length > 30)
             return _store.ParseInviteCode(code);
 
-        // 短码 → 先问本机（owner 自己 rejoin 或同机测试），再主动发一轮 mDNS 查询刷新在线列表后遍历。
-        // 之前只遍历缓存 peer：加入方刚启动/缓存过期时列表为空 → 没尝试任何广播就报"过期"
+        // 短码 → 先问本机（owner 自己 rejoin 或同机测试），再主动发一轮 mDNS 查询刷新在线列表后遍历
         var local = _store.ResolveShortInvite(code);
         if (local is not null) return local;
 
@@ -212,84 +178,25 @@ public sealed class TeamShareService : IDisposable
         return null;
     }
 
-    /// <summary>更新本机对某团队的共享声明（TeamLink 空间禁止共享，调用方保证）。</summary>
+    /// <summary>更新本机对某团队的共享声明（TeamLink 空间禁止共享，调用方保证）。
+    /// 只写盘：Worker watcher 感知变化后自动重新导出元数据并同步。</summary>
     public void SetShares(string teamId, List<SpaceShareDeclaration> shares)
     {
         _store.WriteMyShares(teamId, _identity.MachineCode, shares);
         ReloadTeams();
-        RefreshAdvertisement();
-        // 元数据导出（逐文件算 hash）必须在后台跑：SyncNowAsync 内部会先 ExportOwn 再拉取。
-        // 之前在这里同步导出，大空间会冻结 UI 线程数分钟（点添加共享空间即卡死的根因）
-        _ = Task.Run(() => SyncNowAsync("共享变更"));
     }
 
-    private void RefreshAdvertisement()
-    {
-        try { _discovery.RefreshAdvertisement(); }
-        catch (Exception ex) when (ex is SocketException or IOException) { }
-    }
-
-    // ---------- WebDAV 自动凭据 ----------
-
-    /// <summary>
-    /// 给每个在线 peer 写 Windows 凭据（cmdkey）：user=本机机器码、pass=本机签发的 24h WebDAV 令牌。
-    /// 这样外部程序（资源管理器映射 UNC）无需手动输密码即可通过服务端 Basic 认证。
-    /// WebClient 凭据目标格式在「ip:port」与「ip@port」间因系统版本而异，双写幂等覆盖；
-    /// 每轮同步重写即滚动续期。失败静默（用户仍可手动映射输密码）。
-    /// </summary>
-    private void PushWebDavCredentials()
-    {
-        var token = _identity.CreateWebDavToken();
-        foreach (var peer in Peers.Where(p => p.Online))
-        {
-            PushCredential($"{peer.Ip}:{peer.Port}", _identity.MachineCode, token);
-            if (peer.HttpsPort > 0) PushCredential($"{peer.Ip}:{peer.HttpsPort}", _identity.MachineCode, token);
-        }
-    }
-
-    private static void PushCredential(string target, string machineCode, string token)
+    /// <summary>请求 Worker 立即同步一轮（touch .sync-request；watcher 感知后执行）。</summary>
+    public void RequestSync()
     {
         try
         {
-            using var process = Process.Start(new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c cmdkey /add:\"{target}\" /user:{machineCode} /pass:{token}",
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-            process?.WaitForExit(3000);
+            Directory.CreateDirectory(_store.RootPath);
+            File.WriteAllText(Path.Combine(_store.RootPath, ".sync-request"), DateTimeOffset.UtcNow.ToString("O"));
         }
-        catch (Exception ex) when (ex is Win32Exception or IOException or InvalidOperationException) { }
-    }
-
-    // ---------- 同步 ----------
-
-    /// <summary>一轮完整同步：导出自己 + 拉取他人。可并发调用（信号量防重入）。</summary>
-    public async Task SyncNowAsync(string trigger)
-    {
-        if (!IsRunning) return;
-        if (!await _syncGate.WaitAsync(0).ConfigureAwait(false)) return;
-        try
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _pullCts = new CancellationTokenSource();
-            foreach (var team in Teams)
-            {
-                _syncEngine.ExportOwn(team, id => _spaceResolver(id)?.Path);
-            }
-            await _syncEngine.PullAllAsync(Teams, _pullCts.Token).ConfigureAwait(false);
-            SharesChanged?.Invoke();
-            // 同步成功后刷新一次凭据：此时在线 peer 可能比启动时多（cmdkey 幂等覆盖 = 令牌滚动续期）
-            PushWebDavCredentials();
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            _log($"[团队] 同步异常：{ex.Message}");
-        }
-        finally
-        {
-            _syncGate.Release();
+            _log($"[团队] 请求同步失败：{ex.Message}");
         }
     }
 

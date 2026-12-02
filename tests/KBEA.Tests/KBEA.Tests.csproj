@@ -10,6 +10,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- TeamShareServer（Core 源码编入）需要 AspNetCore 框架引用 -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="coverlet.collector" Version="6.0.0" />
     <PackageReference Include="DiffPlex" Version="1.7.2" />
     <PackageReference Include="LibGit2Sharp" Version="0.31.0" />

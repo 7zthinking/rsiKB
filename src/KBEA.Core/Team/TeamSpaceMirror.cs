@@ -1,8 +1,7 @@
 using System.IO;
 using KBEA.Core.Models;
-using KBEA.Core.Team;
 
-namespace KBEA.App.Services;
+namespace KBEA.Core.Team;
 
 /// <summary>
 /// 团队引用空间镜像：把团队成员共享的空间同步到本地镜像目录

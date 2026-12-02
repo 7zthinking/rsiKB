@@ -45,7 +45,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private SidebarSection _sidebarSection = SidebarSection.Workspace;
     private bool _isAssistantOpen;
     private bool _disposed;
-    private readonly TeamShareService _team;
+    private readonly TeamShareClient _team;
     private PluginHostService? _pluginHost;
 
     public MainViewModel(WorkspaceStore store, FileBrowserService files, PluginCatalog plugins, IDialogService dialogs, WorkerClient worker)
@@ -65,10 +65,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         // MCP 只读服务承载在 Worker 后台进程（GUI 关闭后仍可用）——本进程不再启动；
         // 状态在 设置 → 服务与进程 查看。确保 Worker 拉起（已运行则复用）。
         _worker.EnsureWorkerRunning();
-        _team = new TeamShareService(
-            id => _configuration.Spaces.FirstOrDefault(s => s.Id == id),
-            () => new TeamShareService.TeamSettings(_configuration.TeamCacheLimitGb, _configuration.TeamSyncIntervalMinutes, _configuration.TeamServicePort),
-            message => GlobalStatus = message);
+        // 团队共享运行时（Kestrel 服务 / mDNS 广播 / 定时同步）承载在 Worker 后台进程；
+        // 本端只保留 UI 门面：团队操作写盘 → Worker watcher 感知后自动同步；listen-only mDNS 供诊断与加入。
+        _team = new TeamShareClient(message => GlobalStatus = message);
         _team.PeersChanged += OnTeamPresenceChanged;
         _team.SharesChanged += OnTeamSharesChanged;
         NewSpaceCommand = new AsyncRelayCommand(NewSpaceAsync);
@@ -484,7 +483,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     // === 团队共享 ===
 
-    /// <summary>启动团队共享服务（后台线程：身份/端口/mDNS/首轮同步）。</summary>
+    /// <summary>启动团队共享 UI 门面（listen-only mDNS 监听 + teams 目录 watcher；运行时在 Worker 进程）。</summary>
     private void StartTeamShare()
     {
         var team = _team;
@@ -496,7 +495,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
             catch (Exception ex)
             {
-                GlobalStatus = $"团队共享启动失败：{ex.Message}";
+                GlobalStatus = $"团队共享客户端启动失败：{ex.Message}";
             }
             Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
         });
@@ -579,10 +578,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task RefreshTeamAsync()
     {
-        GlobalStatus = "正在同步团队共享…";
-        await Task.Run(() => _team.SyncNowAsync("手动")).ConfigureAwait(true);
-        RefreshTeamUi();
-        GlobalStatus = "团队共享已同步";
+        GlobalStatus = "已请求后台同步（Worker 将在几秒内执行）…";
+        await Task.Run(() => _team.RequestSync()).ConfigureAwait(true);
+        GlobalStatus = "后台服务将自动同步团队共享，完成后列表自动刷新";
     }
 
     /// <summary>把团队共享条目添加为「我的工作空间」中的团队引用空间（TeamLink）。</summary>

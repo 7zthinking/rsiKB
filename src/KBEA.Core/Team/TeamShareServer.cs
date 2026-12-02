@@ -12,10 +12,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace KBEA.App.Services;
+namespace KBEA.Core.Team;
 
 /// <summary>
-/// 团队共享 Kestrel 服务（承载于 App 进程）：
+/// 团队共享 Kestrel 服务（承载于 Worker 后台进程）：
 /// HTTP 端点（rsiKB 客户端，带签名）：ping / 成员表 / 加入团队 / manifest / 元数据 / 空间列表 / 文件（Range）
 /// HTTPS 端点（同一组 /t/ 端点，自签身份证书）：App 内客户端按成员表公钥钉扎（TeamTrustStore）。
 /// WebDAV 端点（外部程序走 UNC，映射在根路径）：PROPFIND / GET / PUT / LOCK / UNLOCK，
