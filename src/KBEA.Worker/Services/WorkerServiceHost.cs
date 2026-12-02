@@ -32,7 +32,7 @@ public sealed class WorkerServiceHost : IDisposable
     {
         _configPath = configPath;
         _configStore = new WorkspaceStore(configPath);
-        _heartbeatTimer = new System.Threading.Timer(_ => SafeHeartbeat(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        _heartbeatTimer = new System.Threading.Timer(_ => SafeHeartbeat(), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
         _teamsDebounce.Elapsed += (_, _) => SafeTeamRefresh("变更");
     }
 
@@ -122,6 +122,18 @@ public sealed class WorkerServiceHost : IDisposable
         {
             _lastTeamsFingerprint = null; // 显式请求：绕过指纹去重
             SafeTeamRefresh("手动");
+            return;
+        }
+        // .scan-request 是 App 诊断面板的「重新扫描」请求：立即重发 mDNS 查询并马上写一次状态
+        // （设备列表经快照供 App 读取，App 端不再直接监听 mDNS）
+        if (name.Equals(".scan-request", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (_teamShare is { IsRunning: true }) _teamShare.ScanLanAsync(1500).Wait(3000);
+            }
+            catch (Exception ex) { WorkerLog.Write("[团队] 扫描请求执行失败：" + ex.Message); }
+            SafeHeartbeat();
             return;
         }
         // 只对团队拓扑/共享声明输入文件反应；同步自身的输出（metadata\*.ndjson、manifest.json，
@@ -220,7 +232,8 @@ public sealed class WorkerServiceHost : IDisposable
                 }
                 : new TeamStatusEntry()
         };
-        // mDNS 广播状态（诊断面板「后台服务广播状态」行——两台机器对拍时核对对方是否真的在广播）
+        // mDNS 广播状态 + 同伴设备快照（诊断面板与 App 设备列表的唯一数据源——
+        // App 端不再直接监听 mDNS：Windows 组播投递限制会让它永远收不到物理进站应答）
         if (_teamShare is { IsRunning: true })
         {
             try
@@ -228,6 +241,18 @@ public sealed class WorkerServiceHost : IDisposable
                 var diag = _teamShare.GetDiscoveryDiagnostics();
                 snapshot.Team.MdnsRunning = diag.Running && diag.ServicePort > 0;
                 snapshot.Team.BroadcastIps = [.. diag.AdvertiseIps];
+                snapshot.Team.AnswerTotal = diag.AnswerTotal;
+                snapshot.Team.AnswerSelfIgnored = diag.AnswerSelfIgnored;
+                snapshot.Team.Peers = [.. _teamShare.Peers.Select(p => new PeerStatusEntry
+                {
+                    MachineCode = p.MachineCode,
+                    Nickname = p.Nickname,
+                    Ip = p.Ip,
+                    Port = p.Port,
+                    HttpsPort = p.HttpsPort,
+                    Online = p.Online,
+                    LastSeen = p.LastSeen
+                })];
             }
             catch (Exception ex)
             {

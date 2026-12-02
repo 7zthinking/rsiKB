@@ -9,7 +9,9 @@ namespace KBEA.Core.Team;
 /// 与 <see cref="TeamShareService"/>（Worker 承载的运行时：Kestrel 服务 / mDNS 广播 / 定时同步）的分工：
 /// - 本类的团队操作只写 TeamStore 盘文件；Worker 端 FileSystemWatcher 感知变化后
 ///   自动 ReloadTeams + 重新广播 + 立即同步（无需 IPC）。
-/// - mDNS 用 listen-only 模式（只监听应答 + 主动查询，不广播本机 profile，避免与 Worker 双广播冲突）。
+/// - 设备发现完全依赖 Worker 快照（service-status.json Team.Peers）：App 端不再直接监听 mDNS——
+///   Windows 组播投递限制（同机多 socket 绑 0.0.0.0:5353 时物理进站组播只投给一个 socket，
+///   实测会被 Kimi/Chrome 等第三方程序抢占）会让 App 永远收不到对端应答；Worker 的 socket 是赢家。
 /// - Worker 同步落盘后，本类经 teams 目录 watcher 触发 SharesChanged 通知 UI 刷新。
 /// </summary>
 public sealed class TeamShareClient : IDisposable
@@ -22,6 +24,7 @@ public sealed class TeamShareClient : IDisposable
     private readonly ContentCache _cache;
     private readonly FileSystemWatcher _watcher;
     private readonly System.Timers.Timer _sharesDebounce;
+    private readonly System.Threading.Timer _snapshotTimer;
     private readonly Action<string> _log;
 
     /// <summary>同伴在线状态变化（mDNS 后台线程触发，UI 需自行调度）。</summary>
@@ -53,6 +56,34 @@ public sealed class TeamShareClient : IDisposable
         _watcher.Deleted += (_, _) => _sharesDebounce.Start();
         _watcher.Renamed += (_, _) => _sharesDebounce.Start();
         _watcher.Error += (_, e) => _log($"[团队] 目录监听异常：{e.GetException().Message}");
+
+        // 设备快照轮询（Worker 心跳 10s 一写；这里 8s 一读）
+        _snapshotTimer = new System.Threading.Timer(_ => SafeRefreshPeers(), null,
+            TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8));
+    }
+
+    /// <summary>读 Worker 快照替换本端 peers 缓存（设备在线状态的唯一来源）。</summary>
+    private void SafeRefreshPeers()
+    {
+        try
+        {
+            var snapshot = ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath);
+            if (snapshot is not { IsAlive: true, Team.Enabled: true }) return;
+            _discovery.ReplacePeers(snapshot.Team.Peers.Select(p => new PeerInfo
+            {
+                MachineCode = p.MachineCode,
+                Nickname = p.Nickname,
+                Ip = p.Ip,
+                Port = p.Port,
+                HttpsPort = p.HttpsPort,
+                Online = p.Online,
+                LastSeen = p.LastSeen
+            }));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log($"[团队] 读取设备快照失败：{ex.Message}");
+        }
     }
 
     // ---------- 状态 ----------
@@ -72,31 +103,72 @@ public sealed class TeamShareClient : IDisposable
 
     public List<PeerInfo> Peers => _discovery.SnapshotPeers();
 
-    /// <summary>局域网诊断快照（诊断面板）。</summary>
-    public DiscoveryService.LanDiagnostics GetLanDiagnostics() => _discovery.GetDiagnostics();
+    /// <summary>局域网诊断快照（诊断面板）。App 端不直接监听 mDNS，统计与广播状态均来自 Worker 心跳写入。</summary>
+    public DiscoveryService.LanDiagnostics GetLanDiagnostics()
+    {
+        var snapshot = ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath);
+        var team = snapshot is { IsAlive: true } ? snapshot.Team : null;
+        var interfaces = new List<string>();
+        try
+        {
+            foreach (var n in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (n.OperationalStatus != System.Net.NetworkInformation.OperationalStatus.Up) continue;
+                var ips = n.GetIPProperties().UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                    .Select(a => a.Address.ToString()).ToList();
+                if (ips.Count == 0) continue;
+                var gateway = n.GetIPProperties().GatewayAddresses.FirstOrDefault()?.Address;
+                interfaces.Add($"{n.NetworkInterfaceType} | 网关 {(gateway?.ToString() ?? "无")} | {string.Join(", ", ips)}");
+            }
+        }
+        catch (Exception ex) when (ex is System.Net.NetworkInformation.NetworkInformationException or PlatformNotSupportedException) { }
 
-    /// <summary>主动发一轮 mDNS 查询并等待应答落缓存（诊断面板「重新扫描」）。</summary>
-    public Task ScanLanAsync(int waitMs = 2500) => _discovery.QueryPeersAsync(waitMs);
+        return new DiscoveryService.LanDiagnostics(
+            Running: team is { Enabled: true },
+            AdvertiseEnabled: team is { MdnsRunning: true },
+            ServicePort: team?.Port ?? 0,
+            HttpsPort: team?.HttpsPort ?? 0,
+            AdvertiseIps: team?.BroadcastIps ?? [],
+            AnswerTotal: team?.AnswerTotal ?? 0,
+            AnswerSelfIgnored: team?.AnswerSelfIgnored ?? 0,
+            AnswerNameMismatch: 0,
+            Interfaces: interfaces);
+    }
 
-    /// <summary>启动：加载团队 + listen-only mDNS 监听（广播由 Worker 负责）。</summary>
+    /// <summary>诊断面板「重新扫描」：touch .scan-request 让 Worker 立即重发 mDNS 查询并刷新快照，随后轮询等待。</summary>
+    public async Task ScanLanAsync(int waitMs = 2500)
+    {
+        try
+        {
+            Directory.CreateDirectory(_store.RootPath);
+            File.WriteAllText(Path.Combine(_store.RootPath, ".scan-request"), DateTimeOffset.UtcNow.ToString("O"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log($"[团队] 请求扫描失败：{ex.Message}");
+        }
+        var deadline = DateTime.UtcNow.AddMilliseconds(waitMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(400).ConfigureAwait(false);
+            SafeRefreshPeers();
+        }
+    }
+
+    /// <summary>启动：加载团队 + 设备快照轮询（mDNS 收发完全由 Worker 承载）。</summary>
     public void Start()
     {
         ReloadTeams();
-        try
-        {
-            _discovery.Start(advertise: false);
-            _watcher.EnableRaisingEvents = true;
-        }
-        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException)
-        {
-            _log($"[团队] 本机 mDNS 监听启动失败：{ex.Message}（在线状态将以广播缓存为准）");
-        }
+        SafeRefreshPeers();
+        _watcher.EnableRaisingEvents = true;
     }
 
     public void Dispose()
     {
         _watcher.Dispose();
         _sharesDebounce.Dispose();
+        _snapshotTimer.Dispose();
         _discovery.Dispose();
     }
 
@@ -165,11 +237,11 @@ public sealed class TeamShareClient : IDisposable
         if (code.Length > 30)
             return _store.ParseInviteCode(code);
 
-        // 短码 → 先问本机（owner 自己 rejoin 或同机测试），再主动发一轮 mDNS 查询刷新在线列表后遍历
+        // 短码 → 先问本机（owner 自己 rejoin 或同机测试），再触发一轮扫描刷新在线列表后遍历
         var local = _store.ResolveShortInvite(code);
         if (local is not null) return local;
 
-        await _discovery.QueryPeersAsync(2500).ConfigureAwait(false);
+        await ScanLanAsync(2500).ConfigureAwait(false);
         foreach (var peer in Peers.Where(p => p.Online))
         {
             var payload = await _client.GetShortInviteAsync(peer, code).ConfigureAwait(false);

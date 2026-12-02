@@ -16,6 +16,18 @@ public sealed class ServiceStatusEntry
     public string? Error { get; set; }
 }
 
+/// <summary>同伴设备快照（Worker 的 mDNS 发现结果 → App 侧设备列表 / 在线状态唯一数据源）。</summary>
+public sealed class PeerStatusEntry
+{
+    public string MachineCode { get; set; } = "";
+    public string Nickname { get; set; } = "";
+    public string Ip { get; set; } = "";
+    public int Port { get; set; }
+    public int HttpsPort { get; set; }
+    public bool Online { get; set; }
+    public DateTimeOffset LastSeen { get; set; }
+}
+
 /// <summary>团队共享服务状态（设置页「服务与进程」展示）。</summary>
 public sealed class TeamStatusEntry
 {
@@ -33,6 +45,15 @@ public sealed class TeamStatusEntry
 
     /// <summary>mDNS 广播 IP 列表（诊断面板核对「对方有没有广播」用）。</summary>
     public List<string> BroadcastIps { get; set; } = [];
+
+    /// <summary>Worker 端 mDNS 应答统计（诊断面板展示；App 端不再直接监听 mDNS）。</summary>
+    public int AnswerTotal { get; set; }
+
+    /// <summary>本机回环忽略计数。</summary>
+    public int AnswerSelfIgnored { get; set; }
+
+    /// <summary>已知同伴设备快照（App 端设备列表唯一数据源）。</summary>
+    public List<PeerStatusEntry> Peers { get; set; } = [];
 
     /// <summary>最近一轮同步完成时间。</summary>
     public DateTimeOffset? LastSyncAt { get; set; }

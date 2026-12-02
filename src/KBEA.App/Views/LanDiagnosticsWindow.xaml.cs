@@ -49,12 +49,12 @@ public partial class LanDiagnosticsWindow : Window
 
     private async Task RefreshAsync()
     {
-        // 1) 本机链路状态：GUI 端监听（listen-only）+ 后台服务的广播状态（真正的 mDNS 广播方）
+        // 1) 本机链路状态：发现收发全部在 Worker（App 不再直接监听 mDNS——Windows 组播投递限制）
         var diag = _team.GetLanDiagnostics();
         SelfInfoText.Text = diag.Running
-            ? $"本机 {_team.Identity.Nickname}（机器码 {_team.Identity.MachineCode[..8]}…）GUI 端 mDNS 监听中（本端不广播，广播由后台服务进程负责）"
-            : "GUI 端 mDNS 监听未运行";
-        StatsText.Text = $"mDNS 应答统计：收到 {diag.AnswerTotal} 条（有效 peer 计入设备列表；本机回环忽略 {diag.AnswerSelfIgnored}、服务名不符 {diag.AnswerNameMismatch}）";
+            ? $"本机 {_team.Identity.Nickname}（机器码 {_team.Identity.MachineCode[..8]}…）团队服务在后台运行；mDNS 收发与设备发现全部由后台服务完成（本机不直接监听——Windows 同机多 socket 组播投递限制，App 端监听会收不到对端应答）"
+            : "后台团队服务未运行（保存设置或整理空间会拉起）";
+        StatsText.Text = $"后台服务 mDNS 统计：收到 {diag.AnswerTotal} 条应答（其中本机回环忽略 {diag.AnswerSelfIgnored} 条）——设备列表经状态快照从后台服务同步";
 
         var snapshot = ServiceStatusSnapshot.Load(ServiceStatusSnapshot.DefaultPath);
         if (snapshot is { IsAlive: true } && snapshot.Team is { Enabled: true })

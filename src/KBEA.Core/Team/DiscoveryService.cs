@@ -81,12 +81,11 @@ public sealed class DiscoveryService : IDisposable
         _staleTimer.Elapsed += (_, _) =>
         {
             MarkStalePeers();
-            // listen-only 端没有广播陪伴刷新，主动重发查询以维持在线列表新鲜
-            if (!_advertise)
-            {
-                try { _sdns?.QueryServiceInstances(new DomainName(ServiceName)); }
-                catch (Exception ex) when (ex is SocketException or IOException) { }
-            }
+            // 广播/监听两种模式都周期重发查询：在线列表靠「查询 → 应答 → 解析」维持新鲜。
+            // 注意：App 端已不再自己监听 mDNS（Windows 组播投递限制：同机多 socket 绑 0.0.0.0:5353
+            // 时物理进站组播只投给其中一个——实测被第三方程序抢占），设备列表经快照从 Worker 获取。
+            try { _sdns?.QueryServiceInstances(new DomainName(ServiceName)); }
+            catch (Exception ex) when (ex is SocketException or IOException) { }
         };
     }
 
@@ -104,6 +103,28 @@ public sealed class DiscoveryService : IDisposable
             LastSeen = p.LastSeen,
             Online = p.Online
         }).ToList();
+    }
+
+    /// <summary>
+    /// 用外部快照（Worker 写入 service-status.json）整体替换本地 peers 缓存。
+    /// App 端不再直接监听 mDNS 时的唯一数据源；在线状态/成员集合无变化时不触发 PeersChanged。
+    /// </summary>
+    public void ReplacePeers(IEnumerable<PeerInfo> peers)
+    {
+        var incoming = peers.ToList();
+        bool changed;
+        lock (_sync)
+        {
+            var old = _peers.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            _peers.Clear();
+            foreach (var peer in incoming) _peers[peer.MachineCode] = peer;
+            changed = old.Count != _peers.Count
+                || old.Any(o => !_peers.TryGetValue(o.Key, out var np)
+                    || np.Online != o.Value.Online
+                    || np.Nickname != o.Value.Nickname
+                    || np.Ip != o.Value.Ip);
+        }
+        if (changed) PeersChanged?.Invoke();
     }
 
     public PeerInfo? GetPeer(string machineCode)
