@@ -36,6 +36,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
         GitUi = new GitUiCommands(main);
         WikiUi = new WikiUiCommands(main);
         ArchiveUi = new ArchiveUiCommands(main);
+        TagUi = new TagUiCommands(main);
     }
 
     public string HostVersion => HostVersionValue;
@@ -46,6 +47,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     public IGitUiCommands? GitUi { get; }
     public IWikiUiCommands? WikiUi { get; }
     public IArchiveUiCommands? ArchiveUi { get; }
+    public ITagUiCommands? TagUi { get; }
 
     /// <summary>发现并加载插件；成功加载的清单去重后登记到 MainViewModel.Plugins，UI 贡献随即灌入。</summary>
     public void Load()
@@ -238,6 +240,19 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
         public ICommand ArchiveHistoryCommand => main.ArchiveHistoryCommand;
     }
 
+    /// <summary>宿主标签命令面：转发 MainViewModel 的标签面板与标签管理命令（窗口留在宿主）。</summary>
+    private sealed class TagUiCommands(MainViewModel main) : ITagUiCommands
+    {
+        public ICommand OpenTagPanelCommand => main.OpenTagPanelCommand;
+        public ICommand OpenTagManagerCommand => main.OpenTagManagerCommand;
+
+        /// <summary>
+        /// 构建标签管理页内容（设置页用）：词表按知识库存放，
+        /// 由宿主按当前知识库解析——插件只负责把这一页挂到设置窗口。
+        /// </summary>
+        public object BuildManagementContent() => main.BuildTagManagementContent();
+    }
+
     /// <summary>宿主 Git 命令面：直接转发 MainViewModel 上的命令（对话框/配置写回逻辑留在宿主）。</summary>
     private sealed class GitUiCommands(MainViewModel main) : IGitUiCommands
     {
@@ -246,6 +261,8 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
         public ICommand SavePushCommand => main.SavePushCommand;
         public ICommand HistoryCommand => main.HistoryCommand;
         public ICommand BindGitCommand => main.BindGitCommand;
+        public ICommand AddIgnoreCommand => main.AddIgnoreCommand;
+        public ICommand OpenIgnoreConfigCommand => main.OpenIgnoreConfigCommand;
     }
 
     private sealed class SidebarState : ISidebarState

@@ -192,6 +192,7 @@ public interface IPluginHostContext
     IGitUiCommands? GitUi { get; }           // 宿主 Git 命令（Worker 内为 null）
     IWikiUiCommands? WikiUi { get; }         // 宿主 WIKI 命令（Worker 内为 null）
     IArchiveUiCommands? ArchiveUi { get; }   // 宿主归档命令（Worker 内为 null）
+    ITagUiCommands? TagUi { get; }           // 宿主标签命令（Worker 内为 null）
 }
 ```
 
@@ -557,6 +558,8 @@ public interface IGitUiCommands
     ICommand SavePushCommand { get; }           // 保存并上传
     ICommand HistoryCommand { get; }            // Git 状态及历史
     ICommand BindGitCommand { get; }            // Git 远程配置
+    ICommand AddIgnoreCommand { get; }         // 把选中项加入忽略清单
+    ICommand OpenIgnoreConfigCommand { get; }   // 打开忽略清单配置面板
 }
 
 public interface IWikiUiCommands
@@ -569,7 +572,17 @@ public interface IArchiveUiCommands
     ICommand ArchiveCommand { get; }            // 标记关键节点（归档）
     ICommand ArchiveHistoryCommand { get; }     // 查看留档历史
 }
+
+public interface ITagUiCommands
+{
+    ICommand OpenTagPanelCommand { get; }      // 打开标签编辑面板
+    ICommand OpenTagManagerCommand { get; }    // 打开标签词表管理
+    object BuildManagementContent();           // 构建标签管理页（设置页用）
+}
 ```
+
+按钮若需要「主按钮 + 右侧小尖头」的双动作形态，在 `ToolbarButtonVm` 里声明 `DropdownCommand`
+（宿主把按钮渲染为「主按钮 + ▾ 小箭头」；收起形态下由组尾的 ▾ 承担，不再重复渲染）。
 
 用法：
 

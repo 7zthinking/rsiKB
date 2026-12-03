@@ -432,6 +432,29 @@ public interface IPluginHostContext
     /// 对话框与历史窗口留在宿主（docs/plugin-architecture.md §5）。
     /// </summary>
     IArchiveUiCommands? ArchiveUi { get; }
+
+    /// <summary>
+    /// 宿主标签命令面（App 内有效；Worker 内为 null）。
+    /// 标签插件用它把「标签」「标签管理」按钮挂上宿主命令，
+    /// 标签面板窗口与词表编辑留在宿主（docs/plugin-architecture.md §5）。
+    /// </summary>
+    ITagUiCommands? TagUi { get; }
+}
+
+/// <summary>宿主暴露给标签插件的命令集。</summary>
+public interface ITagUiCommands
+{
+    /// <summary>为当前选中文件打开标签编辑面板。</summary>
+    System.Windows.Input.ICommand OpenTagPanelCommand { get; }
+
+    /// <summary>打开标签词表管理（设置页同源）。</summary>
+    System.Windows.Input.ICommand OpenTagManagerCommand { get; }
+
+    /// <summary>
+    /// 构建「标签管理」页面内容（设置页用）。
+    /// 标签词表按知识库存放，宿主知道当前知识库，因此内容由宿主构建（插件只负责挂载）。
+    /// </summary>
+    object BuildManagementContent();
 }
 
 /// <summary>宿主暴露给 rsync 归档插件的命令集。</summary>
@@ -468,6 +491,12 @@ public interface IGitUiCommands
 
     /// <summary>Git 远程配置。</summary>
     System.Windows.Input.ICommand BindGitCommand { get; }
+
+    /// <summary>把当前选中的文件/文件夹加入忽略清单。</summary>
+    System.Windows.Input.ICommand AddIgnoreCommand { get; }
+
+    /// <summary>打开忽略清单可视化面板。</summary>
+    System.Windows.Input.ICommand OpenIgnoreConfigCommand { get; }
 }
 
 /// <summary>
@@ -531,7 +560,7 @@ public enum ToolbarIcon
     Star, Folder, Tag, Catalog, Open, Copy, Cut, Paste, Delete, Rename, Edit, Save,
 
     // —— 版本与对比 ——
-    Compare, History, Branch, Merge, Pull, Push, Upload, Download, Remote, Sync,
+    Compare, History, Branch, Merge, Pull, Push, Upload, Download, Remote, Sync, Ignore,
 
     // —— 知识与元数据 ——
     Wiki, Metadata, Catalog2, Index, Tag2, Layer, Chart,
@@ -559,6 +588,16 @@ public sealed record ToolbarButtonVm
 
     /// <summary>点击动作（宿主命令）。</summary>
     public System.Windows.Input.ICommand? Command { get; init; }
+
+    /// <summary>
+    /// 按钮右侧小尖头的下拉动作（可选）。
+    /// 非空时宿主把按钮渲染为「主按钮 + ▾ 小箭头」：主按钮执行 <see cref="Command"/>，
+    /// 小箭头执行本命令（如「忽略」旁的小尖头打开 ignore 配置面板）。
+    /// </summary>
+    public System.Windows.Input.ICommand? DropdownCommand { get; init; }
+
+    /// <summary>小尖头下拉的悬停提示。</summary>
+    public string DropdownTooltip { get; init; } = string.Empty;
 }
 
 /// <summary>

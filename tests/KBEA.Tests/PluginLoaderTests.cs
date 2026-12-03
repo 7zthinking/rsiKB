@@ -143,6 +143,7 @@ public sealed class PluginLoaderTests
         public IGitUiCommands? GitUi => null;
         public IWikiUiCommands? WikiUi => null;
         public IArchiveUiCommands? ArchiveUi => null;
+        public ITagUiCommands? TagUi => null;
 
         private sealed class EmptySidebarState : ISidebarState
         {

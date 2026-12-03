@@ -133,6 +133,7 @@ src/KBEA.Core/          核心模型、存储、Git、监听、差异与插件�
 src/KBEA.App/           WPF、MVVM、主题、对话框与主界面
 src/KBEA.Plugin.Git/    Git 插件（服务替换 + 工具栏范例）
 src/KBEA.Plugin.Wiki/   WIKI 插件
+src/KBEA.Plugin.Tag/    标签插件（自定义标签 + 颜色标记 + 设置页）
 src/KBEA.Plugin.Sample/ 样例插件（覆盖全部扩展点）
 src/KBEA.Worker/        后台元数据服务进程
 src/KBEA.Diag/          存储层诊断工具
@@ -149,7 +150,7 @@ docs/                   插件开发指南、签名说明
 
 - **Bug 报告**：请附上 KBEA 版本、Windows 版本、复现步骤与诊断日志（`%AppData%\KBEA\` 下）
 - **功能建议**：描述你想解决的真实场景
-- **插件**：如果做了插件，欢迎在 Issue 里分享；主仓库内置 Git / WIKI / Sample 三个参考实现
+- **插件**：如果做了插件，欢迎在 Issue 里分享；主仓库内置 Git / WIKI / Tag / Sample 四个参考实现
 - **代码风格**：跟随现有代码风格，保持 Core 层无 UI 依赖
 
 提交 PR 前请确保本地 `dotnet test` 全绿。
@@ -208,7 +209,7 @@ branding/
 
 ```json
 {
-  "enabled":  [ "kbea-plugin-git", "kbea-plugin-wiki" ],
+  "enabled":  [ "kbea-plugin-git", "kbea-plugin-wiki", "kbea-plugin-tag" ],
   "disabled": [ "kbea-plugin-sample" ]
 }
 ```

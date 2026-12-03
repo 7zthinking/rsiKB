@@ -1,0 +1,9 @@
+{
+  "id": "kbea-plugin-tag",
+  "name": "标签插件",
+  "version": "0.1.0",
+  "entryAssembly": "KBEA.Plugin.Tag.dll",
+  "capabilities": [ "metadata", "toolbar", "settings", "fields" ],
+  "minHostVersion": "0.6.0",
+  "enabled": true
+}

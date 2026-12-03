@@ -613,7 +613,69 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         Files.Clear();
         foreach (var entry in entries) Files.Add(entry);
+        ApplyTags();
         SelectedFile = null;
+    }
+
+    /// <summary>把标签插件提供的标签/颜色标记合并进文件列表（无插件或非知识库空间则跳过）。</summary>
+    private void ApplyTags()
+    {
+        var ops = KBEA.Core.Tags.TagOperationsProvider.Instance;
+        var space = WorkspaceSpace;
+        if (ops is null || space is null || string.IsNullOrWhiteSpace(space.Path) || Files.Count == 0)
+            return;
+        try
+        {
+            var vocabulary = ops.GetVocabulary(space.Path);
+            var paths = Files.Select(f => RelativeInSpace(space.Path, f.FullPath)).ToList();
+            var tags = ops.GetTagsBatch(space.Path, paths);
+            for (var i = 0; i < Files.Count; i++)
+            {
+                var entry = Files[i];
+                var relative = RelativeInSpace(space.Path, entry.FullPath);
+                if (!tags.TryGetValue(relative, out var tag)) continue;
+                var color = string.Empty;
+                var colorName = string.Empty;
+                if (!string.IsNullOrEmpty(tag.Color))
+                {
+                    var colorTag = vocabulary.Colors.FirstOrDefault(c => c.Key.Equals(tag.Color, StringComparison.OrdinalIgnoreCase));
+                    color = colorTag?.Color ?? string.Empty;
+                    colorName = colorTag?.Name ?? tag.Color;
+                }
+                // 悬停提示：完整标签名（分类/项）+ 颜色标记名
+                var tooltip = string.Join("、", tag.Tags);
+                if (colorName.Length > 0) tooltip = string.IsNullOrEmpty(tooltip) ? $"颜色：{colorName}" : $"{tooltip}    颜色：{colorName}";
+                Files[i] = entry with
+                {
+                    TagText = tag.DisplayText,
+                    TagColor = color,
+                    TagColorKey = tag.Color,
+                    TagTooltip = tooltip
+                };
+            }
+        }
+        catch (Exception ex)
+        {
+            // 标签读取失败不影响文件浏览
+            DiagLog.Exception($"标签加载失败 ({CurrentPath})", ex);
+        }
+    }
+
+    /// <summary>标签面板保存后刷新当前目录的标签列。</summary>
+    public void RefreshTags() => ApplyTags();
+
+    /// <summary>把绝对路径换算成空间内相对路径（与 MainViewModel 同一规则）。</summary>
+    private static string RelativeInSpace(string spacePath, string fullPath)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(spacePath, fullPath);
+            return relative.StartsWith("..", StringComparison.Ordinal) ? fullPath : relative;
+        }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException)
+        {
+            return fullPath;
+        }
     }
 
     private void Back()

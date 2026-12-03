@@ -75,7 +75,7 @@ if (Test-Path $BrandLogo) {
 }
 
 # ---- Portable: 单文件 self-contained（给最终用户）----
-Write-Host "`n[1/6] Publishing Portable (single-file self-contained)..." -ForegroundColor Cyan
+Write-Host "`n[1/7] Publishing Portable (single-file self-contained)..." -ForegroundColor Cyan
 & $Dotnet publish $Proj `
     --configuration Release --runtime win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
@@ -103,7 +103,7 @@ foreach ($Dir in @($PortDir, $LightDir)) {
 Write-Host "  => plugins.defaults.json (开箱默认启用的插件)" -ForegroundColor Green
 
 # ---- Light: 多文件 self-contained（方便逐个签名 + 开发调试）----
-Write-Host "`n[2/6] Publishing Light (multi-file self-contained)..." -ForegroundColor Cyan
+Write-Host "`n[2/7] Publishing Light (multi-file self-contained)..." -ForegroundColor Cyan
 & $Dotnet publish $Proj `
     --configuration Release --runtime win-x64 --self-contained true `
     -p:PublishSingleFile=false `
@@ -112,7 +112,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "  => $LightDir ($((Get-ChildItem $LightDir -Recurse -File).Count) files)" -ForegroundColor Green
 
 # ---- Worker: 后台元数据服务（独立进程，单文件 self-contained）----
-Write-Host "`n[3/6] Publishing Worker (single-file self-contained)..." -ForegroundColor Cyan
+Write-Host "`n[3/7] Publishing Worker (single-file self-contained)..." -ForegroundColor Cyan
 & $Dotnet publish $WorkerProj `
     --configuration Release --runtime win-x64 --self-contained true `
     -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
@@ -131,7 +131,7 @@ Write-Host "  => $LightDir/KBEA.Worker.exe" -ForegroundColor Green
 # ---- Git plugin: P2 Git 插件拷到两个 artifacts 的 plugins/kbea-plugin-git ----
 # 宿主契约（KBEA.Core.dll）不能拷（与发布脚本顶部 Sample 插件同一原则）；
 # 但 LibGit2Sharp 托管 + git2 本机库是插件私有依赖，必须随插件目录分发。
-Write-Host "`n[4/6] Copying git plugin..." -ForegroundColor Cyan
+Write-Host "`n[4/7] Copying git plugin..." -ForegroundColor Cyan
 & $Dotnet build (Join-Path $Root "src/KBEA.Plugin.Git/KBEA.Plugin.Git.csproj") --configuration Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $GitOut = Join-Path $Root "src/KBEA.Plugin.Git/bin/Release/net8.0"
@@ -151,7 +151,7 @@ Write-Host "  => plugins/kbea-plugin-git" -ForegroundColor Green
 
 # ---- Wiki plugin: P3 知识 WIKI 插件拷到两个 artifacts 的 plugins/kbea-plugin-wiki ----
 # 插件只带自己的 plugin.json + 入口 DLL（无第三方依赖）：宿主契约（KBEA.Core）由宿主进程提供，不能拷。
-Write-Host "`n[5/6] Copying wiki plugin..." -ForegroundColor Cyan
+Write-Host "`n[5/7] Copying wiki plugin..." -ForegroundColor Cyan
 & $Dotnet build (Join-Path $Root "src/KBEA.Plugin.Wiki/KBEA.Plugin.Wiki.csproj") --configuration Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $WikiOut = Join-Path $Root "src/KBEA.Plugin.Wiki/bin/Release/net8.0"
@@ -166,7 +166,7 @@ Write-Host "  => plugins/kbea-plugin-wiki" -ForegroundColor Green
 # ---- Sample plugin: 打样插件（P1 验收用）拷到两个 artifacts 的 plugins/kbea-plugin-sample ----
 # 插件只带自己的 plugin.json + 入口 DLL：宿主契约（KBEA.Core）由宿主进程提供，
 # 不能拷插件目录里的 KBEA.Core.dll 副本，否则 ALC 内会加载出第二份类型导致转换失败。
-Write-Host "`n[6/6] Copying sample plugin..." -ForegroundColor Cyan
+Write-Host "`n[6/7] Copying sample plugin..." -ForegroundColor Cyan
 & $Dotnet build (Join-Path $Root "src/KBEA.Plugin.Sample/KBEA.Plugin.Sample.csproj") --configuration Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $SampleOut = Join-Path $Root "src/KBEA.Plugin.Sample/bin/Release/net8.0"
@@ -177,6 +177,20 @@ foreach ($Dir in @($PortDir, $LightDir)) {
     Copy-Item (Join-Path $SampleOut "KBEA.Plugin.Sample.dll") $PluginDir -Force
 }
 Write-Host "  => plugins/kbea-plugin-sample" -ForegroundColor Green
+
+# ---- Tag plugin: 标签插件拷到两个 artifacts 的 plugins/kbea-plugin-tag ----
+# 插件只带自己的 plugin.json + 入口 DLL（无第三方依赖）：宿主契约（KBEA.Core）由宿主进程提供，不能拷。
+Write-Host "`n[7/7] Copying tag plugin..." -ForegroundColor Cyan
+& $Dotnet build (Join-Path $Root "src/KBEA.Plugin.Tag/KBEA.Plugin.Tag.csproj") --configuration Release
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$TagOut = Join-Path $Root "src/KBEA.Plugin.Tag/bin/Release/net8.0"
+foreach ($Dir in @($PortDir, $LightDir)) {
+    $PluginDir = Join-Path $Dir "plugins/kbea-plugin-tag"
+    New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+    Copy-Item (Join-Path $TagOut "plugin.json") $PluginDir -Force
+    Copy-Item (Join-Path $TagOut "KBEA.Plugin.Tag.dll") $PluginDir -Force
+}
+Write-Host "  => plugins/kbea-plugin-tag" -ForegroundColor Green
 
 # ---- 清理产物里已下线插件的残留目录（插件被移除后旧目录会留在产物中）----
 foreach ($Dir in @($PortDir, $LightDir)) {

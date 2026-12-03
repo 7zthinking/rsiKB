@@ -306,4 +306,91 @@ public sealed class GitService : IGitOperations
         FileStatus.Conflicted => "冲突",
         _ => state.ToString()
     };
+
+    // ==================== 忽略清单（ignore）====================
+
+    /// <summary>本机补充忽略清单：.git/info/exclude（不动 .gitignore，避免与团队共享冲突）。</summary>
+    private static string ExcludePath(string root) => Path.Combine(root, ".git", "info", "exclude");
+
+    /// <summary>取仓库全部生效的忽略规则（.gitignore + .git/info/exclude）。</summary>
+    public IReadOnlyList<GitIgnoreRule> GetIgnoreRules(string path)
+    {
+        var root = DiscoverRepositoryRoot(path);
+        if (root is null) return [];
+        var rules = new List<GitIgnoreRule>();
+        rules.AddRange(ReadIgnoreFile(Path.Combine(root, ".gitignore"), ".gitignore"));
+        rules.AddRange(ReadIgnoreFile(ExcludePath(root), ".git/info/exclude"));
+        return rules;
+    }
+
+    /// <summary>读一个 ignore 文件的有效规则（跳过空行与注释）。</summary>
+    private static IEnumerable<GitIgnoreRule> ReadIgnoreFile(string file, string source)
+    {
+        if (!File.Exists(file)) yield break;
+        string[] lines;
+        try { lines = File.ReadAllLines(file); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { yield break; }
+        foreach (var raw in lines)
+        {
+            var line = raw.Trim();
+            if (line.Length == 0 || line.StartsWith('#')) continue;
+            yield return new GitIgnoreRule(line, source, line.EndsWith('/'));
+        }
+    }
+
+    /// <summary>
+    /// 把路径加入忽略清单（写 .git/info/exclude）。
+    /// 目录以 "/" 结尾忽略整个目录；已存在同名规则则不重复添加。
+    /// </summary>
+    public void AddIgnore(string path, string relativePath)
+    {
+        var root = DiscoverRepositoryRoot(path);
+        if (root is null) throw new InvalidOperationException("当前目录不在 Git 仓库中。");
+        if (string.IsNullOrWhiteSpace(relativePath)) throw new InvalidOperationException("没有可忽略的路径。");
+
+        var rule = relativePath.Replace('\\', '/').TrimStart('/');
+        var isDirectory = Directory.Exists(Path.Combine(root, rule));
+        if (isDirectory && !rule.EndsWith('/')) rule += "/";
+
+        var excludeFile = ExcludePath(root);
+        Directory.CreateDirectory(Path.GetDirectoryName(excludeFile)!);
+        var existing = File.Exists(excludeFile)
+            ? File.ReadAllLines(excludeFile).Select(l => l.Trim()).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        if (existing.Contains(rule)) return;
+
+        var prefix = File.Exists(excludeFile) && new FileInfo(excludeFile).Length > 0 ? "\n" : string.Empty;
+        File.AppendAllText(excludeFile, $"{prefix}{rule}\n", new System.Text.UTF8Encoding(false));
+    }
+
+    /// <summary>从 .git/info/exclude 中移除一条规则（.gitignore 内的规则不动，避免影响团队共享）。</summary>
+    public void RemoveIgnore(string path, string rule)
+    {
+        var root = DiscoverRepositoryRoot(path);
+        if (root is null) throw new InvalidOperationException("当前目录不在 Git 仓库中。");
+        var excludeFile = ExcludePath(root);
+        if (!File.Exists(excludeFile)) return;
+
+        var kept = File.ReadAllLines(excludeFile)
+            .Where(l => !l.Trim().Equals(rule.Trim(), StringComparison.Ordinal))
+            .ToArray();
+        File.WriteAllLines(excludeFile, kept, new System.Text.UTF8Encoding(false));
+    }
+
+    /// <summary>某路径当前是否被忽略（走 libgit2 的忽略判定，含各级 .gitignore）。</summary>
+    public bool IsIgnored(string path, string relativePath)
+    {
+        var root = DiscoverRepositoryRoot(path);
+        if (root is null || string.IsNullOrWhiteSpace(relativePath)) return false;
+        try
+        {
+            using var repository = new Repository(root);
+            var relative = relativePath.Replace('\\', '/').TrimStart('/');
+            return repository.Ignore.IsPathIgnored(relative);
+        }
+        catch (LibGit2SharpException)
+        {
+            return false;
+        }
+    }
 }

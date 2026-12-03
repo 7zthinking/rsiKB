@@ -65,6 +65,7 @@ public static class ToolbarIconLibrary
             [ToolbarIcon.Download] = PackIconLucideKind.Download,
             [ToolbarIcon.Remote]   = PackIconLucideKind.Cloud,
             [ToolbarIcon.Sync]     = PackIconLucideKind.RefreshCcw,
+            [ToolbarIcon.Ignore]   = PackIconLucideKind.EyeOff,
 
             // —— 知识与元数据 ——
             [ToolbarIcon.Wiki]     = PackIconLucideKind.BookOpen,

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using KBEA.App.Branding;
@@ -12,6 +13,7 @@ using KBEA.Core.Git;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Models;
 using KBEA.Core.Plugins;
+using KBEA.Core.Tags;
 using KBEA.Core.Versioning;
 using KBEA.Core.Services;
 using KBEA.Core.Storage;
@@ -104,6 +106,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
         KnowledgeSearchCommand = new AsyncRelayCommand(RunKnowledgeSearchAsync, () => SelectedTab is not null && !IsBusy);
         ShowMetadataConfigCommand = new RelayCommand(ShowMetadataConfig);
+        OpenTagPanelCommand = new RelayCommand(ShowTagPanel, () => SelectedTab?.SelectedFile is not null);
+        OpenTagManagerCommand = new RelayCommand(ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
+        AddIgnoreCommand = new RelayCommand(AddIgnore, () => SelectedTab?.SelectedFile is not null);
+        OpenIgnoreConfigCommand = new RelayCommand(OpenIgnoreConfig, () => SelectedTab is not null);
         CompareConflictCommand = new RelayCommand(CompareConflict, () =>
             SelectedTab?.SelectedFile is { IsDirectory: false });
         // 按钮对任意选中文件可用（HEAD 基线 vs 工作区比对）；非 Git 目录时窗口内提示。
@@ -200,6 +206,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand ToggleThemeCommand { get; }
     public AsyncRelayCommand KnowledgeSearchCommand { get; }
     public RelayCommand ShowMetadataConfigCommand { get; }
+    /// <summary>为当前选中的文件/文件夹打开标签编辑面板。</summary>
+    public RelayCommand OpenTagPanelCommand { get; }
+    /// <summary>打开标签词表管理（分类与标签项维护）。</summary>
+    public RelayCommand OpenTagManagerCommand { get; }
+    /// <summary>把当前选中的文件/文件夹加入 Git 忽略清单。</summary>
+    public RelayCommand AddIgnoreCommand { get; }
+    /// <summary>打开 Git 忽略清单可视化面板。</summary>
+    public RelayCommand OpenIgnoreConfigCommand { get; }
     /// <summary>对选中文件做基线（HEAD）与工作区的版本比对；仅冲突文件可用。</summary>
     public RelayCommand CompareConflictCommand { get; }
     public RelayCommand<WorkspaceNodeViewModel> ShowSpaceMetadataCommand { get; }
@@ -1155,6 +1169,102 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ShowMetadataPanel(node.Space);
     }
 
+    /// <summary>为当前选中的文件/文件夹打开标签编辑面板。</summary>
+    private void ShowTagPanel()
+    {
+        var tab = SelectedTab;
+        var file = tab?.SelectedFile;
+        var space = tab?.WorkspaceSpace;
+        if (tab is null || file is null || space is null)
+        {
+            _dialogs.Info("请先在知识库中选中一个文件或文件夹。");
+            return;
+        }
+        var ops = TagOperationsProvider.Instance;
+        if (ops is null)
+        {
+            _dialogs.Info("标签插件未加载，无法编辑标签。");
+            return;
+        }
+        var relative = RelativePathIn(space.Path, file.FullPath);
+        var window = new Views.TagPanelWindow(ops, space.Path, relative, file.Name)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        if (window.ShowDialog() == true)
+            tab.RefreshTags();
+    }
+
+    /// <summary>打开标签词表管理（分类与标签项维护）。</summary>
+    private void ShowTagManager()
+    {
+        var space = SelectedTab?.WorkspaceSpace;
+        if (space is null)
+        {
+            _dialogs.Info("请先打开一个知识库。");
+            return;
+        }
+        var ops = TagOperationsProvider.Instance;
+        if (ops is null)
+        {
+            _dialogs.Info("标签插件未加载，无法管理标签。");
+            return;
+        }
+        var window = new Views.TagManagerWindow(ops, space.Path)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
+    /// <summary>
+    /// 构建「标签管理」页内容（供插件挂到设置窗口）。
+    /// 词表按知识库存放，因此由宿主按当前知识库解析——插件只负责把这一页挂上。
+    /// </summary>
+    public object BuildTagManagementContent()
+    {
+        var space = SelectedTab?.WorkspaceSpace;
+        var ops = TagOperationsProvider.Instance;
+        if (ops is null)
+            return new TextBlock
+            {
+                Text = "标签插件未加载，无法管理标签。",
+                Foreground = (System.Windows.Media.Brush)Application.Current.TryFindResource("SecondaryTextBrush")
+            };
+        if (space is null)
+            return new TextBlock
+            {
+                Text = "标签词表按知识库存放。请先在主界面打开一个知识库，再回到此页管理标签分类。",
+                TextWrapping = System.Windows.TextWrapping.Wrap,
+                Foreground = (System.Windows.Media.Brush)Application.Current.TryFindResource("SecondaryTextBrush")
+            };
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"当前知识库：{space.Name}",
+            FontSize = 12,
+            Margin = new System.Windows.Thickness(0, 0, 0, 10),
+            Foreground = (System.Windows.Media.Brush)Application.Current.TryFindResource("SecondaryTextBrush")
+        });
+        panel.Children.Add(new Views.TagManagerPanel(ops, space.Path));
+        return panel;
+    }
+
+    /// <summary>把绝对路径换算成空间内的相对路径（标签按相对路径存）。</summary>
+    private static string RelativePathIn(string spacePath, string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(spacePath)) return fullPath;
+        try
+        {
+            var relative = Path.GetRelativePath(spacePath, fullPath);
+            return relative.StartsWith("..", StringComparison.Ordinal) ? fullPath : relative;
+        }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException)
+        {
+            return fullPath;
+        }
+    }
+
     /// <summary>显示元数据面板；focusSpace 为空时显示全部知识库。</summary>
     private void ShowMetadataPanel(SpaceDefinition? focusSpace)
     {
@@ -1639,6 +1749,77 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _dialogs.ShowHistory($"{tab.Title} · Git 状态及历史", tab.GitRepositoryRoot);
     }
 
+    /// <summary>把当前选中的文件/文件夹加入 Git 忽略清单（写 .git/info/exclude，不动团队共享的 .gitignore）。</summary>
+    private void AddIgnore()
+    {
+        var tab = SelectedTab;
+        var file = tab?.SelectedFile;
+        if (tab is null || file is null)
+        {
+            _dialogs.Info("请先在文件列表中选中一个文件或文件夹。");
+            return;
+        }
+        var git = Git;
+        if (git is null)
+        {
+            _dialogs.Info("Git 插件未加载，无法使用忽略功能。");
+            return;
+        }
+        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
+            ? git.DiscoverRepositoryRoot(tab.CurrentPath)
+            : tab.GitRepositoryRoot;
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            _dialogs.Info("当前目录不在 Git 仓库中。");
+            return;
+        }
+        var relative = Path.GetRelativePath(root, file.FullPath);
+        if (relative.StartsWith("..", StringComparison.Ordinal))
+        {
+            _dialogs.Info("选中的项目不在当前 Git 仓库内。");
+            return;
+        }
+        try
+        {
+            git.AddIgnore(root, relative);
+            GlobalStatus = $"{tab.Title}：已把「{file.Name}」加入忽略清单。";
+        }
+        catch (Exception ex)
+        {
+            _dialogs.Info($"加入忽略清单失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>打开 Git 忽略清单可视化面板。</summary>
+    private void OpenIgnoreConfig()
+    {
+        var tab = SelectedTab;
+        if (tab is null)
+        {
+            _dialogs.Info("请先打开一个目录。");
+            return;
+        }
+        var git = Git;
+        if (git is null)
+        {
+            _dialogs.Info("Git 插件未加载，无法查看忽略清单。");
+            return;
+        }
+        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
+            ? git.DiscoverRepositoryRoot(tab.CurrentPath)
+            : tab.GitRepositoryRoot;
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            _dialogs.Info("当前目录不在 Git 仓库中。");
+            return;
+        }
+        var window = new Views.GitIgnoreWindow(git, root, $"{tab.Title} · {root}")
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
     private async Task ArchiveAsync()
     {
         var archive = Archive;
@@ -1802,6 +1983,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         SavePushCommand.NotifyCanExecuteChanged();
         HistoryCommand.NotifyCanExecuteChanged();
         CompareConflictCommand.NotifyCanExecuteChanged();
+        AddIgnoreCommand.NotifyCanExecuteChanged();
+        OpenIgnoreConfigCommand.NotifyCanExecuteChanged();
+        OpenTagPanelCommand.NotifyCanExecuteChanged();
+        OpenTagManagerCommand.NotifyCanExecuteChanged();
         ArchiveCommand.NotifyCanExecuteChanged();
         ArchiveHistoryCommand.NotifyCanExecuteChanged();
         RefreshCommand.NotifyCanExecuteChanged();

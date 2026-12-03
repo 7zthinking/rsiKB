@@ -166,6 +166,18 @@ public sealed record FileEntry(
         < 1024 * 1024 * 1024 => $"{Size / 1024d / 1024d:F1} MB",
         _ => $"{Size / 1024d / 1024d / 1024d:F1} GB"
     };
+
+    /// <summary>用户自定义标签（路径维度，来自标签插件）。</summary>
+    public string TagText { get; init; } = string.Empty;
+
+    /// <summary>固定颜色标记的色值（#RRGGBB）；未标记为空。</summary>
+    public string TagColor { get; init; } = string.Empty;
+
+    /// <summary>固定颜色标记的键（red/green/…）；未标记为空。</summary>
+    public string TagColorKey { get; init; } = string.Empty;
+
+    /// <summary>标签提示（悬停显示完整标签名与颜色标记名）。</summary>
+    public string TagTooltip { get; init; } = string.Empty;
 }
 
 public sealed record GitCommitInfo(string Id, string Message, string Author, DateTimeOffset Time);

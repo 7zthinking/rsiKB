@@ -126,9 +126,16 @@ public sealed class ToolbarGroupControl : ContentControl
         {
             _full.Children.Add(CreateButton(vm, withLabel: true));
             _iconsOnly.Children.Add(CreateButton(vm, withLabel: false));
+            // 按钮自带小尖头下拉（插件声明 DropdownCommand）：紧跟主按钮右侧
+            if (vm.DropdownCommand is not null)
+            {
+                _full.Children.Add(CreateDropdownArrow(vm));
+                _iconsOnly.Children.Add(CreateDropdownArrow(vm));
+            }
             if (index == 0)
             {
-                // 收起形态：首按钮直接可见（点击执行命令）
+                // 收起形态：首按钮直接可见（点击执行命令）；
+                // 此时组尾已有一个 ▾（组内更多），按钮自身的小尖头不再重复渲染
                 _collapsedHost.Children.Add(CreateButton(vm, withLabel: false));
             }
             else
@@ -186,6 +193,27 @@ public sealed class ToolbarGroupControl : ContentControl
         // UIA 名称取 tooltip（插件只提供图标 + 提示 + 短文字）
         System.Windows.Automation.AutomationProperties.SetName(button, vm.Tooltip);
         return button;
+    }
+
+    /// <summary>主按钮右侧的小尖头下拉（插件声明 DropdownCommand 时才出现）。</summary>
+    private Button CreateDropdownArrow(ToolbarButtonVm vm)
+    {
+        var tooltip = string.IsNullOrWhiteSpace(vm.DropdownTooltip) ? $"{vm.Label}（更多）" : vm.DropdownTooltip;
+        var arrow = new Button
+        {
+            Content = "▾",
+            FontSize = 10,
+            Width = 16,
+            Height = 28,
+            Padding = new Thickness(0),
+            BorderThickness = new Thickness(0),
+            Background = Brushes.Transparent,
+            ToolTip = tooltip,
+            Command = vm.DropdownCommand,
+            Margin = new Thickness(-6, 0, 2, 0)
+        };
+        System.Windows.Automation.AutomationProperties.SetName(arrow, tooltip);
+        return arrow;
     }
 
     /// <summary>按钮内容：线性图标（+ 可选短文字）。</summary>

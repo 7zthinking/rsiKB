@@ -75,6 +75,16 @@ public sealed class GitPlugin : IPluginEntryPoint, IToolbarContribution
                         Label = "远程",
                         Tooltip = "Git 远程配置：初始化本地仓库并关联远程 origin",
                         Command = ui.BindGitCommand
+                    },
+                    new ToolbarButtonVm
+                    {
+                        Icon = ToolbarIcon.Ignore,
+                        Label = "忽略",
+                        Tooltip = "忽略：把当前选中的文件或文件夹加入 Git 忽略清单",
+                        Command = ui.AddIgnoreCommand,
+                        // 主按钮右侧小尖头：打开 ignore 可视化配置面板
+                        DropdownCommand = ui.OpenIgnoreConfigCommand,
+                        DropdownTooltip = "忽略配置：查看并维护当前仓库的忽略清单"
                     }
                 ]
             }
