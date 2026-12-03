@@ -721,7 +721,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     Format = string.IsNullOrWhiteSpace(Path.GetExtension(entry.Path)) ? "文件夹" : Path.GetExtension(entry.Path).TrimStart('.').ToUpperInvariant(),
                     Size = entry.Size,
                     Mtime = entry.Mtime > 0 ? DateTimeOffset.FromUnixTimeSeconds(entry.Mtime) : DateTimeOffset.MinValue,
-                    Tags = [$"type/来自 {source.OwnerNickname}·{source.SpaceName}", source.Online ? "team/共享" : "team/共享 · 离线副本"],
+                    // 对端同步过来的真实标签（format/、temporal/、location/…）+ 团队来源标记
+                    Tags = [.. entry.Tags,
+                            $"type/来自 {source.OwnerNickname}·{source.SpaceName}",
+                            source.Online ? "team/共享" : "team/共享 · 离线副本"],
                     Score = 0.1
                 };
                 var item = new SearchHitItem(hit);

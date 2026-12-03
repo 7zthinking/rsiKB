@@ -61,7 +61,29 @@ public sealed class MetadataEntry
     public List<string> Tags { get; set; } = [];
     public string Description { get; set; } = string.Empty;
 
+    /// <summary>数值事实（如 page_count=30、word_count=8200），来自本机 catalog。</summary>
+    public Dictionary<string, double> Facts { get; set; } = [];
+
     public bool IsDirectory => Path.EndsWith("/", StringComparison.Ordinal) || string.IsNullOrEmpty(Path);
+
+    /// <summary>
+    /// 关键词是否命中本条目：路径、描述、标签、数值事实任一包含即命中。
+    /// 标签是团队检索的主要抓手——文件路径不含 format/pdf、temporal/2026-10 这类语义信息。
+    /// </summary>
+    public bool Matches(string keyword)
+    {
+        if (string.IsNullOrWhiteSpace(keyword)) return false;
+        if (Path.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+        if (Description.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var tag in Tags)
+            if (tag.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var fact in Facts)
+            if (fact.Key.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                || fact.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    .Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
 }
 
 /// <summary>邀请码载荷（owner 签名后 base64url 编码为团队码）。</summary>

@@ -353,9 +353,13 @@ public sealed class TeamShareClient : IDisposable
             foreach (var team in Teams)
             {
                 var metadataDir = Path.Combine(_store.SyncDir(team.Definition.TeamId, _identity.MachineCode), "metadata");
-                var target = Path.Combine(metadataDir, $"{spaceId:N}.ndjson");
-                try { if (File.Exists(target)) File.Delete(target); }
-                catch (IOException) { }
+                // 导出产物 + 增量缓存（哈希缓存与 catalog 元数据缓存）一起清
+                foreach (var name in new[] { $"{spaceId:N}.ndjson", $"{spaceId:N}.export-cache.json", $"{spaceId:N}.meta-cache.json" })
+                {
+                    var target = Path.Combine(metadataDir, name);
+                    try { if (File.Exists(target)) File.Delete(target); }
+                    catch (IOException) { }
+                }
             }
             RequestSync();
         }
@@ -435,8 +439,7 @@ public sealed class TeamShareClient : IDisposable
                     foreach (var entry in _store.ReadPeerMetadata(team.Definition.TeamId, member.MachineCode, team.Definition.Name, member.Nickname))
                     {
                         if (entry.SpaceId != share.SpaceId) continue;
-                        if (keywords.Any(k => entry.Path.Contains(k, StringComparison.OrdinalIgnoreCase)
-                            || entry.Description.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                        if (keywords.Any(entry.Matches))
                             result.Add((entry, source));
                         if (result.Count >= 200) return result;
                     }

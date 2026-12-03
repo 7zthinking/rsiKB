@@ -387,8 +387,7 @@ public sealed class TeamShareService : IDisposable
                     foreach (var entry in _store.ReadPeerMetadata(team.Definition.TeamId, member.MachineCode, team.Definition.Name, member.Nickname))
                     {
                         if (entry.SpaceId != share.SpaceId) continue;
-                        if (keywords.Any(k => entry.Path.Contains(k, StringComparison.OrdinalIgnoreCase)
-                            || entry.Description.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                        if (keywords.Any(entry.Matches))
                             result.Add((entry, source));
                         if (result.Count >= 200) return result;
                     }

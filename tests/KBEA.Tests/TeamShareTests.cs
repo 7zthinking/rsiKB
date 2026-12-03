@@ -195,6 +195,14 @@ public class TeamShareTests : IDisposable
         Directory.CreateDirectory(metadataDir);
         var exported = Path.Combine(metadataDir, $"{dropped:N}.ndjson");
         File.WriteAllText(exported, "{}");
+        // 增量缓存（哈希缓存 + catalog 元数据缓存）也要清
+        var hashCache = Path.Combine(metadataDir, $"{dropped:N}.export-cache.json");
+        var metaCache = Path.Combine(metadataDir, $"{dropped:N}.meta-cache.json");
+        File.WriteAllText(hashCache, "{}");
+        File.WriteAllText(metaCache, "{}");
+        // 另一个空间的缓存不受影响
+        var keptCache = Path.Combine(metadataDir, $"{kept:N}.export-cache.json");
+        File.WriteAllText(keptCache, "{}");
 
         using var client = new TeamShareClient(storeRoot: _root);
         // TeamShareClient 用默认 profile 身份；机器码由硬件派生，同机一致（不一致则本用例无法覆盖清理路径）
@@ -206,6 +214,9 @@ public class TeamShareTests : IDisposable
         Assert.DoesNotContain(after, s => s.SpaceId == dropped);
         Assert.Contains(after, s => s.SpaceId == kept);
         Assert.False(File.Exists(exported));
+        Assert.False(File.Exists(hashCache));
+        Assert.False(File.Exists(metaCache));
+        Assert.True(File.Exists(keptCache));
     }
 
     [Fact]
@@ -221,8 +232,6 @@ public class TeamShareTests : IDisposable
         var count = exporter.Export(Guid.NewGuid(), "设计文档", spaceDir, outDir, "team1");
 
         Assert.Equal(2, count);
-        var ndjson = Path.Combine(outDir, $"{Guid.Empty:N}");
-        // 目录名不是 Guid.Empty；直接扫描导出文件
         var files = Directory.GetFiles(outDir, "*.ndjson");
         var target = Assert.Single(files);
         var lines = File.ReadAllLines(target);
@@ -239,15 +248,107 @@ public class TeamShareTests : IDisposable
         Directory.CreateDirectory(spaceDir);
         File.WriteAllText(Path.Combine(spaceDir, "a.txt"), "内容不变");
         var outDir = Path.Combine(_root, "export2");
+        var spaceId = Guid.NewGuid();
         var exporter = new MetadataExporter();
-        exporter.Export(Guid.NewGuid(), "s", spaceDir, outDir);
-        var target = Directory.GetFiles(outDir, "*.ndjson").Single();
+        exporter.Export(spaceId, "s", spaceDir, outDir);
+        var target = Path.Combine(outDir, $"{spaceId:N}.ndjson");
         var before = File.ReadAllText(target);
 
         // 内容没变（mtime 也没变）→ 缓存命中，导出结果一致
-        var count = exporter.Export(Guid.NewGuid(), "s", spaceDir, outDir);
+        var count = exporter.Export(spaceId, "s", spaceDir, outDir);
         Assert.Equal(1, count);
         Assert.Equal(before, File.ReadAllText(target));
+    }
+
+    [Fact]
+    public void MetadataExporter_CachesPerSpace_SoSamePathInTwoSpacesKeepsOwnHash()
+    {
+        // 两个空间都有同名文件但内容不同：缓存若跨空间共用会串号（哈希互相覆盖）
+        var spaceA = Path.Combine(_root, "spaceA");
+        var spaceB = Path.Combine(_root, "spaceB");
+        Directory.CreateDirectory(spaceA);
+        Directory.CreateDirectory(spaceB);
+        File.WriteAllText(Path.Combine(spaceA, "readme.md"), "AAA");
+        File.WriteAllText(Path.Combine(spaceB, "readme.md"), "BBB");
+        var outDir = Path.Combine(_root, "export-shared");
+        var exporter = new MetadataExporter();
+        var idA = Guid.NewGuid();
+        var idB = Guid.NewGuid();
+
+        exporter.Export(idA, "A", spaceA, outDir);
+        exporter.Export(idB, "B", spaceB, outDir);
+
+        var entryA = ReadSingle(Path.Combine(outDir, $"{idA:N}.ndjson"));
+        var entryB = ReadSingle(Path.Combine(outDir, $"{idB:N}.ndjson"));
+        Assert.NotEqual(entryA.Hash, entryB.Hash);
+        Assert.Equal(64, entryA.Hash.Length);
+        Assert.Equal(64, entryB.Hash.Length);
+    }
+
+    [Fact]
+    public void MetadataExporter_IncludesCatalogTagsAndDescription()
+    {
+        var spaceDir = Path.Combine(_root, "space3");
+        Directory.CreateDirectory(spaceDir);
+        var content = "带标签的文件内容";
+        File.WriteAllText(Path.Combine(spaceDir, "doc.md"), content);
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+
+        // 造一条 catalog 记录：标签 + 描述 + 数值事实
+        var catalogDir = Path.Combine(spaceDir, ".7z", "catalog");
+        Directory.CreateDirectory(catalogDir);
+        var catalog = new KBEA.Core.Knowledge.CatalogEntry
+        {
+            Id = "sha256:" + hash,
+            Paths = ["doc.md"],
+            Format = "markdown",
+            Size = content.Length,
+            Tags = ["format/markdown", "temporal/2026-12", "location/docs"],
+            Facts = new Dictionary<string, double> { ["page_count"] = 3 }
+        };
+        File.WriteAllText(Path.Combine(catalogDir, hash + ".json"),
+            System.Text.Json.JsonSerializer.Serialize(catalog, new System.Text.Json.JsonSerializerOptions
+            {
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                WriteIndented = true
+            }));
+
+        var outDir = Path.Combine(_root, "export3");
+        var spaceId = Guid.NewGuid();
+        new MetadataExporter().Export(spaceId, "带标签空间", spaceDir, outDir, "team1");
+
+        var entry = ReadSingle(Path.Combine(outDir, $"{spaceId:N}.ndjson"));
+        Assert.Contains("format/markdown", entry.Tags);
+        Assert.Contains("temporal/2026-12", entry.Tags);
+        Assert.Contains("location/docs", entry.Tags);
+        Assert.Equal(3d, entry.Facts["page_count"]);
+    }
+
+    [Fact]
+    public void MetadataEntry_MatchesPathTagsDescriptionAndFacts()
+    {
+        var entry = new MetadataEntry
+        {
+            Path = "docs/report.pdf",
+            Description = "季度经营分析报告",
+            Tags = ["format/pdf", "temporal/2026-Q4"],
+            Facts = new Dictionary<string, double> { ["page_count"] = 30 }
+        };
+
+        Assert.True(entry.Matches("report"));
+        Assert.True(entry.Matches("季度"));
+        Assert.True(entry.Matches("temporal"));   // 标签
+        Assert.True(entry.Matches("pdf"));         // 标签值
+        Assert.True(entry.Matches("page_count"));  // 事实键
+        Assert.False(entry.Matches("完全不相关的词"));
+    }
+
+    private static MetadataEntry ReadSingle(string ndjsonPath)
+    {
+        var line = File.ReadAllLines(ndjsonPath).Single();
+        var entry = System.Text.Json.JsonSerializer.Deserialize<MetadataEntry>(line);
+        Assert.NotNull(entry);
+        return entry!;
     }
 
     // ---------- WebDAV 访问令牌（Basic 认证密码） ----------
