@@ -174,15 +174,12 @@ public partial class MainWindow : Window
         _syncingSidebarSelection = true;
         try
         {
-            foreach (var list in new[] { RemoteListInLocal, RemoteListInShared })
-            {
-                var current = list.SelectedItem as KBEA.Core.Models.RemoteLocationDefinition;
-                if (current is not null && target is not null && ReferenceEquals(current, target)) continue;
-                KBEA.Core.Models.RemoteLocationDefinition? matchInList = target is null
-                    ? null
-                    : list.Items.OfType<KBEA.Core.Models.RemoteLocationDefinition>().FirstOrDefault(x => ReferenceEquals(x, target));
-                list.SelectedItem = matchInList;
-            }
+            var current = RemoteListInLocal.SelectedItem as KBEA.Core.Models.RemoteLocationDefinition;
+            if (current is not null && target is not null && ReferenceEquals(current, target)) return;
+            RemoteListInLocal.SelectedItem = target is null
+                ? null
+                : RemoteListInLocal.Items.OfType<KBEA.Core.Models.RemoteLocationDefinition>()
+                    .FirstOrDefault(x => ReferenceEquals(x, target));
         }
         finally { _syncingSidebarSelection = false; }
     }

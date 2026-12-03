@@ -366,23 +366,6 @@
                                 <ItemsControl ItemsSource="{Binding JoinedTeamTree}" Margin="0,0,0,6" ItemTemplate="{StaticResource TeamShareNodeTemplate}" />
                                 <TextBlock Text="还未加入其他团队" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" Margin="14,4,0,6"
                                            Visibility="{Binding JoinedTeamEmpty, Converter={StaticResource BoolToVisibility}}" />
-                                <ToggleButton x:Name="RemoteGroupShared" Content="网络位置（Git / rsync）" IsChecked="False" Style="{StaticResource SidebarGroupHeader}" />
-                                <ListBox x:Name="RemoteListInShared" ItemsSource="{Binding RemoteLocations}" Visibility="{Binding IsChecked, ElementName=RemoteGroupShared, Converter={StaticResource BoolToVisibility}}" SelectionChanged="RemoteList_SelectionChanged">
-                                    <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Padding" Value="6,5" /></Style></ListBox.ItemContainerStyle>
-                                    <ListBox.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel ToolTip="单击打开此远程目录的本地副本或缓存">
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="5,1" Margin="7,0,0,0">
-                                                        <TextBlock Text="{Binding Kind}" FontSize="10" Foreground="{DynamicResource AccentBrush}" />
-                                                    </Border>
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding Address}" MaxWidth="205" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0" />
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ListBox.ItemTemplate>
-                                </ListBox>
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>
