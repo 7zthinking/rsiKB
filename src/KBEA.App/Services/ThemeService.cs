@@ -14,6 +14,7 @@ public static class ThemeService
     private static readonly (string Light, string Dark) AccentSoft = ("#FFEFC49B", "#FF7A4A22");
     private static readonly (string Light, string Dark) Success = ("#FF14804A", "#FF57C98B");
     private static readonly (string Light, string Dark) Warning = ("#FFB54708", "#FFFFC766");
+    private static readonly (string Light, string Dark) WarningSoft = ("#FFFCE9D6", "#FF5A3B12");
 
     public static void Apply(string theme)
     {
@@ -35,6 +36,8 @@ public static class ThemeService
         Set("HoverBrush", dark ? "#FF2B3542" : "#FFE2E9F2");
         Set("SuccessBrush", Pick(branding.Success, dark ? Success.Dark : Success.Light));
         Set("WarningBrush", Pick(branding.Warning, dark ? Warning.Dark : Warning.Light));
+        // 警告底色（离线徽标等）：浅色主题用极浅橙，深色主题用深橙压暗
+        Set("WarningSoftBrush", dark ? WarningSoft.Dark : WarningSoft.Light);
         ThemeChanged?.Invoke();
     }
 

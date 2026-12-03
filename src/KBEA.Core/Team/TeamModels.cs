@@ -127,7 +127,12 @@ public sealed class SharedEntry
     public ShareLevel Level { get; set; } = ShareLevel.Read;
     public bool Online { get; set; }
 
-    public string LevelText => Level switch
+    /// <summary>true = 该空间是本机自己共享出去的（本机内容恒可读取，不需要再标注权限级别）。</summary>
+    public bool IsMine { get; set; }
+
+    /// <summary>权限徽标文案：本机共享出去的内容自己恒可读取，不需要标注；
+    /// 他人共享的空间才按授权级别显示（可搜索/可读取/可编辑）。</summary>
+    public string LevelText => IsMine ? string.Empty : Level switch
     {
         ShareLevel.Search => "可搜索",
         ShareLevel.Read => "可读取",

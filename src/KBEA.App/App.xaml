@@ -15,6 +15,7 @@
         <SolidColorBrush x:Key="HoverBrush" Color="#FFE2E9F2" />
         <SolidColorBrush x:Key="SuccessBrush" Color="#FF14804A" />
         <SolidColorBrush x:Key="WarningBrush" Color="#FFB54708" />
+        <SolidColorBrush x:Key="WarningSoftBrush" Color="#FFFCE9D6" />
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
         <converters:FileIconConverter x:Key="FileIconConverter" />
         <converters:StringToVisibilityConverter x:Key="StringToVisibility" />

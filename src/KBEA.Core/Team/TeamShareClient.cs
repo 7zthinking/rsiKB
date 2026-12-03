@@ -26,8 +26,6 @@ public sealed class TeamShareClient : IDisposable
     private readonly System.Timers.Timer _sharesDebounce;
     private readonly System.Threading.Timer _snapshotTimer;
     private readonly Action<string> _log;
-    private static readonly string _storeRoot = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KBEA", "teams");
     private bool _lastSyncing;
 
     /// <summary>同伴在线状态变化（mDNS 后台线程触发，UI 需自行调度）。</summary>
@@ -39,10 +37,10 @@ public sealed class TeamShareClient : IDisposable
     /// <summary>后台同步状态变化（true = 正在同步；UI 显示 loading 动画）。</summary>
     public event Action<bool>? SyncingChanged;
 
-    public TeamShareClient(Action<string>? log = null)
+    public TeamShareClient(Action<string>? log = null, string? storeRoot = null)
     {
         _log = log ?? (_ => { });
-        _store = new TeamStore();
+        _store = new TeamStore(storeRoot);
         _identity = MachineIdentity.LoadOrCreate();
         _client = new TeamClient(_identity);
         _mirror = new TeamSpaceMirror(_client, GetPeer);
@@ -122,7 +120,7 @@ public sealed class TeamShareClient : IDisposable
     }
 
     /// <summary>团队内容指纹（成员集合 + 共享声明 + 磁盘上有无对端元数据目录）。</summary>
-    private static string TeamsSignature(List<TeamFolder> teams)
+    private string TeamsSignature(List<TeamFolder> teams)
     {
         var parts = new List<string>();
         foreach (var team in teams)
@@ -133,7 +131,7 @@ public sealed class TeamShareClient : IDisposable
             // 对端是否已同步出元数据目录（决定侧栏能否展开共享空间）
             foreach (var member in team.Members)
             {
-                var metaDir = Path.Combine(_storeRoot, team.Definition.TeamId, "sync", member.MachineCode, "metadata");
+                var metaDir = Path.Combine(_store.RootPath, team.Definition.TeamId, "sync", member.MachineCode, "metadata");
                 parts.Add(Directory.Exists(metaDir) ? "1" : "0");
             }
         }
@@ -329,6 +327,38 @@ public sealed class TeamShareClient : IDisposable
     {
         _store.WriteMyShares(teamId, _identity.MachineCode, shares);
         ReloadTeams();
+    }
+
+    /// <summary>
+    /// 知识库被删除时清理它在所有团队里的共享声明与已同步数据（避免侧栏/搜索出现悬挂引用）。
+    /// 只处理本机作为「共享者」的声明；对端成员同步过来的数据由 Worker 侧同步时按 manifest 收敛。
+    /// </summary>
+    public void RemoveSpaceShares(Guid spaceId)
+    {
+        var changed = 0;
+        foreach (var team in Teams)
+        {
+            var mine = team.Members.FirstOrDefault(m => m.MachineCode == _identity.MachineCode);
+            if (mine is null) continue;
+            var keep = team.MyShares.Where(s => s.SpaceId != spaceId).ToList();
+            if (keep.Count == team.MyShares.Count) continue;
+            _store.WriteMyShares(team.Definition.TeamId, _identity.MachineCode, keep);
+            changed++;
+            _log($"[团队] 已清理知识库 {spaceId:N} 在团队「{team.Definition.Name}」中的共享声明");
+        }
+        if (changed > 0)
+        {
+            ReloadTeams();
+            // 清理本机已导出的该空间元数据（否则残留文件不再被同步但仍占磁盘）
+            foreach (var team in Teams)
+            {
+                var metadataDir = Path.Combine(_store.SyncDir(team.Definition.TeamId, _identity.MachineCode), "metadata");
+                var target = Path.Combine(metadataDir, $"{spaceId:N}.ndjson");
+                try { if (File.Exists(target)) File.Delete(target); }
+                catch (IOException) { }
+            }
+            RequestSync();
+        }
     }
 
     /// <summary>请求 Worker 立即同步一轮（touch .sync-request；watcher 感知后执行）。</summary>

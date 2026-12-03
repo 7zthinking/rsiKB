@@ -113,7 +113,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         SwitchTabRemoteCommand = new AsyncRelayCommand<RemoteLocationDefinition>(SwitchTabSourceToRemote);
         ShowTeamManagerCommand = new RelayCommand(ShowTeamManager);
         RefreshTeamCommand = new AsyncRelayCommand(RefreshTeamAsync);
-        AddSharedToWorkspaceCommand = new RelayCommand<SharedSpaceItem>(AddSharedToWorkspace, item => item is not null);
         OpenSharedItemCommand = new RelayCommand<SharedSpaceItem>(OpenSharedItem, item => item is not null);
         OpenTeamShareNodeCommand = new RelayCommand<SharedSpaceItem>(OpenTeamShareNode, item => item is not null);
         KnowledgeSearch.OpenRequested = OpenSearchHit;
@@ -210,7 +209,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public AsyncRelayCommand<RemoteLocationDefinition> SwitchTabRemoteCommand { get; }
     public RelayCommand ShowTeamManagerCommand { get; }
     public AsyncRelayCommand RefreshTeamCommand { get; }
-    public RelayCommand<SharedSpaceItem> AddSharedToWorkspaceCommand { get; }
     public RelayCommand<SharedSpaceItem> OpenSharedItemCommand { get; }
     /// <summary>侧栏团队树点击共享空间行（我的团队→开空间；加入的团队→开 WebDAV）。</summary>
     public RelayCommand<SharedSpaceItem> OpenTeamShareNodeCommand { get; }
@@ -545,7 +543,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     : _team.Store.ReadShares(team.Definition.TeamId, member.MachineCode);
                 // 对端成员：尚未同步到其共享声明/元数据 → 标记待同步
                 var peerSynced = _team.HasPeerSyncData(team.Definition.TeamId, member.MachineCode);
-                if (!isMe && shares.Count == 0 && !peerSynced) pending = true;
+                var memberPending = !isMe && shares.Count == 0 && !peerSynced;
+                if (memberPending) pending = true;
                 var online = isMe || peers.GetValueOrDefault(member.MachineCode);
                 // 成员节点始终展示（即使尚未共享空间）——否则 owner 侧看不到刚加入的成员
                 members.Add(new TeamShareMemberNode
@@ -553,6 +552,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                     MachineCode = member.MachineCode,
                     Nickname = member.Nickname,
                     Online = online,
+                    IsSyncing = !isMe && syncing && !peerSynced,
+                    IsPending = memberPending,
                     Shares = shares.Select(s => new SharedSpaceItem(new SharedEntry
                     {
                         TeamId = team.Definition.TeamId,
@@ -562,7 +563,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                         SpaceId = s.SpaceId,
                         SpaceName = s.SpaceName,
                         Level = s.Level,
-                        Online = online
+                        Online = online,
+                        IsMine = isMe
                     }) { FromMyTeam = isMyTeam }).ToList()
                 });
             }
@@ -596,38 +598,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         GlobalStatus = "已请求后台同步（Worker 将在几秒内执行）…";
         await Task.Run(() => _team.RequestSync()).ConfigureAwait(true);
         GlobalStatus = "后台服务将自动同步团队共享，完成后列表自动刷新";
-    }
-
-    /// <summary>把团队共享条目添加为「我的工作空间」中的团队引用空间（TeamLink）。</summary>
-    private async void AddSharedToWorkspace(SharedSpaceItem? item)
-    {
-        if (item is null) return;
-        var entry = item.Entry;
-        if (_configuration.Spaces.Any(s => s.IsTeamLink && s.OwnerMachineCode == entry.OwnerMachineCode && s.RemoteSpaceId == entry.SpaceId))
-        {
-            _dialogs.Info("这个共享目录已经在我的工作空间里了。");
-            return;
-        }
-        if (!entry.Online)
-        {
-            _dialogs.Info($"来源（{entry.OwnerNickname}）当前离线，无法建立引用。稍后再试。");
-            return;
-        }
-        var space = _team.CreateTeamLinkSpace(entry);
-        _configuration.Spaces.Add(space);
-        SaveConfiguration();
-        RebuildTree();
-        GlobalStatus = $"正在镜像团队共享目录「{entry.SpaceName}」…";
-        try
-        {
-            var (synced, online) = await _team.SyncTeamLinkAsync(space);
-            GlobalStatus = online ? $"已添加团队引用空间，同步 {synced} 个文件" : "来源离线，引用已建立（内容待来源上线后同步）";
-            OpenSpace(space);
-        }
-        catch (Exception ex)
-        {
-            GlobalStatus = $"镜像同步失败：{ex.Message}";
-        }
     }
 
     /// <summary>从侧栏团队共享树打开空间/WebDAV 时置位：标签切换不把左侧栏拽去工作空间/本地分组，
@@ -874,16 +844,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 return;
             }
             if (result.DirectoryId is { } directoryId && _configuration.Directories.Any(x => x.Id == directoryId)) space.DirectoryId = directoryId;
-            // 元数据初始化/索引全部后台执行：大目录不再卡 UI（UI 立即建空间并打开），失败自动重试 3 次
+            // 元数据全部交给后台 Worker 队列执行（含 SQLite 文件清单索引）：
+            // 大目录首次全量扫描不再占用 App 进程，UI 立即可用；失败自动重试 3 次
             _ = Task.Run(async () =>
             {
                 for (var attempt = 1; attempt <= 3; attempt++)
                 {
                     try
                     {
+                        // 先建库（表结构），再把全量索引交给 Worker（异步，不卡 UI）
                         var metadata = new MetadataStore(space.Path);
                         metadata.Initialize();
-                        metadata.IndexFiles();
+                        _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Index, "space-created");
                         _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Basic, "space-created");
                         _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Type, "space-created");
                         _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Semantic, "space-created");
@@ -1017,6 +989,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IsCatalogView = false;
         SaveConfiguration();
         RebuildTree();
+        // 团队共享里同步删除该知识库（清理共享声明与已同步元数据，避免侧栏/搜索悬挂引用）
+        try { _team.RemoveSpaceShares(space.Id); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            GlobalStatus = $"已删除空间“{space.Name}”，但团队共享清理失败：{ex.Message}";
+            return;
+        }
         GlobalStatus = $"已删除空间“{space.Name}”及其元数据，资料文件未改动。";
     }
 
@@ -1544,12 +1523,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 RemoteKind = location.Kind
             };
             if (SelectedNode is { Kind: WorkspaceNodeKind.Directory, Directory: { } parent }) space.DirectoryId = parent.Id;
-            await Task.Run(() => { var metadata = new MetadataStore(path); metadata.Initialize(); metadata.IndexFiles(); });
+            // 索引同样交给 Worker 队列异步跑（大目录不让挂接流程干等）
+            await Task.Run(() => { var metadata = new MetadataStore(path); metadata.Initialize(); });
+            _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Index, "remote-mounted");
             _configuration.Spaces.Add(space);
             SaveConfiguration();
             RebuildTree();
             OpenSpace(space);
-            GlobalStatus = $"已挂接 {space.Name}，隐藏元数据目录与文件名索引已建立。";
+            GlobalStatus = $"已挂接 {space.Name}，隐藏元数据目录已建立，文件名索引正在后台生成…";
         }
         catch (Exception ex)
         {

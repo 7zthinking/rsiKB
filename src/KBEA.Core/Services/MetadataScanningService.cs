@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using KBEA.Core.Plugins;
+using KBEA.Core.Storage;
 
 namespace KBEA.Core.Services;
 
@@ -88,10 +89,9 @@ public sealed class MetadataScanningService
             {
                 if (Directory.Exists(entry))
                 {
-                    var name = Path.GetFileName(entry);
-                    if (!name.Equals(".git", StringComparison.OrdinalIgnoreCase)
-                        && !name.Equals(".7z", StringComparison.OrdinalIgnoreCase))
-                        pending.Push(entry);
+                    // 跳过「.」开头与隐藏目录（配置/元数据目录）
+                    if (ScanIgnore.ShouldSkipDirectory(entry)) continue;
+                    pending.Push(entry);
                 }
                 else yield return entry;
             }

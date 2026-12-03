@@ -13,7 +13,11 @@ public enum MetadataJobKind
     Type = 1,
 
     /// <summary>专题层：语义摘要与标签（依赖模型）。</summary>
-    Semantic = 2
+    Semantic = 2,
+
+    /// <summary>文件清单索引：SQLite file_index/file_fts（文件浏览与全文检索底座）。
+    /// 追加在末尾以保持与既有任务库（kind 存 int）的兼容。</summary>
+    Index = 3
 }
 
 /// <summary>任务状态机。</summary>
@@ -242,5 +246,9 @@ public static class MetadataLevelMapping
     };
 
     /// <summary>任务类型的中文名。</summary>
-    public static string DisplayName(MetadataJobKind kind) => DisplayName(ToLevel(kind));
+    public static string DisplayName(MetadataJobKind kind) => kind switch
+    {
+        MetadataJobKind.Index => "索引层",
+        _ => DisplayName(ToLevel(kind))
+    };
 }

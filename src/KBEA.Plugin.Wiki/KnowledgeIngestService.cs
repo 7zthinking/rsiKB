@@ -621,7 +621,8 @@ public sealed class KnowledgeIngestService : IWikiOperations
                 if (Directory.Exists(entry))
                 {
                     if (excludes.Contains(name)) continue;
-                    if (name.StartsWith('.')) continue;
+                    // 跳过「.」开头与隐藏目录（与 Core 索引规则一致）
+                    if (KBEA.Core.Storage.ScanIgnore.ShouldSkipDirectory(entry)) continue;
                     pending.Push(entry);
                 }
                 else yield return entry;

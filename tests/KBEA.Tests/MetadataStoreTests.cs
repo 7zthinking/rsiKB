@@ -47,6 +47,42 @@ public sealed class MetadataStoreTests
     }
 
     [Fact]
+    public void IndexFiles_SkipsDotPrefixedAndHiddenDirectories()
+    {
+        using var directory = new TestDirectory();
+        var mount = directory.SubDirectory("mount");
+        Directory.CreateDirectory(Path.Combine(mount, ".git"));
+        File.WriteAllText(Path.Combine(mount, ".git", "config"), "not indexed");
+        Directory.CreateDirectory(Path.Combine(mount, "docs"));
+        File.WriteAllText(Path.Combine(mount, "docs", "keep.md"), "content");
+
+        var store = new MetadataStore(mount);
+        store.Initialize();
+        store.IndexFiles();
+
+        var paths = store.GetAllFiles().Select(x => x.RelativePath).ToList();
+        // .git 目录整个跳过；.gitignore 是文件，仍照常索引
+        Assert.DoesNotContain(paths, p => p.StartsWith(".git" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || p.StartsWith(".git/", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(paths, p => p.Contains("keep.md", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ScanIgnore_SkipsDotPrefixedAndHiddenDirectories()
+    {
+        using var directory = new TestDirectory();
+        var dot = directory.SubDirectory(".obsidian");
+        var hidden = directory.SubDirectory("toolcache");
+        try { File.SetAttributes(hidden, FileAttributes.Hidden); }
+        catch (IOException) { return; } // 文件系统不支持隐藏属性时跳过断言
+        catch (UnauthorizedAccessException) { return; }
+
+        Assert.True(ScanIgnore.ShouldSkipDirectory(dot));
+        Assert.True(ScanIgnore.ShouldSkipDirectory(hidden));
+        Assert.False(ScanIgnore.ShouldSkipDirectory(directory.Path));
+    }
+
+    [Fact]
     public void MetadataDirectory_IsHiddenOnWindows()
     {
         using var directory = new TestDirectory();

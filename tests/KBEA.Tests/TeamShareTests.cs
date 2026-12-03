@@ -177,6 +177,38 @@ public class TeamShareTests : IDisposable
     }
 
     [Fact]
+    public void TeamShareClient_RemoveSpaceShares_DropsDeclarationAndExportedMetadata()
+    {
+        var store = new TeamStore(_root);
+        var identity = CreateIdentity(_root);
+        var team = store.CreateTeam(identity, "删除测试");
+        var dropped = Guid.NewGuid();
+        var kept = Guid.NewGuid();
+        store.WriteMyShares(team.Definition.TeamId, identity.MachineCode, new List<SpaceShareDeclaration>
+        {
+            new() { SpaceId = dropped, SpaceName = "待删", TeamId = team.Definition.TeamId, Level = ShareLevel.Read },
+            new() { SpaceId = kept, SpaceName = "保留", TeamId = team.Definition.TeamId, Level = ShareLevel.Read }
+        });
+
+        // 本机导出的该空间元数据（删除知识库后应一并清掉）
+        var metadataDir = Path.Combine(store.SyncDir(team.Definition.TeamId, identity.MachineCode), "metadata");
+        Directory.CreateDirectory(metadataDir);
+        var exported = Path.Combine(metadataDir, $"{dropped:N}.ndjson");
+        File.WriteAllText(exported, "{}");
+
+        using var client = new TeamShareClient(storeRoot: _root);
+        // TeamShareClient 用默认 profile 身份；机器码由硬件派生，同机一致（不一致则本用例无法覆盖清理路径）
+        Assert.Equal(identity.MachineCode, client.Identity.MachineCode);
+        client.ReloadTeams();
+        client.RemoveSpaceShares(dropped);
+
+        var after = store.ReadShares(team.Definition.TeamId, identity.MachineCode);
+        Assert.DoesNotContain(after, s => s.SpaceId == dropped);
+        Assert.Contains(after, s => s.SpaceId == kept);
+        Assert.False(File.Exists(exported));
+    }
+
+    [Fact]
     public void MetadataExporter_ExportsNdjsonWithHashes()
     {
         var spaceDir = Path.Combine(_root, "space");

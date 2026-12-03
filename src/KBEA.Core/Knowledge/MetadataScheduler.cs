@@ -1,4 +1,5 @@
 using KBEA.Core.Plugins;
+using KBEA.Core.Storage;
 
 namespace KBEA.Core.Knowledge;
 
@@ -42,6 +43,11 @@ public sealed class MetadataScheduler
     {
         try
         {
+            // 文件清单索引层：建 SQLite file_index/file_fts（文件浏览与全文检索底座）。
+            // 与元数据整理同在 Worker 进程执行——App 侧不再同步跑全量扫描（大目录会卡 UI）。
+            if (job.Kind == MetadataJobKind.Index)
+                return RunIndexJob(job, log);
+
             // Ingest 引擎已随 P3 迁入 kbea-plugin-wiki：调度器经 WikiOperationsProvider 解析，
             // 插件未加载时任务直接失败并给出可操作的提示
             var service = WikiOperationsProvider.Instance;
@@ -75,6 +81,29 @@ public sealed class MetadataScheduler
             _jobs.Complete(job.Id, MetadataJobState.Failed, ex.Message);
             UpdatePlanState(job, ex.Message, false);
             log?.Invoke($"任务失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>执行文件清单索引任务（SQLite file_index/file_fts）。</summary>
+    private bool RunIndexJob(MetadataJob job, Action<string>? log)
+    {
+        try
+        {
+            var store = new MetadataStore(job.SpacePath);
+            store.Initialize();
+            var count = store.IndexFiles();
+            var summary = $"已索引 {count} 个文件";
+            _jobs.Complete(job.Id, MetadataJobState.Succeeded, summary);
+            // 不回写分层计划：索引层不在基础/类型/专题三层之内，
+            // 写进去会把基础层「上次结果」覆盖成索引条数
+            log?.Invoke($"[索引] {job.SpaceName} {summary}");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _jobs.Complete(job.Id, MetadataJobState.Failed, ex.Message);
+            log?.Invoke($"索引失败：{ex.Message}");
             return false;
         }
     }

@@ -88,7 +88,9 @@ public sealed class SharedSpaceItem : ObservableObject
     public string LevelText => Entry.LevelText;
     public bool Online => Entry.Online;
     public string StatusDot => Online ? "●" : "○";
-    public string ToolTip => $"{Entry.TeamName} · {Entry.OwnerNickname} 的「{Entry.SpaceName}」 · {Entry.LevelText}{(Online ? string.Empty : " · owner 离线")}";
+    public string ToolTip => $"{Entry.TeamName} · {Entry.OwnerNickname} 的「{Entry.SpaceName}」"
+        + (string.IsNullOrEmpty(Entry.LevelText) ? string.Empty : $" · {Entry.LevelText}")
+        + (Online ? string.Empty : " · owner 离线");
     public override string ToString() => Display;
 }
 
@@ -116,15 +118,15 @@ public sealed class TeamShareTeamNode : ObservableObject
         set => SetProperty(ref _isPending, value);
     }
 
-    /// <summary>状态提示文案（loading / 待同步 / 正常）。</summary>
-    public string SyncHint => IsSyncing ? "同步中…" : IsPending ? "等待同步" : string.Empty;
+    /// <summary>状态提示文案：同步中由成员节点各自显示，团队级只提示还有成员未同步。</summary>
+    public string SyncHint => IsPending ? "部分待同步" : string.Empty;
 
-    /// <summary>loading 动画可见（仅同步中显示旋转点）。</summary>
-    public bool ShowSyncSpinner => IsSyncing;
+    /// <summary>团队级不再显示 loading（loading 落在具体成员节点上）。</summary>
+    public bool ShowSyncSpinner => false;
 }
 
 /// <summary>树第二层：有共享空间的成员机器。</summary>
-public sealed class TeamShareMemberNode
+public sealed class TeamShareMemberNode : ObservableObject
 {
     public string MachineCode { get; init; } = string.Empty;
     public string Nickname { get; init; } = string.Empty;
@@ -132,6 +134,37 @@ public sealed class TeamShareMemberNode
     public string StatusDot => Online ? "●" : "○";
     public string StatusText => Online ? "在线" : "离线";
     public List<SharedSpaceItem> Shares { get; init; } = [];
+
+    /// <summary>机器短码（机器码前 8 位）——同名机器靠它区分。</summary>
+    public string ShortCode => MachineCode.Length >= 8 ? MachineCode[..8] : MachineCode;
+
+    /// <summary>成员显示名：名称 + 短码，如「qizic (9fba29b3)」。</summary>
+    public string DisplayName => string.IsNullOrEmpty(ShortCode) ? Nickname : $"{Nickname} ({ShortCode})";
+
+    private bool _isSyncing;
+    /// <summary>true = 该成员的共享元数据正在同步（loading 动画显示在成员节点上）。</summary>
+    public bool IsSyncing
+    {
+        get => _isSyncing;
+        set => SetProperty(ref _isSyncing, value);
+    }
+
+    private bool _isPending;
+    /// <summary>true = 该成员的数据尚未同步到本机（显示「等待同步」）。</summary>
+    public bool IsPending
+    {
+        get => _isPending;
+        set => SetProperty(ref _isPending, value);
+    }
+
+    /// <summary>同步状态文案（同步中… / 等待同步 / 空）。</summary>
+    public string SyncHint => IsSyncing ? "同步中…" : IsPending ? "等待同步" : string.Empty;
+
+    /// <summary>loading 动画可见（仅同步中显示）。</summary>
+    public bool ShowSyncSpinner => IsSyncing;
+
+    /// <summary>离线标识文案（在线时为空）。</summary>
+    public string OfflineHint => Online ? string.Empty : "离线";
 }
 
 /// <summary>团队搜索命中的来源引用（编码进 SearchHit.FullPath）。</summary>

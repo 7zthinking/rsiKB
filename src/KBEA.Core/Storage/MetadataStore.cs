@@ -308,8 +308,9 @@ public sealed class MetadataStore
             {
                 if (Directory.Exists(entry))
                 {
-                    var name = Path.GetFileName(entry);
-                    if (!name.Equals(".git", StringComparison.OrdinalIgnoreCase) && !name.Equals(".7z", StringComparison.OrdinalIgnoreCase)) pending.Push(entry);
+                    // 跳过「.」开头与隐藏目录（配置/元数据目录，索引无意义且拖慢首次扫描）
+                    if (ScanIgnore.ShouldSkipDirectory(entry)) continue;
+                    pending.Push(entry);
                 }
                 else yield return entry;
             }
