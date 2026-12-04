@@ -587,8 +587,7 @@ public sealed partial class MountTabViewModel : ObservableObject
 
             GitRepositoryRoot = root;
             GitStatus = snapshot.Status;
-            ApplyFileStates(snapshot.FileStates);
-            ApplyIgnoredStates(ignoredStates);
+            ApplyGitStates(snapshot.FileStates, ignoredStates);
             UpdateIgnoreState();
         }
         catch (Exception ex)
@@ -599,10 +598,14 @@ public sealed partial class MountTabViewModel : ObservableObject
         }
     }
 
-    /// <summary>把后台取到的 Git 文件状态合并进已显示的文件列表。</summary>
-    private void ApplyFileStates(IReadOnlyDictionary<string, string> states)
+    /// <summary>
+    /// 按最新扫描结果整列覆盖 Git 状态（忽略 > 变更 > 空）。
+    /// 必须逐行重算而不是只写命中的行：取消忽略、提交完成后，
+    /// 结果字典里不再有该路径，旧的「忽略」「修改」标注要能被清掉。
+    /// </summary>
+    private void ApplyGitStates(IReadOnlyDictionary<string, string> fileStates, IReadOnlyDictionary<string, string> ignoredStates)
     {
-        if (states.Count == 0 || Files.Count == 0) return;
+        if (Files.Count == 0) return;
         // 行对象替换会让 DataGrid 的选中项悬空：记住选中路径，替换后重新指到新对象
         var selectedPath = SelectedFile?.FullPath;
         for (var i = 0; i < Files.Count; i++)
@@ -611,27 +614,10 @@ public sealed partial class MountTabViewModel : ObservableObject
             var gitPath = string.IsNullOrEmpty(GitRepositoryRoot)
                 ? entry.RelativePath
                 : Path.GetRelativePath(GitRepositoryRoot, entry.FullPath);
-            if (states.TryGetValue(gitPath, out var state)) Files[i] = entry with { GitState = state };
-        }
-        if (selectedPath is not null)
-        {
-            var restored = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
-            if (restored is not null && !ReferenceEquals(SelectedFile, restored)) SelectedFile = restored;
-        }
-    }
-
-    /// <summary>把忽略状态合并进文件列表（Git 列显示「忽略」）。</summary>
-    private void ApplyIgnoredStates(IReadOnlyDictionary<string, string> ignored)
-    {
-        if (ignored.Count == 0 || Files.Count == 0) return;
-        var selectedPath = SelectedFile?.FullPath;
-        for (var i = 0; i < Files.Count; i++)
-        {
-            var entry = Files[i];
-            var gitPath = string.IsNullOrEmpty(GitRepositoryRoot)
-                ? entry.RelativePath
-                : Path.GetRelativePath(GitRepositoryRoot, entry.FullPath);
-            if (ignored.TryGetValue(gitPath, out var state)) Files[i] = entry with { GitState = state };
+            var state = ignoredStates.TryGetValue(gitPath, out var ignored) ? ignored
+                : fileStates.TryGetValue(gitPath, out var changed) ? changed
+                : string.Empty;
+            if (!entry.GitState.Equals(state, StringComparison.Ordinal)) Files[i] = entry with { GitState = state };
         }
         if (selectedPath is not null)
         {

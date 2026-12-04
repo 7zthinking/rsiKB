@@ -1908,9 +1908,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// 切换忽略状态（工具条「忽略」按钮）：
-    ///   未忽略 → 加入忽略清单；已忽略 → 取消忽略。
-    /// 已被忽略时优先移除对应的规则行；只有规则由目录通配（如 build/）命中、
-    /// 没有精确规则可删时，才提示用户去面板里手动处理。
+    ///   未忽略 → 加入忽略清单；已忽略 → 取消忽略（再点一下即恢复）。
+    /// 取消时优先移除命中该路径的精确规则；被通配/目录规则命中、
+    /// 没有精确规则可删时，直接为该路径写例外（不删规则、不影响其它文件）。
     /// </summary>
     private void ToggleIgnore()
     {
@@ -1950,21 +1950,16 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 var rule = FindExactIgnoreRule(git, root, relative);
                 if (rule is null)
                 {
-                    // 被通配规则命中（如 *.log）→ 无法删规则，改为询问是否设为例外
-                    var name = file.Name;
-                    if (_dialogs.Confirm(
-                        $"「{name}」是被通配规则忽略的（如 *.log 或目录规则），没有可单独删除的规则。\n\n" +
-                        "可以把它设为例外（该文件不再忽略），或到忽略配置面板里调整规则。是否设为例外？",
-                        "取消忽略"))
-                    {
-                        git.AddIgnoreException(root, relative);
-                        GlobalStatus = $"{tab.Title}：已把「{name}」设为例外（不再忽略）。";
-                        _ = tab.RefreshGitStatusAsync();
-                    }
-                    return;
+                    // 被通配规则命中（如 *.log 或目录规则）→ 不能删规则（会连带放开其它文件），
+                    // 直接为该路径写例外，效果等同取消这一个文件的忽略。
+                    git.AddIgnoreException(root, relative);
+                    GlobalStatus = $"{tab.Title}：已取消「{file.Name}」的忽略（通配规则下的例外）。";
                 }
-                git.RemoveIgnore(root, rule.Rule);
-                GlobalStatus = $"{tab.Title}：已取消「{file.Name}」的忽略。";
+                else
+                {
+                    git.RemoveIgnore(root, rule.Rule);
+                    GlobalStatus = $"{tab.Title}：已取消「{file.Name}」的忽略。";
+                }
             }
             else
             {
