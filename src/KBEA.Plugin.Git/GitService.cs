@@ -98,13 +98,16 @@ public sealed class GitService : IGitOperations
         var discovered = Directory.Exists(path) ? Repository.Discover(path) : null;
         if (string.IsNullOrWhiteSpace(discovered)) return GitSnapshot.Empty;
         using var repository = new Repository(discovered);
-        var entries = repository.RetrieveStatus();
+        // IncludeIgnored + RecurseIgnoredDirs：忽略文件也逐个列出（Git 列标注「忽略」）；
+        // 变更计数仍排除 Ignored，与 GetStatus 口径一致
+        var entries = repository.RetrieveStatus(new StatusOptions { IncludeIgnored = true, RecurseIgnoredDirs = true });
         var changes = entries.Count(x => x.State != FileStatus.Unaltered && x.State != FileStatus.Ignored);
         var states = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
-            if (entry.State == FileStatus.Unaltered || entry.State == FileStatus.Ignored) continue;
-            states[entry.FilePath.Replace('/', Path.DirectorySeparatorChar)] = FriendlyState(entry.State);
+            if (entry.State == FileStatus.Unaltered) continue;
+            states[entry.FilePath.Replace('/', Path.DirectorySeparatorChar)] =
+                entry.State == FileStatus.Ignored ? "忽略" : FriendlyState(entry.State);
         }
         var status = new GitStatusInfo(true, changes, repository.Head.FriendlyName,
             repository.Network.Remotes["origin"]?.Url ?? repository.Network.Remotes.FirstOrDefault()?.Url ?? string.Empty, repository.Index.Conflicts.Count());

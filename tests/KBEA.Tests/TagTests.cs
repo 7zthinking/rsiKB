@@ -127,6 +127,36 @@ public sealed class TagTests
     }
 
     [Fact]
+    public void GitSnapshot_MarksIgnoredFilesInGitColumn()
+    {
+        using var directory = new TestDirectory();
+        var mount = directory.SubDirectory("mount");
+        var service = new GitService();
+        service.BindRepository(mount, string.Empty);
+        File.WriteAllText(Path.Combine(mount, "temp.log"), "log");
+
+        service.AddIgnore(mount, "temp.log");
+        var snapshot = service.GetSnapshot(mount);
+
+        Assert.True(snapshot.FileStates.TryGetValue("temp.log", out var state));
+        Assert.Equal("忽略", state);
+    }
+
+    [Fact]
+    public void TagFileStore_GetAllEntriesReturnsAllTaggedPaths()
+    {
+        using var directory = new TestDirectory();
+        var space = directory.SubDirectory("space");
+        var store = new TagFileStore(space);
+        store.SetTags(space, "a.txt", new PathTagEntry { Tags = ["类型/文档"] });
+        store.SetTags(space, "b/c.txt", new PathTagEntry { Tags = ["状态/草稿", "状态/进行中"] });
+
+        var all = store.GetAllEntries(space);
+        Assert.Equal(2, all.Count);
+        Assert.Equal(2, all["b/c.txt"].Tags.Count);
+    }
+
+    [Fact]
     public void GitIgnore_ReadsGitignoreFileRules()
     {
         using var directory = new TestDirectory();

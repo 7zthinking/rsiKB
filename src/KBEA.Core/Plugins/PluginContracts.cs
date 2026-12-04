@@ -451,6 +451,12 @@ public interface ITagUiCommands
     System.Windows.Input.ICommand OpenTagManagerCommand { get; }
 
     /// <summary>
+    /// 打开颜色标记选择器（宿主实现）：按钮面随选中文件显示当前颜色（无则空圆点），
+    /// 点开横向 7 色 + 空色，选一个即写入该文件的颜色标记。CommandParameter 为锚定按钮。
+    /// </summary>
+    System.Windows.Input.ICommand SetTagColorCommand { get; }
+
+    /// <summary>
     /// 构建「标签管理」页面内容（设置页用）。
     /// 标签词表按知识库存放，宿主知道当前知识库，因此内容由宿主构建（插件只负责挂载）。
     /// </summary>
@@ -563,7 +569,7 @@ public enum ToolbarIcon
     Compare, History, Branch, Merge, Pull, Push, Upload, Download, Remote, Sync, Ignore,
 
     // —— 知识与元数据 ——
-    Wiki, Metadata, Catalog2, Index, Tag2, Layer, Chart,
+    Wiki, Metadata, Catalog2, Index, Tag2, Layer, Chart, ColorDot,
 
     // —— 通用 ——
     Settings, Info, Warning, Error, Check, Close, Add, Remove, More, Play, Stop

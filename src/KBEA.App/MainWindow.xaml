@@ -532,12 +532,17 @@
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Margin" Value="4,0" />
                                             <Setter Property="VerticalAlignment" Value="Center" />
-                                            <Setter Property="ToolTip" Value="Git 状态：新增 / 已修改 / 已删除 / 重命名 / 冲突" />
+                                            <Setter Property="ToolTip" Value="Git 状态：新增 / 已修改 / 已删除 / 重命名 / 冲突 / 忽略" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding GitState}" Value="冲突">
                                                     <Setter Property="Foreground" Value="#E05252" />
                                                     <Setter Property="FontWeight" Value="Bold" />
                                                     <Setter Property="ToolTip" Value="该文件存在合并冲突，选中后点击「⚖ 版本比对」解决" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding GitState}" Value="忽略">
+                                                    <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+                                                    <Setter Property="FontStyle" Value="Italic" />
+                                                    <Setter Property="ToolTip" Value="该文件已被 Git 忽略（不参与版本管理）；工具条「忽略」旁小尖头可查看忽略清单" />
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>

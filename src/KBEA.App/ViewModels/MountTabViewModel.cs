@@ -367,6 +367,9 @@ public sealed partial class MountTabViewModel : ObservableObject
     private string _gitRepositoryRoot = string.Empty;
     public string GitRepositoryRoot { get => _gitRepositoryRoot; private set => SetProperty(ref _gitRepositoryRoot, value); }
     public event EventHandler? GitStatusChanged;
+
+    /// <summary>文件列表的标签/颜色标记回填完成（宿主刷新颜色按钮面等跟随）。</summary>
+    public event EventHandler? TagsChanged;
     public GitStatusInfo GitStatus
     {
         get => _gitStatus;
@@ -590,6 +593,8 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void ApplyFileStates(IReadOnlyDictionary<string, string> states)
     {
         if (states.Count == 0 || Files.Count == 0) return;
+        // 行对象替换会让 DataGrid 的选中项悬空：记住选中路径，替换后重新指到新对象
+        var selectedPath = SelectedFile?.FullPath;
         for (var i = 0; i < Files.Count; i++)
         {
             var entry = Files[i];
@@ -597,6 +602,11 @@ public sealed partial class MountTabViewModel : ObservableObject
                 ? entry.RelativePath
                 : Path.GetRelativePath(GitRepositoryRoot, entry.FullPath);
             if (states.TryGetValue(gitPath, out var state)) Files[i] = entry with { GitState = state };
+        }
+        if (selectedPath is not null)
+        {
+            var restored = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
+            if (restored is not null && !ReferenceEquals(SelectedFile, restored)) SelectedFile = restored;
         }
     }
 
@@ -629,6 +639,8 @@ public sealed partial class MountTabViewModel : ObservableObject
             var vocabulary = ops.GetVocabulary(space.Path);
             var paths = Files.Select(f => RelativeInSpace(space.Path, f.FullPath)).ToList();
             var tags = ops.GetTagsBatch(space.Path, paths);
+            // 行对象替换会让 DataGrid 的选中项悬空：记住选中路径，替换后重新指到新对象
+            var selectedPath = SelectedFile?.FullPath;
             for (var i = 0; i < Files.Count; i++)
             {
                 var entry = Files[i];
@@ -653,6 +665,9 @@ public sealed partial class MountTabViewModel : ObservableObject
                     TagTooltip = tooltip
                 };
             }
+            if (selectedPath is not null && !ReferenceEquals(SelectedFile, Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase))))
+                SelectedFile = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
+            TagsChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
         {

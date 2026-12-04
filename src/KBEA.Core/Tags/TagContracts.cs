@@ -16,6 +16,12 @@ public interface ITagOperations
     /// <summary>批量取多路径标签（宿主加载文件列表时一次问清，避免逐行 IO）。</summary>
     IReadOnlyDictionary<string, PathTagEntry> GetTagsBatch(string spacePath, IEnumerable<string> relativePaths);
 
+    /// <summary>
+    /// 取该空间全部已打标签的路径（面板统计「最常用分类」用）。
+    /// 返回 相对路径 → 标签项。
+    /// </summary>
+    IReadOnlyDictionary<string, PathTagEntry> GetAllEntries(string spacePath);
+
     /// <summary>取空间的标签词表（分类 + 标签项 + 颜色标记）。</summary>
     TagVocabulary GetVocabulary(string spacePath);
 
@@ -68,6 +74,9 @@ internal sealed class SpaceScopedTagOperations(Func<string, ITagOperations> fact
 
     public IReadOnlyDictionary<string, PathTagEntry> GetTagsBatch(string spacePath, IEnumerable<string> relativePaths) =>
         Resolve(spacePath)?.GetTagsBatch(spacePath, relativePaths) ?? new Dictionary<string, PathTagEntry>();
+
+    public IReadOnlyDictionary<string, PathTagEntry> GetAllEntries(string spacePath) =>
+        Resolve(spacePath)?.GetAllEntries(spacePath) ?? new Dictionary<string, PathTagEntry>();
 
     public TagVocabulary GetVocabulary(string spacePath) =>
         Resolve(spacePath)?.GetVocabulary(spacePath) ?? new TagVocabulary();
@@ -253,6 +262,10 @@ public sealed class TagFileStore : ITagOperations
         }
         return result;
     }
+
+    /// <summary>全部已打标签的路径快照（供「最常用分类」统计）。</summary>
+    public IReadOnlyDictionary<string, PathTagEntry> GetAllEntries(string spacePath) =>
+        new Dictionary<string, PathTagEntry>(_tags ??= LoadTags(), StringComparer.OrdinalIgnoreCase);
 
     public TagVocabulary GetVocabulary(string spacePath) => Vocabulary;
 

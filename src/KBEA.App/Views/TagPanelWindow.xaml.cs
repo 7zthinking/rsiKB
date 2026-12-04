@@ -22,6 +22,8 @@ public partial class TagPanelWindow : Window
     private readonly HashSet<string> _selected = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>正等待用户输入名称的分类（点「＋」后出现行内输入框）。</summary>
     private readonly HashSet<string> _pendingCategories = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>重建中标记：芯片构造时设置 IsChecked 会同步触发 Checked 事件，防止重建风暴。</summary>
+    private bool _rebuilding;
     private string _color = string.Empty;
     private TagVocabulary _vocab;
 
@@ -138,8 +140,37 @@ public partial class TagPanelWindow : Window
     {
         CommonRows.Items.Clear();
         var count = Math.Clamp(_vocab.CommonCount, 0, _vocab.Categories.Count);
-        for (var i = 0; i < count; i++)
-            CommonRows.Items.Add(BuildCategoryRow(_vocab.Categories[i], isCommon: true));
+        // 常用 N 行 = 用户最常用的分类：按空间内已打标签的频次排前 N（无数据时按词表顺序）。
+        // 例如「类型」用得最多就把「类型」排第一行，取代词表里靠前的默认分类。
+        var usage = CountCategoryUsage();
+        var common = _vocab.Categories
+            .Select((c, i) => (Category: c, Index: i, Hits: usage.GetValueOrDefault(c.Name)))
+            .OrderByDescending(x => x.Hits)
+            .ThenBy(x => x.Index)
+            .Take(count)
+            .ToList();
+        foreach (var x in common)
+            CommonRows.Items.Add(BuildCategoryRow(x.Category, isCommon: true));
+    }
+
+    /// <summary>统计空间内各分类的已用次数（来自 path-tags.json 的全部已打标签）。</summary>
+    private Dictionary<string, int> CountCategoryUsage()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var entry in _ops.GetAllEntries(_spacePath).Values)
+                foreach (var tag in entry.Tags)
+                {
+                    var prefix = tag.Contains('/') ? tag[..tag.IndexOf('/')] : tag;
+                    counts[prefix] = counts.GetValueOrDefault(prefix) + 1;
+                }
+        }
+        catch
+        {
+            // 统计失败不影响面板使用（退回词表顺序）
+        }
+        return counts;
     }
 
     // ---------- 自定义标签行 ----------
@@ -235,7 +266,7 @@ public partial class TagPanelWindow : Window
         if (category is not null)
         {
             foreach (var item in category.Items)
-                panel.Children.Add(BuildChip(entry, item));
+                panel.Children.Add(BuildChip(category, item));
             if (_pendingCategories.Contains(category.Name))
                 panel.Children.Add(BuildEditableChip(category));
         }
@@ -315,7 +346,10 @@ public partial class TagPanelWindow : Window
         RebuildCustomRows();
     }
 
-    /// <summary>标签项按钮：单选高亮（ToggleButton + IsChecked 高亮）。</summary>
+    /// <summary>
+    /// 标签项按钮（常用行与自定义行共用）：单选高亮，同一分类内互斥——
+    /// 选中一枚即清除同分类下其它已选项（含常用行与自定义行里的同一枚）。
+    /// </summary>
     private ToggleButton BuildChip(TagCategory category, string item)
     {
         var full = $"{category.Prefix}/{item}";
@@ -329,46 +363,41 @@ public partial class TagPanelWindow : Window
         // 用 Checked/Unchecked 而非 Click：键盘、鼠标、UI 自动化三种入口都能触发
         chip.Checked += (_, _) =>
         {
+            // 同类单选：先把同分类下其它已选标签移出集合，再选中当前这枚
+            var prefix = category.Prefix + "/";
+            foreach (var other in _selected.Where(s => s.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && !s.Equals(full, StringComparison.OrdinalIgnoreCase)).ToList())
+                _selected.Remove(other);
             _selected.Add(full);
+            RebuildAllRows();
             UpdateStatus();
         };
         chip.Unchecked += (_, _) =>
         {
             _selected.Remove(full);
+            RebuildAllRows();
             UpdateStatus();
         };
         return chip;
     }
 
-    /// <summary>自定义行用的标签项按钮：点击即选中该标签（单选语义由行内互斥保证）。</summary>
-    private ToggleButton BuildChip(PathTagEntry entry, string item)
+    /// <summary>
+    /// 统一重建常用行与自定义行：选中态全部以 _selected 为准，
+    /// 保证同一枚标签在常用行/自定义行中的高亮一致。
+    /// 芯片构造时设置 IsChecked 会同步触发 Checked 事件，用 _rebuilding 挡住递归重建。
+    /// </summary>
+    private void RebuildAllRows()
     {
-        var full = $"{entry.Category}/{item}";
-        var chip = new ToggleButton
+        if (_rebuilding) return;
+        _rebuilding = true;
+        try
         {
-            Content = item,
-            Style = TryFindResource("TagChip") as Style,
-            Tag = full,
-            IsChecked = entry.Tag == full
-        };
-        chip.Checked += (_, _) =>
+            BuildCommonRows();
+            BuildCustomRows();
+        }
+        finally
         {
-            // 行内单选：换选时把上一枚标签移出已选集合
-            if (!string.IsNullOrEmpty(entry.Tag) && entry.Tag != full) _selected.Remove(entry.Tag);
-            entry.Tag = full;
-            _selected.Add(full);
-            RebuildCustomRows();
-            UpdateStatus();
-        };
-        chip.Unchecked += (_, _) =>
-        {
-            // 再次点击已选中的标签＝取消该行的选择
-            _selected.Remove(full);
-            entry.Tag = string.Empty;
-            RebuildCustomRows();
-            UpdateStatus();
-        };
-        return chip;
+            _rebuilding = false;
+        }
     }
 
     private List<string> ItemsOf(string categoryName)
@@ -380,7 +409,7 @@ public partial class TagPanelWindow : Window
     private TagCategory? CategoryOf(string categoryName) =>
         _vocab.Categories.FirstOrDefault(c => c.Name.Equals(categoryName, StringComparison.OrdinalIgnoreCase));
 
-    private void RebuildCustomRows() => BuildCustomRows();
+    private void RebuildCustomRows() => RebuildAllRows();
 
     // ---------- 操作 ----------
 
@@ -436,11 +465,9 @@ public partial class TagPanelWindow : Window
     {
         _selected.Clear();
         _color = string.Empty;
-        foreach (var entry in _entries) entry.Tag = string.Empty;
         foreach (var dot in FindVisualChildren<System.Windows.Controls.Primitives.ToggleButton>(ColorRow))
             dot.IsChecked = false;
-        BuildCommonRows();
-        RebuildCustomRows();
+        RebuildAllRows();
         UpdateStatus();
     }
 

@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using KBEA.App.Branding;
@@ -108,6 +110,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ShowMetadataConfigCommand = new RelayCommand(ShowMetadataConfig);
         OpenTagPanelCommand = new RelayCommand(ShowTagPanel, () => SelectedTab?.SelectedFile is not null);
         OpenTagManagerCommand = new RelayCommand(ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
+        SetTagColorCommand = new RelayCommand<object?>(PickTagColor, _ => SelectedTab?.SelectedFile is not null);
         AddIgnoreCommand = new RelayCommand(AddIgnore, () => SelectedTab?.SelectedFile is not null);
         OpenIgnoreConfigCommand = new RelayCommand(OpenIgnoreConfig, () => SelectedTab is not null);
         CompareConflictCommand = new RelayCommand(CompareConflict, () =>
@@ -210,6 +213,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand OpenTagPanelCommand { get; }
     /// <summary>打开标签词表管理（分类与标签项维护）。</summary>
     public RelayCommand OpenTagManagerCommand { get; }
+    /// <summary>打开颜色标记选择器（参数为锚定按钮；按钮面随选中文件显示当前颜色）。</summary>
+    public RelayCommand<object?> SetTagColorCommand { get; }
     /// <summary>把当前选中的文件/文件夹加入 Git 忽略清单。</summary>
     public RelayCommand AddIgnoreCommand { get; }
     /// <summary>打开 Git 忽略清单可视化面板。</summary>
@@ -1195,6 +1200,112 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             tab.RefreshTags();
     }
 
+    /// <summary>
+    /// 颜色标记选择器：在工具栏按钮下弹出一个横向色板（7 色 + 空色）。
+    /// 按钮面本身随选中文件显示当前颜色（无则空圆点），由 <see cref="UpdateTagColorMarker"/> 驱动。
+    /// </summary>
+    private void PickTagColor(object? parameter)
+    {
+        var tab = SelectedTab;
+        var file = tab?.SelectedFile;
+        var space = tab?.WorkspaceSpace;
+        if (tab is null || file is null || space is null) return;
+        var ops = TagOperationsProvider.Instance;
+        if (ops is null)
+        {
+            _dialogs.Info("标签插件未加载，无法设置颜色标记。");
+            return;
+        }
+
+        var vocabulary = ops.GetVocabulary(space.Path);
+        var panel = new StackPanel { Orientation = Orientation.Horizontal };
+        var popup = new Popup
+        {
+            AllowsTransparency = true,
+            StaysOpen = false,
+            Placement = PlacementMode.Bottom,
+            PlacementTarget = parameter as UIElement
+        };
+        if (popup.PlacementTarget is null) popup.Placement = PlacementMode.MousePoint;
+
+        void AddSwatch(string key, string colorHex, string label, bool isEmpty)
+        {
+            var swatch = new System.Windows.Shapes.Ellipse
+            {
+                Width = 14,
+                Height = 14,
+                StrokeThickness = 1.5,
+                Stroke = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A)),
+                Fill = isEmpty
+                    ? Brushes.Transparent
+                    : new SolidColorBrush((Color)ColorConverter.ConvertFromString(colorHex))
+            };
+            if (!isEmpty) swatch.Fill.Freeze();
+            var pick = new Button
+            {
+                Content = swatch,
+                Style = Application.Current.TryFindResource("ToolbarButton") as Style,
+                Padding = new Thickness(6, 4, 6, 4),
+                ToolTip = label
+            };
+            System.Windows.Automation.AutomationProperties.SetName(pick, label);
+            pick.Click += (_, _) =>
+            {
+                popup.IsOpen = false;
+                ApplyTagColor(key);
+            };
+            panel.Children.Add(pick);
+        }
+
+        foreach (var color in vocabulary.Colors)
+            AddSwatch(color.Key, color.Color, $"颜色标记：{color.Name}", isEmpty: false);
+        AddSwatch(string.Empty, string.Empty, "清除颜色标记", isEmpty: true);
+
+        popup.Child = new Border
+        {
+            Background = Application.Current.TryFindResource("CardBackground") as Brush,
+            BorderBrush = Application.Current.TryFindResource("BorderBrush") as Brush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(6),
+            Child = panel
+        };
+        popup.IsOpen = true;
+    }
+
+    /// <summary>把颜色标记写入当前选中文件（保留已有标签；空 key 表示清除）。</summary>
+    private void ApplyTagColor(string key)
+    {
+        var tab = SelectedTab;
+        var file = tab?.SelectedFile;
+        var space = tab?.WorkspaceSpace;
+        var ops = TagOperationsProvider.Instance;
+        if (tab is null || file is null || space is null || ops is null) return;
+        try
+        {
+            var relative = RelativePathIn(space.Path, file.FullPath);
+            var entry = ops.GetTags(space.Path, relative) ?? new PathTagEntry();
+            entry.Color = key;
+            ops.SetTags(space.Path, relative, entry);
+            tab.RefreshTags();
+            UpdateTagColorMarker();
+            GlobalStatus = key.Length > 0
+                ? $"{tab.Title}：已为「{file.Name}」设置颜色标记。"
+                : $"{tab.Title}：已清除「{file.Name}」的颜色标记。";
+        }
+        catch (Exception ex)
+        {
+            _dialogs.Info($"设置颜色标记失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>颜色按钮面跟随当前选中文件的颜色标记（无则空圆点）。</summary>
+    private void UpdateTagColorMarker()
+    {
+        var color = SelectedTab?.SelectedFile?.TagColor;
+        Controls.TagColorMarker.Instance.Update(string.IsNullOrWhiteSpace(color) ? null : color);
+    }
+
     /// <summary>打开标签词表管理（分类与标签项维护）。</summary>
     private void ShowTagManager()
     {
@@ -1391,6 +1502,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         tab.SelectionChanged += (_, _) => RefreshCommands();
         tab.GitStatusChanged += (_, _) => { if (SelectedTab == tab) RefreshCommands(); };
+        // 标签/颜色标记回填完成 → 颜色按钮面跟随当前选中文件
+        tab.TagsChanged += (_, _) => { if (SelectedTab == tab) UpdateTagColorMarker(); };
         tab.PropertyChanged += (_, e) =>
         {
             if (SelectedTab != tab) return;
@@ -1987,10 +2100,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OpenIgnoreConfigCommand.NotifyCanExecuteChanged();
         OpenTagPanelCommand.NotifyCanExecuteChanged();
         OpenTagManagerCommand.NotifyCanExecuteChanged();
+        SetTagColorCommand.NotifyCanExecuteChanged();
         ArchiveCommand.NotifyCanExecuteChanged();
         ArchiveHistoryCommand.NotifyCanExecuteChanged();
         RefreshCommand.NotifyCanExecuteChanged();
         AddFavoriteCommand.NotifyCanExecuteChanged();
+        // 颜色按钮面跟随当前选中文件（同色时 Update 内部早退，热路径开销可忽略）
+        UpdateTagColorMarker();
     }
 
     public void Dispose()

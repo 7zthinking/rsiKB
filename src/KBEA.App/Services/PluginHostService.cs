@@ -245,6 +245,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     {
         public ICommand OpenTagPanelCommand => main.OpenTagPanelCommand;
         public ICommand OpenTagManagerCommand => main.OpenTagManagerCommand;
+        public ICommand SetTagColorCommand => main.SetTagColorCommand;
 
         /// <summary>
         /// 构建标签管理页内容（设置页用）：词表按知识库存放，

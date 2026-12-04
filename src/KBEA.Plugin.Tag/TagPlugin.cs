@@ -55,6 +55,15 @@ public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettin
                         Label = "标签管理",
                         Tooltip = "标签管理：维护标签分类与标签项（与设置面板同源）",
                         Command = ui.OpenTagManagerCommand
+                    },
+                    new ToolbarButtonVm
+                    {
+                        // 按钮面为圆点：随选中文件显示当前颜色（无则空圆点）；
+                        // 点击弹出横向 7 色 + 空色，选一个即写入颜色标记
+                        Icon = ToolbarIcon.ColorDot,
+                        Label = "颜色",
+                        Tooltip = "颜色标记：为当前选中的文件设置固定颜色小圆点（点开选择颜色或清除）",
+                        Command = ui.SetTagColorCommand
                     }
                 ]
             }

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using KBEA.Core.Plugins;
 
 namespace KBEA.App.Controls;
@@ -192,6 +193,8 @@ public sealed class ToolbarGroupControl : ContentControl
         };
         // UIA 名称取 tooltip（插件只提供图标 + 提示 + 短文字）
         System.Windows.Automation.AutomationProperties.SetName(button, vm.Tooltip);
+        // 颜色标记按钮：命令参数传按钮自身，宿主用它作下拉弹层的锚点
+        if (vm.Icon == ToolbarIcon.ColorDot) button.CommandParameter = button;
         return button;
     }
 
@@ -216,18 +219,36 @@ public sealed class ToolbarGroupControl : ContentControl
         return arrow;
     }
 
-    /// <summary>按钮内容：线性图标（+ 可选短文字）。</summary>
+    /// <summary>按钮内容：线性图标（+ 可选短文字）。ColorDot 例外：渲染为随选中文件变色的圆点。</summary>
     private object BuildContent(ToolbarButtonVm vm, bool withLabel)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        panel.Children.Add(new Image
+        if (vm.Icon == ToolbarIcon.ColorDot)
         {
-            Source = ToolbarIconLibrary.Create(vm.Icon, ResolveForeground()),
-            Width = ToolbarIconLibrary.Size,
-            Height = ToolbarIconLibrary.Size,
-            Stretch = Stretch.Uniform,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+            // 颜色标记按钮面：空圆点（透明填充 + 灰描边）；选中文件带颜色时填充该颜色。
+            // Fill 绑定 TagColorMarker 单例，宿主刷新选中文件标签时按钮面自动跟随。
+            var dot = new Ellipse
+            {
+                Width = 12,
+                Height = 12,
+                Stroke = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A)),
+                StrokeThickness = 1.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            dot.SetBinding(Shape.FillProperty, new System.Windows.Data.Binding(nameof(TagColorMarker.Fill)) { Source = TagColorMarker.Instance });
+            panel.Children.Add(dot);
+        }
+        else
+        {
+            panel.Children.Add(new Image
+            {
+                Source = ToolbarIconLibrary.Create(vm.Icon, ResolveForeground()),
+                Width = ToolbarIconLibrary.Size,
+                Height = ToolbarIconLibrary.Size,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
         if (withLabel && !string.IsNullOrWhiteSpace(vm.Label))
         {
             panel.Children.Add(new TextBlock
@@ -262,6 +283,7 @@ public sealed class ToolbarGroupControl : ContentControl
             Content = BuildContent(vm, withLabel: true)
         };
         System.Windows.Automation.AutomationProperties.SetName(button, vm.Tooltip);
+        if (vm.Icon == ToolbarIcon.ColorDot) button.CommandParameter = button;
         return button;
     }
 
