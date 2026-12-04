@@ -1,3 +1,4 @@
+using KBEA.Core.Files;
 using KBEA.Core.Git;
 using KBEA.Core.Tags;
 
@@ -136,10 +137,99 @@ public sealed class TagTests
         File.WriteAllText(Path.Combine(mount, "temp.log"), "log");
 
         service.AddIgnore(mount, "temp.log");
-        var snapshot = service.GetSnapshot(mount);
+        // RetrieveStatus 对被忽略的目录只报一条，目录内文件不会逐个列出 →
+        // 必须走逐路径判定，Git 列才能给每个文件标「忽略」
+        var ignored = service.GetIgnoredStates(mount, ["temp.log", "other.txt"]);
 
-        Assert.True(snapshot.FileStates.TryGetValue("temp.log", out var state));
-        Assert.Equal("忽略", state);
+        Assert.True(ignored.ContainsKey("temp.log"));
+        Assert.Equal("忽略", ignored["temp.log"]);
+        Assert.False(ignored.ContainsKey("other.txt"));
+    }
+
+    [Fact]
+    public void GitIgnore_ExceptionOverridesWildcardIgnore()
+    {
+        using var directory = new TestDirectory();
+        var mount = directory.SubDirectory("mount");
+        var service = new GitService();
+        service.BindRepository(mount, string.Empty);
+        // 通配规则放本机补充清单（例外必须与被否定的规则同文件且在其后）
+        service.AddIgnore(mount, "*.log");
+        File.WriteAllText(Path.Combine(mount, "keep.log"), "log");
+        File.WriteAllText(Path.Combine(mount, "drop.log"), "log");
+
+        Assert.True(service.IsIgnored(mount, "keep.log"));
+
+        service.AddIgnoreException(mount, "keep.log");
+        Assert.False(service.IsIgnored(mount, "keep.log"));
+        Assert.NotNull(service.FindIgnoreException(mount, "keep.log"));
+
+        // 同目录的其它文件仍被忽略
+        Assert.True(service.IsIgnored(mount, "drop.log"));
+
+        // 例外规则出现在规则列表里
+        var rules = service.GetIgnoreRules(mount);
+        Assert.Contains(rules, r => r.IsException && r.Rule == "!keep.log");
+    }
+
+    [Fact]
+    public void GitIgnore_ExceptionOverridesDirectoryIgnore()
+    {
+        using var directory = new TestDirectory();
+        var mount = directory.SubDirectory("mount");
+        var service = new GitService();
+        service.BindRepository(mount, string.Empty);
+        Directory.CreateDirectory(Path.Combine(mount, "notes"));
+        File.WriteAllText(Path.Combine(mount, "notes", "keep.md"), "x");
+        File.WriteAllText(Path.Combine(mount, "notes", "drop.md"), "x");
+
+        service.AddIgnore(mount, "notes");
+        Assert.True(service.IsIgnored(mount, "notes/keep.md"));
+
+        // 目录忽略 + 单文件例外：实现会把 "notes/" 改写成 "notes/*"（否则 Git 跳过目录、例外无效）
+        service.AddIgnoreException(mount, "notes/keep.md");
+        Assert.False(service.IsIgnored(mount, "notes/keep.md"));
+        Assert.True(service.IsIgnored(mount, "notes/drop.md"));
+    }
+
+    [Fact]
+    public void ShellNewCatalog_ReadsWindowsNewMenuItems()
+    {
+        var items = ShellNewCatalog.GetItems();
+        // 系统至少提供「新建文件夹」；读不到注册表时返回空列表（功能降级）
+        Assert.NotNull(items);
+        if (items.Count > 0)
+            Assert.Contains(items, i => i.Kind == ShellNewCatalog.ShellNewKind.Folder);
+    }
+
+    [Fact]
+    public void ShellNewCreator_CreatesFolderAndAvoidsNameCollision()
+    {
+        using var directory = new TestDirectory();
+        var target = directory.SubDirectory("target");
+        Directory.CreateDirectory(target);
+
+        var folder = new ShellNewCatalog.ShellNewItem("新建文件夹", string.Empty, "", ShellNewCatalog.ShellNewKind.Folder);
+        var first = ShellNewCreator.Create(target, folder);
+        Assert.True(Directory.Exists(first));
+
+        // 同名时自动追加 (2)
+        var second = ShellNewCreator.Create(target, folder);
+        Assert.NotEqual(first, second);
+        Assert.Contains("(2)", second);
+    }
+
+    [Fact]
+    public void ShellNewCreator_CreatesEmptyFileWithExtension()
+    {
+        using var directory = new TestDirectory();
+        var target = directory.SubDirectory("target");
+        Directory.CreateDirectory(target);
+
+        var item = new ShellNewCatalog.ShellNewItem("文本文档", ".txt", "", ShellNewCatalog.ShellNewKind.EmptyFile);
+        var created = ShellNewCreator.Create(target, item);
+        Assert.True(File.Exists(created));
+        Assert.EndsWith(".txt", created);
     }
 
     [Fact]

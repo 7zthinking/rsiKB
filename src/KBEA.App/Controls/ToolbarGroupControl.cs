@@ -219,7 +219,7 @@ public sealed class ToolbarGroupControl : ContentControl
         return arrow;
     }
 
-    /// <summary>按钮内容：线性图标（+ 可选短文字）。ColorDot 例外：渲染为随选中文件变色的圆点。</summary>
+    /// <summary>按钮内容：线性图标（+ 可选短文字）。ColorDot / Ignore 例外：按状态渲染。</summary>
     private object BuildContent(ToolbarButtonVm vm, bool withLabel)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -237,6 +237,24 @@ public sealed class ToolbarGroupControl : ContentControl
             };
             dot.SetBinding(Shape.FillProperty, new System.Windows.Data.Binding(nameof(TagColorMarker.Fill)) { Source = TagColorMarker.Instance });
             panel.Children.Add(dot);
+        }
+        else if (vm.Icon == ToolbarIcon.Ignore)
+        {
+            // 忽略按钮：当前选中项已被忽略时，图标用强调色（状态可辨识）
+            var image = new Image
+            {
+                Width = ToolbarIconLibrary.Size,
+                Height = ToolbarIconLibrary.Size,
+                Stretch = Stretch.Uniform,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            image.SetBinding(Image.SourceProperty, new System.Windows.Data.Binding(nameof(IgnoreStateMarker.IsHighlighted))
+            {
+                Source = IgnoreStateMarker.Instance,
+                Converter = new IgnoreIconConverter(),
+                FallbackValue = ToolbarIconLibrary.Create(vm.Icon, ResolveForeground())
+            });
+            panel.Children.Add(image);
         }
         else
         {

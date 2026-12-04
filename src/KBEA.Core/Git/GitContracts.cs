@@ -21,6 +21,13 @@ public interface IGitOperations
 
     GitSnapshot GetSnapshot(string path);
 
+    /// <summary>
+    /// 判定给定路径（相对仓库根）各自是否被忽略。
+    /// 与 GetSnapshot 分开：RetrieveStatus 对被忽略的「目录」只给一条记录（notes/），
+    /// 目录内的文件不会逐个列出——Git 列要标注每个文件的状态，必须逐路径问 libgit2。
+    /// </summary>
+    IReadOnlyDictionary<string, string> GetIgnoredStates(string path, IEnumerable<string> relativePaths);
+
     IReadOnlyList<GitCommitInfo> GetHistory(string path, int limit = 50);
 
     string SaveAndPush(string path, string message, string authorName, string authorEmail, IProgress<string>? progress = null);
@@ -47,11 +54,23 @@ public interface IGitOperations
     /// </summary>
     void AddIgnore(string path, string relativePath);
 
+    /// <summary>
+    /// 加入「例外」（不忽略）规则：写一条 "!" 开头的否定规则。
+    /// 例外必须排在被否定的忽略规则之后才生效，因此追加到 .git/info/exclude 末尾。
+    /// </summary>
+    void AddIgnoreException(string path, string relativePath);
+
     /// <summary>从忽略清单移除某条规则。</summary>
     void RemoveIgnore(string path, string rule);
 
     /// <summary>某路径当前是否被忽略。</summary>
     bool IsIgnored(string path, string relativePath);
+
+    /// <summary>
+    /// 某路径是否命中「例外」规则（不忽略）。
+    /// 例外规则文本形如 "!path/to/file"，本方法按路径后缀匹配返回命中的那条。
+    /// </summary>
+    string? FindIgnoreException(string path, string relativePath);
 }
 
 /// <summary>一条忽略规则（可视化面板一行）。</summary>
@@ -65,6 +84,12 @@ public sealed record GitIgnoreRule(string Rule, string Source, bool IsDirectory)
 
     /// <summary>是否目录级规则（以 / 结尾）。</summary>
     public string KindText => IsDirectory ? "目录" : "文件";
+
+    /// <summary>是否是例外规则（"!" 前缀，表示该路径不忽略）。</summary>
+    public bool IsException => Rule.StartsWith('!');
+
+    /// <summary>列表中的类型标签（忽略 / 例外）。</summary>
+    public string KindLabel => IsException ? "例外" : KindText;
 }
 
 /// <summary>

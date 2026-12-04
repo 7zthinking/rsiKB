@@ -49,18 +49,23 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
                             <TextBlock Grid.Column="0" Text="{Binding Display}" FontSize="13"
                                        FontFamily="Consolas" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="{Binding KindText}" FontSize="11" Margin="10,0"
+                            <TextBlock Grid.Column="1" Text="{Binding KindLabel}" FontSize="11" Margin="10,0"
                                        Foreground="{DynamicResource SecondaryTextBrush}"
                                        VerticalAlignment="Center" />
                             <TextBlock Grid.Column="2" Text="{Binding SourceText}" FontSize="11" Margin="6,0"
                                        Foreground="{DynamicResource SecondaryTextBrush}"
                                        VerticalAlignment="Center" />
-                            <Button Grid.Column="3" Content="×" FontSize="13" Width="24" Height="22"
+                            <Button Grid.Column="3" Content="＋例外" FontSize="11" Height="22"
+                                    Padding="6,0" Margin="4,0" BorderThickness="0" Background="Transparent"
+                                    Cursor="Hand" ToolTip="为这条忽略规则添加例外（该路径不忽略）"
+                                    Tag="{Binding}" Click="AddException_Click" />
+                            <Button Grid.Column="4" Content="×" FontSize="13" Width="24" Height="22"
                                     Padding="0" BorderThickness="0" Background="Transparent"
                                     Cursor="Hand" ToolTip="移除该规则"
                                     Tag="{Binding}" Click="RemoveRule_Click" />

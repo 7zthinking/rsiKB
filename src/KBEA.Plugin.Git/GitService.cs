@@ -98,20 +98,49 @@ public sealed class GitService : IGitOperations
         var discovered = Directory.Exists(path) ? Repository.Discover(path) : null;
         if (string.IsNullOrWhiteSpace(discovered)) return GitSnapshot.Empty;
         using var repository = new Repository(discovered);
-        // IncludeIgnored + RecurseIgnoredDirs：忽略文件也逐个列出（Git 列标注「忽略」）；
-        // 变更计数仍排除 Ignored，与 GetStatus 口径一致
-        var entries = repository.RetrieveStatus(new StatusOptions { IncludeIgnored = true, RecurseIgnoredDirs = true });
+        var entries = repository.RetrieveStatus();
         var changes = entries.Count(x => x.State != FileStatus.Unaltered && x.State != FileStatus.Ignored);
         var states = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
-            if (entry.State == FileStatus.Unaltered) continue;
-            states[entry.FilePath.Replace('/', Path.DirectorySeparatorChar)] =
-                entry.State == FileStatus.Ignored ? "忽略" : FriendlyState(entry.State);
+            if (entry.State == FileStatus.Unaltered || entry.State == FileStatus.Ignored) continue;
+            states[entry.FilePath.Replace('/', Path.DirectorySeparatorChar)] = FriendlyState(entry.State);
         }
         var status = new GitStatusInfo(true, changes, repository.Head.FriendlyName,
             repository.Network.Remotes["origin"]?.Url ?? repository.Network.Remotes.FirstOrDefault()?.Url ?? string.Empty, repository.Index.Conflicts.Count());
         return new GitSnapshot(status, states);
+    }
+
+    /// <summary>
+    /// 逐路径判定是否被忽略（Git 列标注用）。
+    /// RetrieveStatus 对被忽略的目录只报一条（notes/），目录内文件不会逐个出现，
+    /// 所以这里直接问 libgit2 的 ignore 判定，传入的是当前列表里可见的每个路径。
+    /// 命中「例外」规则（! 前缀）的路径不算忽略（例外优先级高于忽略）。
+    /// </summary>
+    public IReadOnlyDictionary<string, string> GetIgnoredStates(string path, IEnumerable<string> relativePaths)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var discovered = Directory.Exists(path) ? Repository.Discover(path) : null;
+        if (string.IsNullOrWhiteSpace(discovered)) return result;
+        try
+        {
+            using var repository = new Repository(discovered);
+            foreach (var relative in relativePaths)
+            {
+                if (string.IsNullOrWhiteSpace(relative)) continue;
+                var normalized = relative.Replace('\\', '/').TrimStart('/');
+                if (normalized.Length == 0) continue;
+                if (!repository.Ignore.IsPathIgnored(normalized)) continue;
+                // 例外规则（!path）优先：命中例外则不算忽略
+                if (FindIgnoreException(discovered, normalized) is not null) continue;
+                result[relative.Replace('/', Path.DirectorySeparatorChar)] = "忽略";
+            }
+        }
+        catch (LibGit2SharpException)
+        {
+            // 判定失败按「未忽略」处理，不影响其它状态显示
+        }
+        return result;
     }
 
     public IReadOnlyList<GitCommitInfo> GetHistory(string path, int limit = 50)
@@ -344,6 +373,7 @@ public sealed class GitService : IGitOperations
     /// <summary>
     /// 把路径加入忽略清单（写 .git/info/exclude）。
     /// 目录以 "/" 结尾忽略整个目录；已存在同名规则则不重复添加。
+    /// 传入以 "!" 开头的规则则按例外（不忽略）处理。
     /// </summary>
     public void AddIgnore(string path, string relativePath)
     {
@@ -352,19 +382,110 @@ public sealed class GitService : IGitOperations
         if (string.IsNullOrWhiteSpace(relativePath)) throw new InvalidOperationException("没有可忽略的路径。");
 
         var rule = relativePath.Replace('\\', '/').TrimStart('/');
+        if (rule.StartsWith('!'))
+        {
+            // 例外规则：原样写入（去掉尾部的目录斜杠判定由 git 自己处理）
+            AppendExcludeRule(root, rule);
+            return;
+        }
         var isDirectory = Directory.Exists(Path.Combine(root, rule));
         if (isDirectory && !rule.EndsWith('/')) rule += "/";
 
-        var excludeFile = ExcludePath(root);
-        Directory.CreateDirectory(Path.GetDirectoryName(excludeFile)!);
-        var existing = File.Exists(excludeFile)
-            ? File.ReadAllLines(excludeFile).Select(l => l.Trim()).ToHashSet(StringComparer.Ordinal)
+        AppendExcludeRule(root, rule);
+    }
+
+    /// <summary>
+    /// 加入「例外」规则：让该路径不被忽略。
+    ///
+    /// Git 语义要点（实测确认）：
+    ///   · 例外必须与被否定的忽略规则**在同一个文件**里且**排在其后**——
+    ///     .gitignore 里的 *.log 无法被 .git/info/exclude 里的 !keep.log 否定；
+    ///   · 目录规则 "notes/" 会让 Git 整个跳过该目录，子路径例外无效；
+    ///     要让目录内某文件例外，目录规则须写成 "notes/*"（只忽略内容、不跳过目录）。
+    /// 因此这里把例外写到与被否定规则相同的文件，并在需要时把目录规则改写成 "目录/*"。
+    /// </summary>
+    public void AddIgnoreException(string path, string relativePath)
+    {
+        var root = DiscoverRepositoryRoot(path);
+        if (root is null) throw new InvalidOperationException("当前目录不在 Git 仓库中。");
+        if (string.IsNullOrWhiteSpace(relativePath)) throw new InvalidOperationException("没有可设置例外的路径。");
+
+        var target = relativePath.Replace('\\', '/').TrimStart('/').TrimStart('!');
+
+        // 找出命中该路径的忽略规则（决定例外写到哪个文件）
+        var hit = FindHittingIgnoreRule(root, target);
+
+        // 命中的若是「目录规则」，先改写成 "目录/*"，否则子路径例外无效
+        var source = hit?.Source ?? ".git/info/exclude";
+        var file = source == ".gitignore" ? Path.Combine(root, ".gitignore") : ExcludePath(root);
+        if (hit is not null && hit.IsDirectory && !hit.IsException)
+        {
+            var rewritten = $"{hit.Rule.TrimEnd('/')}/*";
+            ReplaceRuleInFile(file, hit.Rule, rewritten);
+        }
+
+        AppendRuleToFile(file, "!" + target);
+    }
+
+    /// <summary>找出命中某路径的忽略规则（通配匹配，取最具体的一条）。</summary>
+    private GitIgnoreRule? FindHittingIgnoreRule(string root, string relativePath)
+    {
+        GitIgnoreRule? best = null;
+        foreach (var rule in GetIgnoreRules(root))
+        {
+            if (rule.IsException) continue;
+            if (!RuleMatchesPath(rule.Rule, relativePath)) continue;
+            // 取更具体的（规则文本更长的优先）
+            if (best is null || rule.Rule.Length > best.Rule.Length) best = rule;
+        }
+        return best;
+    }
+
+    /// <summary>取路径的父目录（相对仓库根，无父目录时返回空串）。</summary>
+    private static string ParentDirectoryOf(string relativePath)
+    {
+        var normalized = relativePath.Replace('\\', '/').TrimStart('/');
+        var slash = normalized.LastIndexOf('/');
+        return slash <= 0 ? string.Empty : normalized[..slash];
+    }
+
+    /// <summary>往指定 ignore 文件末尾追加一条规则（已存在则不重复）。</summary>
+    private static void AppendRuleToFile(string file, string rule)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var existing = File.Exists(file)
+            ? File.ReadAllLines(file).Select(l => l.Trim()).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
         if (existing.Contains(rule)) return;
 
-        var prefix = File.Exists(excludeFile) && new FileInfo(excludeFile).Length > 0 ? "\n" : string.Empty;
-        File.AppendAllText(excludeFile, $"{prefix}{rule}\n", new System.Text.UTF8Encoding(false));
+        var prefix = File.Exists(file) && new FileInfo(file).Length > 0 ? "\n" : string.Empty;
+        File.AppendAllText(file, $"{prefix}{rule}\n", new System.Text.UTF8Encoding(false));
     }
+
+    /// <summary>把指定 ignore 文件里的某条规则替换成新规则（原地替换，保持顺序）。</summary>
+    private static void ReplaceRuleInFile(string file, string oldRule, string newRule)
+    {
+        if (!File.Exists(file)) return;
+        try
+        {
+            var lines = File.ReadAllLines(file);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                if (!lines[i].Trim().Equals(oldRule, StringComparison.Ordinal)) continue;
+                lines[i] = newRule;
+                break;
+            }
+            File.WriteAllLines(file, lines, new System.Text.UTF8Encoding(false));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // 替换失败：例外仍会写入（可能不生效，用户可在面板里手动调整）
+        }
+    }
+
+    /// <summary>往 .git/info/exclude 末尾追加一条规则（已存在则不重复）。</summary>
+    private static void AppendExcludeRule(string root, string rule) =>
+        AppendRuleToFile(ExcludePath(root), rule);
 
     /// <summary>从 .git/info/exclude 中移除一条规则（.gitignore 内的规则不动，避免影响团队共享）。</summary>
     public void RemoveIgnore(string path, string rule)
@@ -395,5 +516,52 @@ public sealed class GitService : IGitOperations
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 查该路径是否命中「例外」规则（不忽略）。
+    /// 例外规则文本形如 "!path/to/file"（本机补充清单里）或 "!*.log"（.gitignore 里）。
+    /// </summary>
+    public string? FindIgnoreException(string path, string relativePath)
+    {
+        var root = DiscoverRepositoryRoot(path);
+        if (root is null || string.IsNullOrWhiteSpace(relativePath)) return null;
+        var relative = relativePath.Replace('\\', '/').TrimStart('/');
+        foreach (var rule in GetIgnoreRules(root))
+        {
+            if (!rule.IsException) continue;
+            var pattern = rule.Rule[1..];
+            if (pattern.Length == 0) continue;
+            if (RuleMatchesPath(pattern, relative)) return rule.Rule;
+        }
+        return null;
+    }
+
+    /// <summary>路径是否命中一条 gitignore 模式（支持 "*"、"?"、"**" 与目录结尾 "/"）。</summary>
+    internal static bool RuleMatchesPath(string pattern, string relativePath)
+    {
+        if (pattern.EndsWith('/')) pattern = pattern[..^1];
+        if (pattern.Length == 0) return false;
+
+        // 无通配符：精确匹配或目录前缀匹配
+        if (!pattern.Contains('*') && !pattern.Contains('?'))
+        {
+            if (relativePath.Equals(pattern, StringComparison.Ordinal)) return true;
+            return relativePath.StartsWith(pattern + "/", StringComparison.Ordinal);
+        }
+
+        // 带通配符：转成正则（** 跨目录，* 不跨目录）
+        var regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern)
+            .Replace("\\*\\*", " ")
+            .Replace("\\*", "[^/]*")
+            .Replace(" ", ".*")
+            .Replace("\\?", "[^/]") + "$";
+        if (System.Text.RegularExpressions.Regex.IsMatch(relativePath, regex)) return true;
+        // 目录模式：命中目录下的内容
+        return System.Text.RegularExpressions.Regex.IsMatch(relativePath, "^" + System.Text.RegularExpressions.Regex.Escape(pattern)
+            .Replace("\\*\\*", " ")
+            .Replace("\\*", "[^/]*")
+            .Replace(" ", ".*")
+            .Replace("\\?", "[^/]") + "/.*$");
     }
 }

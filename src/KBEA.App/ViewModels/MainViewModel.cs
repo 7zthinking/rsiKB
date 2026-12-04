@@ -112,6 +112,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OpenTagManagerCommand = new RelayCommand(ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
         SetTagColorCommand = new RelayCommand<object?>(PickTagColor, _ => SelectedTab?.SelectedFile is not null);
         AddIgnoreCommand = new RelayCommand(AddIgnore, () => SelectedTab?.SelectedFile is not null);
+        ToggleIgnoreCommand = new RelayCommand(ToggleIgnore, () => SelectedTab?.SelectedFile is not null);
         OpenIgnoreConfigCommand = new RelayCommand(OpenIgnoreConfig, () => SelectedTab is not null);
         CompareConflictCommand = new RelayCommand(CompareConflict, () =>
             SelectedTab?.SelectedFile is { IsDirectory: false });
@@ -217,6 +218,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public RelayCommand<object?> SetTagColorCommand { get; }
     /// <summary>把当前选中的文件/文件夹加入 Git 忽略清单。</summary>
     public RelayCommand AddIgnoreCommand { get; }
+    /// <summary>切换忽略状态：未忽略则加入，已忽略则取消。</summary>
+    public RelayCommand ToggleIgnoreCommand { get; }
     /// <summary>打开 Git 忽略清单可视化面板。</summary>
     public RelayCommand OpenIgnoreConfigCommand { get; }
     /// <summary>对选中文件做基线（HEAD）与工作区的版本比对；仅冲突文件可用。</summary>
@@ -1234,7 +1237,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             {
                 Width = 14,
                 Height = 14,
-                StrokeThickness = 1.5,
+                // 只有「空色」需要描边（否则看不见）；有颜色的圆圈不加描边
+                StrokeThickness = isEmpty ? 1.5 : 0,
                 Stroke = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A)),
                 Fill = isEmpty
                     ? Brushes.Transparent
@@ -1503,8 +1507,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         tab.SelectionChanged += (_, _) => RefreshCommands();
         tab.GitStatusChanged += (_, _) => { if (SelectedTab == tab) RefreshCommands(); };
         // 标签/颜色标记回填完成 → 颜色按钮面跟随当前选中文件
-        tab.TagsChanged += (_, _) => { if (SelectedTab == tab) UpdateTagColorMarker(); };
-        tab.PropertyChanged += (_, e) =>
+        tab.TagsChanged += (_, _) => { if (SelectedTab == tab) UpdateTagColorMarker(); };        tab.PropertyChanged += (_, e) =>
         {
             if (SelectedTab != tab) return;
             // 标签来源变化（空间↔本地↔远程）→ 左侧栏跟着切到对应类别。
@@ -1903,6 +1906,101 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>
+    /// 切换忽略状态（工具条「忽略」按钮）：
+    ///   未忽略 → 加入忽略清单；已忽略 → 取消忽略。
+    /// 已被忽略时优先移除对应的规则行；只有规则由目录通配（如 build/）命中、
+    /// 没有精确规则可删时，才提示用户去面板里手动处理。
+    /// </summary>
+    private void ToggleIgnore()
+    {
+        var tab = SelectedTab;
+        var file = tab?.SelectedFile;
+        if (tab is null || file is null)
+        {
+            _dialogs.Info("请先在文件列表中选中一个文件或文件夹。");
+            return;
+        }
+        var git = Git;
+        if (git is null)
+        {
+            _dialogs.Info("Git 插件未加载，无法使用忽略功能。");
+            return;
+        }
+        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
+            ? git.DiscoverRepositoryRoot(tab.CurrentPath)
+            : tab.GitRepositoryRoot;
+        if (string.IsNullOrWhiteSpace(root))
+        {
+            _dialogs.Info("当前目录不在 Git 仓库中。");
+            return;
+        }
+        var relative = Path.GetRelativePath(root, file.FullPath).Replace('\\', '/');
+        if (relative.StartsWith("..", StringComparison.Ordinal))
+        {
+            _dialogs.Info("选中的项目不在当前 Git 仓库内。");
+            return;
+        }
+
+        try
+        {
+            if (git.IsIgnored(root, relative))
+            {
+                // 已忽略 → 取消忽略：移除命中它的精确规则（优先本机补充清单）
+                var rule = FindExactIgnoreRule(git, root, relative);
+                if (rule is null)
+                {
+                    // 被通配规则命中（如 *.log）→ 无法删规则，改为询问是否设为例外
+                    var name = file.Name;
+                    if (_dialogs.Confirm(
+                        $"「{name}」是被通配规则忽略的（如 *.log 或目录规则），没有可单独删除的规则。\n\n" +
+                        "可以把它设为例外（该文件不再忽略），或到忽略配置面板里调整规则。是否设为例外？",
+                        "取消忽略"))
+                    {
+                        git.AddIgnoreException(root, relative);
+                        GlobalStatus = $"{tab.Title}：已把「{name}」设为例外（不再忽略）。";
+                        _ = tab.RefreshGitStatusAsync();
+                    }
+                    return;
+                }
+                git.RemoveIgnore(root, rule.Rule);
+                GlobalStatus = $"{tab.Title}：已取消「{file.Name}」的忽略。";
+            }
+            else
+            {
+                git.AddIgnore(root, relative);
+                GlobalStatus = $"{tab.Title}：已把「{file.Name}」加入忽略清单。";
+            }
+            // 忽略状态变了 → 刷新 Git 状态列
+            _ = tab.RefreshGitStatusAsync();
+        }
+        catch (Exception ex)
+        {
+            _dialogs.Info($"切换忽略状态失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 找命中该路径的「精确规则」（规则文本等于相对路径，或等于该路径的父目录 + "/"）。
+    /// 找不到精确规则（说明是被 *.log 之类通配规则命中）时返回 null。
+    /// </summary>
+    /// <summary>
+    /// 找命中该路径的「精确规则」（规则文本正好等于相对路径）。
+    /// 找不到（说明是被 *.log 之类通配规则、或父目录规则命中）时返回 null——
+    /// 这时不能删规则（会连带放开其它文件），只能改用「设为例外」。
+    /// </summary>
+    private static GitIgnoreRule? FindExactIgnoreRule(IGitOperations git, string root, string relative)
+    {
+        var normalized = relative.TrimEnd('/');
+        foreach (var rule in git.GetIgnoreRules(root))
+        {
+            if (rule.IsException) continue;
+            var text = rule.Rule.TrimEnd('/');
+            if (text.Equals(normalized, StringComparison.OrdinalIgnoreCase)) return rule;
+        }
+        return null;
+    }
+
     /// <summary>打开 Git 忽略清单可视化面板。</summary>
     private void OpenIgnoreConfig()
     {
@@ -2097,6 +2195,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         HistoryCommand.NotifyCanExecuteChanged();
         CompareConflictCommand.NotifyCanExecuteChanged();
         AddIgnoreCommand.NotifyCanExecuteChanged();
+        ToggleIgnoreCommand.NotifyCanExecuteChanged();
         OpenIgnoreConfigCommand.NotifyCanExecuteChanged();
         OpenTagPanelCommand.NotifyCanExecuteChanged();
         OpenTagManagerCommand.NotifyCanExecuteChanged();
@@ -2107,6 +2206,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         AddFavoriteCommand.NotifyCanExecuteChanged();
         // 颜色按钮面跟随当前选中文件（同色时 Update 内部早退，热路径开销可忽略）
         UpdateTagColorMarker();
+        // 忽略按钮状态跟随当前选中项（已忽略则高亮）
+        SelectedTab?.UpdateIgnoreState();
     }
 
     public void Dispose()

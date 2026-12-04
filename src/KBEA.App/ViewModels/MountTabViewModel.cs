@@ -344,6 +344,8 @@ public sealed partial class MountTabViewModel : ObservableObject
                 ShowInExplorerCommand.NotifyCanExecuteChanged();
                 AddToWorkspaceCommand.NotifyCanExecuteChanged();
                 UpdatePreview();
+                // 忽略按钮状态跟随当前选中项（已忽略则高亮）
+                UpdateIgnoreState();
                 SelectionChanged?.Invoke(this, EventArgs.Empty);
             }
         }
@@ -573,6 +575,12 @@ public sealed partial class MountTabViewModel : ObservableObject
             // 一次扫描同时取回仓库概览与文件状态（原先分成两次 RetrieveStatus，大仓库要扫两遍）
             var snapshot = await Task.Run(() => git.GetSnapshot(root));
 
+            // 逐路径判定忽略状态（RetrieveStatus 对被忽略的目录只给一条，目录内文件不会逐个列出）
+            var visiblePaths = Files.Select(f => string.IsNullOrEmpty(GitRepositoryRoot)
+                ? f.RelativePath
+                : Path.GetRelativePath(GitRepositoryRoot, f.FullPath)).ToList();
+            var ignoredStates = await Task.Run(() => git.GetIgnoredStates(root, visiblePaths));
+
             // 期间可能已经切换目录，或标签已被关闭 → 丢弃过期结果
             if (!string.Equals(path, CurrentPath, StringComparison.OrdinalIgnoreCase)) return;
             if (_disposed) return;
@@ -580,6 +588,8 @@ public sealed partial class MountTabViewModel : ObservableObject
             GitRepositoryRoot = root;
             GitStatus = snapshot.Status;
             ApplyFileStates(snapshot.FileStates);
+            ApplyIgnoredStates(ignoredStates);
+            UpdateIgnoreState();
         }
         catch (Exception ex)
         {
@@ -608,6 +618,33 @@ public sealed partial class MountTabViewModel : ObservableObject
             var restored = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
             if (restored is not null && !ReferenceEquals(SelectedFile, restored)) SelectedFile = restored;
         }
+    }
+
+    /// <summary>把忽略状态合并进文件列表（Git 列显示「忽略」）。</summary>
+    private void ApplyIgnoredStates(IReadOnlyDictionary<string, string> ignored)
+    {
+        if (ignored.Count == 0 || Files.Count == 0) return;
+        var selectedPath = SelectedFile?.FullPath;
+        for (var i = 0; i < Files.Count; i++)
+        {
+            var entry = Files[i];
+            var gitPath = string.IsNullOrEmpty(GitRepositoryRoot)
+                ? entry.RelativePath
+                : Path.GetRelativePath(GitRepositoryRoot, entry.FullPath);
+            if (ignored.TryGetValue(gitPath, out var state)) Files[i] = entry with { GitState = state };
+        }
+        if (selectedPath is not null)
+        {
+            var restored = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
+            if (restored is not null && !ReferenceEquals(SelectedFile, restored)) SelectedFile = restored;
+        }
+    }
+
+    /// <summary>刷新「忽略」按钮的状态（当前选中项是否已被忽略）。</summary>
+    public void UpdateIgnoreState()
+    {
+        var ignored = SelectedFile?.GitState == "忽略";
+        KBEA.App.Controls.IgnoreStateMarker.Instance.Update(SelectedFile is not null, ignored);
     }
 
     public int RebuildIndex() => _metadata?.IndexFiles() ?? Files.Count;

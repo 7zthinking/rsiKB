@@ -498,8 +498,11 @@ public interface IGitUiCommands
     /// <summary>Git 远程配置。</summary>
     System.Windows.Input.ICommand BindGitCommand { get; }
 
-    /// <summary>把当前选中的文件/文件夹加入忽略清单。</summary>
-    System.Windows.Input.ICommand AddIgnoreCommand { get; }
+    /// <summary>
+    /// 切换忽略状态：把当前选中的文件/文件夹加入忽略清单；
+    /// 若已被忽略则取消忽略（按钮为 toggle 语义）。
+    /// </summary>
+    System.Windows.Input.ICommand ToggleIgnoreCommand { get; }
 
     /// <summary>打开忽略清单可视化面板。</summary>
     System.Windows.Input.ICommand OpenIgnoreConfigCommand { get; }

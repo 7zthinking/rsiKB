@@ -262,7 +262,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
         public ICommand SavePushCommand => main.SavePushCommand;
         public ICommand HistoryCommand => main.HistoryCommand;
         public ICommand BindGitCommand => main.BindGitCommand;
-        public ICommand AddIgnoreCommand => main.AddIgnoreCommand;
+        public ICommand ToggleIgnoreCommand => main.ToggleIgnoreCommand;
         public ICommand OpenIgnoreConfigCommand => main.OpenIgnoreConfigCommand;
     }
 

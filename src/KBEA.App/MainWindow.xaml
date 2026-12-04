@@ -488,12 +488,16 @@
                                   AllowDrop="True" DragOver="FilesDataGrid_DragOver" Drop="FilesDataGrid_Drop" PreviewMouseLeftButtonDown="FilesDataGrid_PreviewMouseLeftButtonDown"
                                   PreviewMouseMove="FilesDataGrid_PreviewMouseMove">
                             <DataGrid.ContextMenu>
-                                <ContextMenu>
+                                <ContextMenu x:Name="FilesContextMenu" Opened="FilesContextMenu_Opened">
                                     <MenuItem Header="打开" Command="{Binding SelectedTab.OpenCommand}" InputGestureText="Enter" />
                                     <Separator />
                                     <MenuItem Header="复制" Command="{Binding SelectedTab.CopyCommand}" InputGestureText="Ctrl+C" />
                                     <MenuItem Header="剪切" Command="{Binding SelectedTab.CutCommand}" InputGestureText="Ctrl+X" />
                                     <MenuItem Header="粘贴" Command="{Binding SelectedTab.PasteCommand}" InputGestureText="Ctrl+V" />
+                                    <Separator />
+                                    <MenuItem x:Name="NewItemMenuItem" Header="新建">
+                                        <MenuItem x:Name="NewShellItemPlaceholder" Header="（正在读取系统新建项…）" IsEnabled="False" />
+                                    </MenuItem>
                                     <Separator />
                                     <MenuItem Header="重命名" Command="{Binding SelectedTab.RenameCommand}" InputGestureText="F2" />
                                     <MenuItem Header="删除（放回收站）" Command="{Binding SelectedTab.DeleteCommand}" InputGestureText="Delete" />

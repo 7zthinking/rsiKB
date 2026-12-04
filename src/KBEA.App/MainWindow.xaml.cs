@@ -12,6 +12,7 @@ using KBEA.App.Branding;
 using KBEA.App.Controls;
 using KBEA.App.Services;
 using KBEA.App.ViewModels;
+using KBEA.Core.Files;
 using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 
@@ -764,6 +765,70 @@ public partial class MainWindow : Window
     }
 
     private void FilesSelectAll_Click(object sender, RoutedEventArgs e) => FilesDataGrid.SelectAll();
+
+    /// <summary>
+    /// 右键菜单打开时填充「新建」子菜单：读取 Windows 注册表里的 ShellNew 项，
+    /// 与资源管理器一致（文件夹、快捷方式、以及第三方应用注册的扩展名）。
+    /// </summary>
+    private void FilesContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        // 清掉上次的动态项（保留 XAML 里的占位项）
+        for (var i = NewItemMenuItem.Items.Count - 1; i >= 0; i--)
+        {
+            if (NewItemMenuItem.Items[i] is not Separator) NewItemMenuItem.Items.RemoveAt(i);
+        }
+
+        var tab = ViewModel.SelectedTab;
+        if (tab is null)
+        {
+            NewItemMenuItem.IsEnabled = false;
+            return;
+        }
+        // 目标目录：选中的是文件夹就用它，否则用当前目录
+        var target = tab.SelectedFile is { IsDirectory: true } folder ? folder.FullPath : tab.CurrentPath;
+        var items = ShellNewCatalog.GetItems();
+        if (items.Count == 0)
+        {
+            NewItemMenuItem.IsEnabled = false;
+            NewItemMenuItem.Items.Add(new MenuItem { Header = "（本机没有可用的新建项）", IsEnabled = false });
+            return;
+        }
+        NewItemMenuItem.IsEnabled = true;
+        foreach (var item in items)
+        {
+            var entry = item;
+            var menuItem = new MenuItem { Header = entry.Label };
+            if (!string.IsNullOrWhiteSpace(entry.IconPath))
+            {
+                try
+                {
+                    var image = ShellIconLoader.Load(entry.IconPath);
+                    if (image is not null) menuItem.Icon = new Image { Source = image, Width = 16, Height = 16 };
+                }
+                catch { /* 图标加载失败不影响功能 */ }
+            }
+            menuItem.Click += (_, _) => CreateShellNewItem(target, entry);
+            NewItemMenuItem.Items.Add(menuItem);
+        }
+    }
+
+    /// <summary>按 Windows 新建项创建文件/文件夹，并刷新列表。</summary>
+    private void CreateShellNewItem(string directory, ShellNewCatalog.ShellNewItem item)
+    {
+        var tab = ViewModel.SelectedTab;
+        if (tab is null) return;
+        try
+        {
+            var created = ShellNewCreator.Create(directory, item);
+            tab.Refresh();
+            // 选中新创建的项目（与资源管理器一致）
+            tab.SelectedFile = tab.Files.FirstOrDefault(f => f.FullPath.Equals(created, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"新建失败：{ex.Message}", "新建", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
 
     private void FilesDataGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {

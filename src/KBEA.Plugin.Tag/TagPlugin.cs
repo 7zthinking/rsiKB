@@ -47,14 +47,10 @@ public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettin
                         Icon = ToolbarIcon.Tag,
                         Label = "标签",
                         Tooltip = "标签：为当前选中的文件或文件夹打自定义标签，并设置固定颜色标记",
-                        Command = ui.OpenTagPanelCommand
-                    },
-                    new ToolbarButtonVm
-                    {
-                        Icon = ToolbarIcon.Catalog2,
-                        Label = "标签管理",
-                        Tooltip = "标签管理：维护标签分类与标签项（与设置面板同源）",
-                        Command = ui.OpenTagManagerCommand
+                        Command = ui.OpenTagPanelCommand,
+                        // 小尖头下拉：标签管理（维护分类与标签项）
+                        DropdownCommand = ui.OpenTagManagerCommand,
+                        DropdownTooltip = "标签管理：维护标签分类与标签项（与设置面板同源）"
                     },
                     new ToolbarButtonVm
                     {

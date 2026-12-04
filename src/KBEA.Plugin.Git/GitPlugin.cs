@@ -80,8 +80,8 @@ public sealed class GitPlugin : IPluginEntryPoint, IToolbarContribution
                     {
                         Icon = ToolbarIcon.Ignore,
                         Label = "忽略",
-                        Tooltip = "忽略：把当前选中的文件或文件夹加入 Git 忽略清单",
-                        Command = ui.AddIgnoreCommand,
+                        Tooltip = "忽略：切换当前选中项的忽略状态（已忽略则取消忽略）",
+                        Command = ui.ToggleIgnoreCommand,
                         // 主按钮右侧小尖头：打开 ignore 可视化配置面板
                         DropdownCommand = ui.OpenIgnoreConfigCommand,
                         DropdownTooltip = "忽略配置：查看并维护当前仓库的忽略清单"
