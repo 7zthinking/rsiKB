@@ -798,15 +798,15 @@ public partial class MainWindow : Window
         {
             var entry = item;
             var menuItem = new MenuItem { Header = entry.Label };
-            if (!string.IsNullOrWhiteSpace(entry.IconPath))
+            try
             {
-                try
-                {
-                    var image = ShellIconLoader.Load(entry.IconPath);
-                    if (image is not null) menuItem.Icon = new Image { Source = image, Width = 16, Height = 16 };
-                }
-                catch { /* 图标加载失败不影响功能 */ }
+                // 注册表没给 IconPath 的兜底项（文本文档/位图图像）按扩展名取系统类型图标
+                var image = !string.IsNullOrWhiteSpace(entry.IconPath)
+                    ? ShellIconLoader.Load(entry.IconPath)
+                    : ShellIconLoader.LoadForExtension(entry.Extension);
+                if (image is not null) menuItem.Icon = new Image { Source = image, Width = 16, Height = 16 };
             }
+            catch { /* 图标加载失败不影响功能 */ }
             menuItem.Click += (_, _) => CreateShellNewItem(target, entry);
             NewItemMenuItem.Items.Add(menuItem);
         }

@@ -27,11 +27,13 @@ public static class ShellNewCreator
     }
 
     /// <summary>
-    /// 取新文件的初始内容：优先用注册表 FileName 指定的模板；
-    /// 模板缺失或读不到时退回空文件。
+    /// 取新文件的初始内容：FileName 模板文件 → Data 二进制（如 .zip 的空压缩包）→ 空文件。
     /// </summary>
     private static byte[] TemplateBytes(ShellNewCatalog.ShellNewItem item)
     {
+        if (item.Kind == ShellNewCatalog.ShellNewKind.TemplateData)
+            return ShellNewCatalog.GetShellNewBytes(item.Extension, "Data") ?? [];
+
         if (item.Kind == ShellNewCatalog.ShellNewKind.CopyTemplate)
         {
             var template = ResolveTemplatePath(item.Extension);
@@ -49,8 +51,8 @@ public static class ShellNewCreator
     {
         try
         {
-            using var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey($@"{extension}\ShellNew");
-            var raw = key?.GetValue("FileName") as string;
+            // ShellNew 可能挂在扩展名键或 ProgID 键，两处都要查（与目录读取一致）
+            var raw = ShellNewCatalog.GetShellNewValue(extension, "FileName");
             if (string.IsNullOrWhiteSpace(raw)) return null;
             raw = Environment.ExpandEnvironmentVariables(raw.Trim().Trim('"'));
             return Path.IsPathRooted(raw) ? raw : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), raw);

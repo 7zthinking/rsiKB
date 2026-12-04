@@ -37,57 +37,102 @@ public static class ShellNewCatalog
         /// <summary>复制注册表指定的模板文件。</summary>
         CopyTemplate,
 
+        /// <summary>用注册表 Data 值（REG_BINARY）作为初始内容（如 .zip 的空压缩包头）。</summary>
+        TemplateData,
+
         /// <summary>交由 Shell COM 处理（Command / CLSID）。</summary>
         ShellHandler
     }
 
     /// <summary>
-    /// 取当前系统支持的「新建」项（已按标签去重，文件夹排最前）。
+    /// 取当前系统支持的「新建」项。
+    /// 优先读资源管理器自己维护的「新建」菜单缓存
+    /// （HKCU\...\Explorer\Discardable\PostSetup\ShellNew 的 Classes 值）——
+    /// 这就是资源管理器右键「新建」实际显示的那批项，顺序也一致；
+    /// 缓存不可用时退回扫描 HKCR 全部带 ShellNew 的扩展名。
     /// 读注册表失败返回空列表，不影响右键菜单其它功能。
     /// </summary>
     public static IReadOnlyList<ShellNewItem> GetItems()
     {
+        var items = new List<ShellNewItem>(GetItemsFromExplorerCache());
+        if (items.Count == 0) items.AddRange(GetItemsFromRegistryScan());
+        if (items.Count == 0) return items;
+
+        // Win11 新版记事本/画图的「文本文档 / 位图图像」由 MSIX 包经现代 Shell API 注册，
+        // 不落经典 ShellNew 注册表键（本机实测 HKCR 全量搜索无 .txt/.bmp），注册表扫不到；
+        // 资源管理器菜单里却有——这里内置兜底补齐，已注册则不重复。
+        var known = new HashSet<string>(items.Select(i => i.Extension), StringComparer.OrdinalIgnoreCase);
+        var insertAt = items.FindIndex(i => i.Kind != ShellNewKind.Folder);
+        if (insertAt < 0) insertAt = items.Count;
+        foreach (var (label, extension) in ModernFallbacks)
+        {
+            if (!known.Add(extension)) continue;
+            items.Insert(insertAt++, new ShellNewItem(label, extension, string.Empty, ShellNewKind.EmptyFile));
+        }
+        return items;
+    }
+
+    /// <summary>注册表扫不到的现代包新建项兜底（与资源管理器对齐）。</summary>
+    private static readonly (string Label, string Extension)[] ModernFallbacks =
+    [
+        ("文本文档", ".txt"),
+        ("位图图像", ".bmp"),
+    ];
+
+    /// <summary>资源管理器「新建」菜单缓存（与资源管理器同样的项与顺序）。</summary>
+    private static IReadOnlyList<ShellNewItem> GetItemsFromExplorerCache()
+    {
         var items = new List<ShellNewItem>();
         try
         {
-            // 新建文件夹（系统内置）
-            using (var folder = Registry.ClassesRoot.OpenSubKey(@"Folder\ShellNew"))
-            {
-                if (folder is not null)
-                {
-                    items.Add(new ShellNewItem(
-                        ResolveString(folder, "MenuText") ?? "文件夹",
-                        string.Empty,
-                        ResolveString(folder, "IconPath") ?? "C:\\Windows\\system32\\shell32.dll,3",
-                        ShellNewKind.Folder));
-                }
-            }
+            using var shellNew = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\Discardable\PostSetup\ShellNew");
+            var classList = shellNew?.GetValue("Classes") as string[];
+            if (classList is null || classList.Length == 0) return [];
 
-            // 各扩展名的 ShellNew
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in classList)
+            {
+                if (string.IsNullOrWhiteSpace(entry)) continue;
+                if (entry.Equals("Folder", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (seen.Add("Folder")) items.Add(CreateFolderItem()!);
+                    continue;
+                }
+                if (!entry.StartsWith('.')) continue;
+                var item = BuildItem(entry);
+                // 缓存可能残留已卸载软件的扩展名：ShellNew 键没了就跳过
+                if (item is not null && seen.Add(item.Label)) items.Add(item);
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
+        {
+            return [];
+        }
+        if (items.Count == 0) return [];
+        // 资源管理器把「文件夹」排在最前；缓存里没有时补一个
+        var folderItem = items.FirstOrDefault(i => i.Kind == ShellNewKind.Folder) ?? CreateFolderItem();
+        if (folderItem is not null)
+        {
+            items.Remove(folderItem);
+            items.Insert(0, folderItem);
+        }
+        return items;
+    }
+
+    /// <summary>退回方案：扫描 HKCR 全部带 ShellNew 的扩展名（按标签排序）。</summary>
+    private static IReadOnlyList<ShellNewItem> GetItemsFromRegistryScan()
+    {
+        var items = new List<ShellNewItem>();
+        try
+        {
+            var folder = CreateFolderItem();
+            if (folder is not null) items.Add(folder);
+
             foreach (var extension in EnumerateShellNewExtensions())
             {
-                using var key = Registry.ClassesRoot.OpenSubKey($@"{extension}\ShellNew");
-                if (key is null) continue;
-
-                var label = ResolveString(key, "MenuText");
-                var isNullFile = ResolveString(key, "NullFile") is not null;
-                var fileName = ResolveString(key, "FileName");
-                var command = ResolveString(key, "Command");
-                var hasHandler = ResolveString(key, "CLSID") is not null;
-
-                // 菜单名缺失时用扩展名本身（去掉点）
-                label = string.IsNullOrWhiteSpace(label) ? extension.TrimStart('.') : label;
-
-                var kind = isNullFile ? ShellNewKind.EmptyFile
-                    : !string.IsNullOrWhiteSpace(fileName) ? ShellNewKind.CopyTemplate
-                    : command is not null || hasHandler ? ShellNewKind.ShellHandler
-                    : ShellNewKind.EmptyFile;
-
-                items.Add(new ShellNewItem(
-                    label,
-                    extension,
-                    ResolveString(key, "IconPath") ?? $"shell32.dll,{(kind == ShellNewKind.Folder ? 3 : 70)}",
-                    kind));
+                var item = BuildItem(extension);
+                if (item is not null) items.Add(item);
             }
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
@@ -103,6 +148,157 @@ public static class ShellNewCatalog
             .OrderByDescending(i => i.Kind == ShellNewKind.Folder)
             .ThenBy(i => i.Label, StringComparer.CurrentCulture)
             .ToList();
+    }
+
+    /// <summary>「新建文件夹」项（HKCR\Folder\ShellNew）；注册表没有时返回 null。</summary>
+    private static ShellNewItem? CreateFolderItem()
+    {
+        using var folder = Registry.ClassesRoot.OpenSubKey(@"Folder\ShellNew");
+        if (folder is null) return null;
+        var label = ResolveString(folder, "MenuText") ?? "文件夹";
+        return new ShellNewItem(
+            label.Replace("&", string.Empty),
+            string.Empty,
+            ResolveString(folder, "IconPath") ?? "C:\\Windows\\system32\\shell32.dll,3",
+            ShellNewKind.Folder);
+    }
+
+    /// <summary>
+    /// 按资源管理器的查找顺序定位某扩展名的 ShellNew 键：
+    ///   1. HKCR\&lt;扩展名&gt;\ShellNew            （最常见，如 .docx）
+    ///   2. HKCR\&lt;扩展名&gt;\&lt;ProgID&gt;\ShellNew  （如 .zip\CompressedFolder\ShellNew）
+    ///   3. HKCR\&lt;ProgID&gt;\ShellNew
+    ///   4. HKCR\CLSID\&lt;Clsid&gt;\ShellNew        （经 ProgID 的 CLSID）
+    /// 找不到返回 null。
+    /// </summary>
+    private static RegistryKey? OpenShellNewKey(string extension)
+    {
+        try
+        {
+            var key = Registry.ClassesRoot.OpenSubKey($@"{extension}\ShellNew");
+            if (key is not null) return key;
+
+            var progId = GetProgId(extension);
+            if (string.IsNullOrWhiteSpace(progId)) return null;
+
+            key = Registry.ClassesRoot.OpenSubKey($@"{extension}\{progId}\ShellNew");
+            if (key is not null) return key;
+
+            key = Registry.ClassesRoot.OpenSubKey($@"{progId}\ShellNew");
+            if (key is not null) return key;
+
+            using var progKey = Registry.ClassesRoot.OpenSubKey(progId);
+            var clsid = progKey?.OpenSubKey("CLSID")?.GetValue(string.Empty) as string;
+            if (string.IsNullOrWhiteSpace(clsid)) return null;
+            return Registry.ClassesRoot.OpenSubKey($@"CLSID\{clsid}\ShellNew");
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 按扩展名构造一个「新建」项；找不到 ShellNew 键时返回 null。
+    /// 菜单名：MenuText（本地化）→ ItemName → CLSID 本地化名称 → ProgID 描述 → 扩展名本身，
+    /// 与资源管理器的取名顺序一致；去掉 "&amp;" 助记符。
+    /// </summary>
+    private static ShellNewItem? BuildItem(string extension)
+    {
+        var key = OpenShellNewKey(extension);
+        using (key)
+        {
+            if (key is null) return null;
+
+            var label = ResolveString(key, "MenuText") ?? ResolveString(key, "ItemName");
+            if (string.IsNullOrWhiteSpace(label))
+            {
+                // 尝试从 CLSID 获取本地化名称（如「压缩(zipped)文件夹」）
+                var progId = GetProgId(extension);
+                if (!string.IsNullOrWhiteSpace(progId))
+                {
+                    using var progKey = Registry.ClassesRoot.OpenSubKey(progId);
+                    var clsid = progKey?.OpenSubKey("CLSID")?.GetValue(string.Empty) as string;
+                    if (!string.IsNullOrWhiteSpace(clsid))
+                    {
+                        using var clsidKey = Registry.ClassesRoot.OpenSubKey($@"CLSID\{clsid}");
+                        label = clsidKey?.GetValue(string.Empty) as string;
+                    }
+                    if (string.IsNullOrWhiteSpace(label))
+                        label = GetProgIdDescription(progId);
+                }
+            }
+            if (string.IsNullOrWhiteSpace(label)) label = extension.TrimStart('.');
+            label = label.Replace("&", string.Empty);
+
+            // NullFile 的值是空串（只按键存在判定），不能用 ResolveString（空串会被当缺失）
+            var isNullFile = key.GetValue("NullFile") is not null;
+            var fileName = ResolveString(key, "FileName");
+            var hasData = key.GetValue("Data") is byte[] { Length: > 0 };
+            var command = ResolveString(key, "Command");
+            var hasHandler = ResolveString(key, "CLSID") is not null || ResolveString(key, "Handler") is not null;
+
+            var kind = isNullFile ? ShellNewKind.EmptyFile
+                : !string.IsNullOrWhiteSpace(fileName) ? ShellNewKind.CopyTemplate
+                : hasData ? ShellNewKind.TemplateData
+                : command is not null || hasHandler ? ShellNewKind.ShellHandler
+                : ShellNewKind.EmptyFile;
+
+            return new ShellNewItem(
+                label,
+                extension,
+                ResolveString(key, "IconPath") ?? "shell32.dll,70",
+                kind);
+        }
+    }
+
+    /// <summary>读 ShellNew 下的字符串值（按资源管理器的键查找顺序定位）。</summary>
+    public static string? GetShellNewValue(string extension, string valueName)
+    {
+        var key = OpenShellNewKey(extension);
+        using (key)
+        {
+            return key?.GetValue(valueName) as string;
+        }
+    }
+
+    /// <summary>读 ShellNew 下的二进制值（如 Data 初始内容）；不存在返回 null。</summary>
+    public static byte[]? GetShellNewBytes(string extension, string valueName)
+    {
+        var key = OpenShellNewKey(extension);
+        using (key)
+        {
+            return key?.GetValue(valueName) as byte[];
+        }
+    }
+
+    /// <summary>扩展名关联的 ProgID（扩展名键的默认值）。</summary>
+    private static string? GetProgId(string extension)
+    {
+        try
+        {
+            using var extKey = Registry.ClassesRoot.OpenSubKey(extension);
+            var progId = extKey?.GetValue(string.Empty) as string;
+            return string.IsNullOrWhiteSpace(progId) ? null : progId;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>ProgID 的默认值（文档类型描述，如「Microsoft Word 文档」）。</summary>
+    private static string? GetProgIdDescription(string progId)
+    {
+        try
+        {
+            using var progKey = Registry.ClassesRoot.OpenSubKey(progId);
+            return progKey?.GetValue(string.Empty) as string;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return null;
+        }
     }
 
     /// <summary>枚举注册表中带 ShellNew 子键的扩展名。</summary>
@@ -130,19 +326,8 @@ public static class ShellNewCatalog
         if (string.IsNullOrWhiteSpace(raw)) return null;
         raw = raw.Trim();
 
-        // 本地化引用：@dll,-资源号
-        if (raw.StartsWith('@'))
-        {
-            var body = raw[1..];
-            var comma = body.LastIndexOf(',');
-            if (comma > 0 && int.TryParse(body[(comma + 1)..], out var id))
-            {
-                var dll = body[..comma];
-                try { return NativeMethods.LoadStringFromDll(dll, id); }
-                catch { return null; }
-            }
-            return null;
-        }
+        // 本地化引用：@dll,-资源号（SHLoadIndirectString 原生解析）
+        if (raw.StartsWith('@')) return NativeMethods.LoadIndirectString(raw);
         return raw;
     }
 }
