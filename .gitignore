@@ -16,6 +16,9 @@ publish/
 *.user
 *.suo
 
+# WorkBuddy 本地会话数据与记忆（含本机路径，不进仓库）
+.workbuddy/
+
 # Logs and diagnostics
 *.log
 *.binlog
