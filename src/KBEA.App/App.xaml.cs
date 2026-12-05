@@ -42,6 +42,7 @@ public partial class App : Application
         // rsync 归档已随本次迁入 kbea-plugin-rsync：宿主经 ArchiveOperationsProvider.Instance 解析 IArchiveOperations
         services.AddSingleton<PluginCatalog>();
         services.AddSingleton<WorkerClient>();
+        services.AddSingleton<IWorkerClient>(sp => sp.GetRequiredService<WorkerClient>());
         services.AddSingleton<IDialogService, DialogService>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();

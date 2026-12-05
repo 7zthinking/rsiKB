@@ -36,7 +36,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly PluginCatalog _plugins;
     private readonly IDialogService _dialogs;
     private readonly ChangeMonitor _monitor = new();
-    private readonly WorkerClient _worker;
+    private readonly IWorkerClient _worker;
     private AppConfiguration _configuration;
     private WorkspaceNodeViewModel? _selectedNode;
     private MountTabViewModel? _selectedTab;
@@ -50,9 +50,14 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _isAssistantOpen;
     private bool _disposed;
     private readonly TeamShareClient _team;
+    private readonly bool _ownsTeam;
     private PluginHostService? _pluginHost;
 
-    public MainViewModel(WorkspaceStore store, FileBrowserService files, PluginCatalog plugins, IDialogService dialogs, WorkerClient worker)
+    /// <param name="team">
+    /// 团队共享门面；省略时由本类自建（生产路径）。测试传入以临时目录与临时身份构造的实例，
+    /// 避免读写真实 %APPDATA%\KBEA 与拉起 mDNS 监听。
+    /// </param>
+    public MainViewModel(WorkspaceStore store, FileBrowserService files, PluginCatalog plugins, IDialogService dialogs, IWorkerClient worker, TeamShareClient? team = null)
     {
         _store = store;
         _files = files;
@@ -71,7 +76,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _worker.EnsureWorkerRunning();
         // 团队共享运行时（Kestrel 服务 / mDNS 广播 / 定时同步）承载在 Worker 后台进程；
         // 本端只保留 UI 门面：团队操作写盘 → Worker watcher 感知后自动同步；listen-only mDNS 供诊断与加入。
-        _team = new TeamShareClient(message => GlobalStatus = message);
+        _ownsTeam = team is null;
+        _team = team ?? new TeamShareClient(message => GlobalStatus = message);
         _team.PeersChanged += OnTeamPresenceChanged;
         _team.SharesChanged += OnTeamSharesChanged;
         _team.SyncingChanged += OnTeamSyncingChanged;
@@ -2219,7 +2225,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _pluginHost?.Dispose();
         Services.PluginBridge.Instance = null;
         _monitor.Dispose();
-        _team.Dispose();
+        // 仅释放自己创建的团队客户端；外部注入的由调用方负责
+        if (_ownsTeam) _team.Dispose();
         // 关闭所有标签：停止它们回填后台扫描结果
         foreach (var tab in Tabs) tab.Dispose();
     }

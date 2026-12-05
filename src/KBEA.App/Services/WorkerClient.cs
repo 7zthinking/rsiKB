@@ -4,10 +4,33 @@ using KBEA.Core.Knowledge;
 namespace KBEA.App.Services;
 
 /// <summary>
+/// 前端与后台 Worker 的桥梁（抽象）。
+/// 前端只负责投递任务与查询进度，绝不自己跑元数据计算，保证界面不被拖住。
+/// 抽接口的唯一目的是让 ViewModel 可注入替身：真实实现会拉起进程，测试不能。
+/// </summary>
+public interface IWorkerClient
+{
+    /// <summary>Worker 进程是否在运行。</summary>
+    bool IsWorkerRunning { get; }
+
+    /// <summary>确保后台 Worker 进程存活；已退出则重新拉起。</summary>
+    bool EnsureWorkerRunning();
+
+    /// <summary>投递一次元数据任务。</summary>
+    MetadataJob EnqueueJob(string spacePath, string spaceName, MetadataJobKind kind, string trigger = "manual");
+
+    /// <summary>每个空间最近一次任务（空间路径 → 任务）。</summary>
+    IReadOnlyDictionary<string, MetadataJob> LatestPerSpace();
+
+    /// <summary>某任务里各插件的执行进度。</summary>
+    IReadOnlyList<PluginProgress> GetPluginProgress(string jobId);
+}
+
+/// <summary>
 /// 前端与后台 Worker 的桥梁。
 /// 前端只负责投递任务与查询进度，绝不自己跑元数据计算，保证界面不被拖住。
 /// </summary>
-public sealed class WorkerClient : IDisposable
+public sealed class WorkerClient : IWorkerClient, IDisposable
 {
     private readonly MetadataJobStore _jobs;
     private Process? _worker;
