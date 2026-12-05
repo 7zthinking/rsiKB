@@ -61,6 +61,29 @@ jobs:
           if ($env:VERSION) { $dotnetArgs += "-p:Version=$($env:VERSION)" }
           dotnet $dotnetArgs
 
+      - name: Run ViewModel tests
+        shell: pwsh
+        run: |
+          $dotnetArgs = @("test", "tests/KBEA.App.Tests/KBEA.App.Tests.csproj", "--configuration", "Release", "--no-build")
+          if ($env:VERSION) { $dotnetArgs += "-p:Version=$($env:VERSION)" }
+          dotnet $dotnetArgs
+
+      # 以下两套是自绘断言的控制台 e2e（非 xUnit），失败时 Environment.Exit(1)。
+      # 覆盖 Core 索引/调度与 Worker 后台进程，重构 Core 时是重要回归网，不能只靠本地手跑。
+      - name: Run Core end-to-end checks
+        shell: pwsh
+        run: |
+          $dotnetArgs = @("run", "--project", "src/KBEA.Core.Tests/KBEA.Core.Tests.csproj", "--configuration", "Release", "--no-build")
+          if ($env:VERSION) { $dotnetArgs += "-p:Version=$($env:VERSION)" }
+          dotnet $dotnetArgs
+
+      - name: Run Worker end-to-end checks
+        shell: pwsh
+        run: |
+          $dotnetArgs = @("run", "--project", "src/KBEA.Worker.Tests/KBEA.Worker.Tests.csproj", "--configuration", "Release", "--no-build")
+          if ($env:VERSION) { $dotnetArgs += "-p:Version=$($env:VERSION)" }
+          dotnet $dotnetArgs
+
       - name: Publish portable application
         shell: pwsh
         run: |
