@@ -67,7 +67,7 @@
                                     Tag="{Binding}" Click="AddException_Click" />
                             <Button Grid.Column="4" Content="×" FontSize="13" Width="24" Height="22"
                                     Padding="0" BorderThickness="0" Background="Transparent"
-                                    Cursor="Hand" ToolTip="移除该规则"
+                                    Cursor="Hand" ToolTip="移除该规则" AutomationProperties.Name="移除该规则"
                                     Tag="{Binding}" Click="RemoveRule_Click" />
                         </Grid>
                     </DataTemplate>

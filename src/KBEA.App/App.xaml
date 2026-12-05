@@ -11,6 +11,9 @@
         <SolidColorBrush x:Key="SecondaryTextBrush" Color="#FF667585" />
         <SolidColorBrush x:Key="BorderBrush" Color="#FFDDE3EA" />
         <SolidColorBrush x:Key="AccentBrush" Color="#FFE87924" />
+        <!-- 键盘焦点框专用色：AccentBrush 在亮色主题下对白/浅灰底只有 2.62-2.92:1，
+             不达 WCAG 非文本对比 3:1（与 skill 记录的主按钮同款缺陷）。亮色压深到 4.53-5.05:1。 -->
+        <SolidColorBrush x:Key="FocusBrush" Color="#FFB94E12" />
         <SolidColorBrush x:Key="AccentSoftBrush" Color="#FFEFC49B" />
         <SolidColorBrush x:Key="HoverBrush" Color="#FFE2E9F2" />
         <SolidColorBrush x:Key="SuccessBrush" Color="#FF14804A" />
@@ -22,6 +25,25 @@
         <converters:FolderNameConverter x:Key="FolderNameConverter" />
         <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
         <converters:WorkspaceGroupVisibilityConverter x:Key="WorkspaceGroupVisibility" />
+
+        <!-- 键盘焦点框：原先 11 处 FocusVisualStyle="{x:Null}" 让键盘用户完全看不到焦点在哪。
+             用 DynamicResource 而非 StaticResource——ThemeService 换主题是直接替换
+             Application.Current.Resources[key]，StaticResource 会把颜色焊死在首次解析值上。
+             Margin="-2" 让 2px 描边画在控件外侧，不挤压控件自身内容。 -->
+        <Style x:Key="KbeaFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Rectangle Margin="-2"
+                                   Stroke="{DynamicResource FocusBrush}"
+                                   StrokeThickness="2"
+                                   RadiusX="6"
+                                   RadiusY="6"
+                                   SnapsToDevicePixels="True" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
         <Style TargetType="Window">
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />
@@ -39,7 +61,7 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="12,6" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
@@ -98,7 +120,7 @@
             <Setter Property="Padding" Value="7,3" />
             <Setter Property="Margin" Value="2,0" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
@@ -107,7 +129,7 @@
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Padding" Value="5,8" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="HorizontalContentAlignment" Value="Center" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="Template">
@@ -136,7 +158,7 @@
             <Setter Property="Padding" Value="5,4" />
             <Setter Property="Margin" Value="0,3,0,2" />
             <Setter Property="FontWeight" Value="SemiBold" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="HorizontalContentAlignment" Value="Left" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -164,26 +186,29 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="Padding" Value="8,5" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
         </Style>
         <Style TargetType="ComboBox">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="Background" Value="{DynamicResource PanelBackground}" />
             <Setter Property="Padding" Value="6,4" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
         </Style>
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
         </Style>
         <Style TargetType="TreeView">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
         </Style>
         <Style TargetType="TreeViewItem">
             <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
             <Setter Property="Padding" Value="3,5" />
             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="Cursor" Value="Arrow" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -231,7 +256,7 @@
             <Setter Property="Padding" Value="7,5" />
             <Setter Property="Margin" Value="0,1" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="Cursor" Value="Arrow" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -259,11 +284,11 @@
             <Setter Property="SelectionMode" Value="Single" />
             <Setter Property="SelectionUnit" Value="FullRow" />
             <Setter Property="IsReadOnly" Value="True" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
         </Style>
         <Style TargetType="DataGridRow">
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
                 <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></Trigger>
@@ -280,7 +305,7 @@
             <Setter Property="Padding" Value="7,5" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Background" Value="Transparent" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="DataGridCell">
@@ -302,7 +327,7 @@
             <Setter Property="Margin" Value="2,4,0,0" />
             <Setter Property="VerticalAlignment" Value="Bottom" />
             <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource KbeaFocusVisual}" />
             <Setter Property="SnapsToDevicePixels" Value="True" />
             <Setter Property="Template">
                 <Setter.Value>

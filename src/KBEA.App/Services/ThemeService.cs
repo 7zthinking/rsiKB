@@ -30,6 +30,10 @@ public static class ThemeService
         Set("BorderBrush", dark ? "#FF343E4C" : "#FFDDE3EA");
         // 强调色系：branding 指定则用发行方的，亮/暗主题共用同一色
         Set("AccentBrush", Pick(branding.Accent, dark ? Accent.Dark : Accent.Light));
+        // 键盘焦点框：AccentBrush 在亮色主题下对浅底只有 2.62-2.92:1，不达 WCAG 非文本对比 3:1，
+        // 故单独压深（亮 #B94E12 = 4.53-5.05:1）。暗色沿用 Accent（7.67:1 已达标）。
+        // 不走 branding：焦点可见性是无障碍硬要求，不允许发行方配色把它调没。
+        Set("FocusBrush", dark ? Accent.Dark : "#FFB94E12");
         // 选中态要明显深于悬浮态（HoverBrush），避免被误认成鼠标悬浮高亮
         Set("AccentSoftBrush", Pick(branding.AccentSoft, dark ? AccentSoft.Dark : AccentSoft.Light));
         // 悬浮态要比面板底色明显深一档才看得出（此前浅色 #F0F4F9 在白底上几乎不可见）
