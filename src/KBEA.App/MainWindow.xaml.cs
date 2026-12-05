@@ -119,6 +119,11 @@ public partial class MainWindow : Window
                 UpdateToolbarOverflow();
             }), System.Windows.Threading.DispatcherPriority.Background);
         }
+        else if (e.PropertyName == nameof(MainViewModel.IsWorkspaceTab))
+        {
+            // 知识库专属工具组（WIKI/标签）显隐变化 → 重排工具栏溢出布局
+            Dispatcher.BeginInvoke(new Action(UpdateToolbarOverflow), System.Windows.Threading.DispatcherPriority.Background);
+        }
     }
 
     /// <summary>把 TreeView 的视觉选中同步到 VM 的选中节点；target 为 null 时清空全部选中。</summary>

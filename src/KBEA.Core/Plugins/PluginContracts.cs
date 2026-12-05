@@ -621,6 +621,12 @@ public sealed record ToolbarGroupVm
 
     /// <summary>组内按钮（按声明顺序）。</summary>
     public IReadOnlyList<ToolbarButtonVm> Buttons { get; init; } = [];
+
+    /// <summary>
+    /// 是否只在知识库（工作空间）界面显示。默认 false（所有标签页显示）；
+    /// 知识整理类插件（WIKI/标签）设为 true——本地与远程位置没有 catalog 与词表，按钮无意义。
+    /// </summary>
+    public bool WorkspaceOnly { get; init; }
 }
 
 public interface IUiSurface

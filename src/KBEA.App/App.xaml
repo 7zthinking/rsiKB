@@ -21,6 +21,7 @@
         <converters:StringToVisibilityConverter x:Key="StringToVisibility" />
         <converters:FolderNameConverter x:Key="FolderNameConverter" />
         <converters:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
+        <converters:WorkspaceGroupVisibilityConverter x:Key="WorkspaceGroupVisibility" />
 
         <Style TargetType="Window">
             <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI" />

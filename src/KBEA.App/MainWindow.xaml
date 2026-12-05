@@ -459,8 +459,16 @@
                                     </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <!-- 每个插件组前置一条竖向分隔线：与内置组及相邻插件组之间形成视觉分组 -->
+                                            <!-- 每个插件组前置一条竖向分隔线：与内置组及相邻插件组之间形成视觉分组；
+                                                 知识库专属组（WorkspaceOnly）在本地/远程标签页整体隐藏。
+                                                 作用域绑定放在外层容器：溢出逻辑会直接改组自身的 Visibility，不能在这里绑 -->
                                             <StackPanel Orientation="Horizontal">
+                                                <StackPanel.Visibility>
+                                                    <MultiBinding Converter="{StaticResource WorkspaceGroupVisibility}">
+                                                        <Binding Path="WorkspaceOnly" />
+                                                        <Binding Path="DataContext.IsWorkspaceTab" RelativeSource="{RelativeSource AncestorType=ItemsControl}" />
+                                                    </MultiBinding>
+                                                </StackPanel.Visibility>
                                                 <Border Width="1" Height="18" Margin="5,0" VerticalAlignment="Center"
                                                         Background="{DynamicResource BorderBrush}" />
                                                 <toolbar:ToolbarGroupControl />
@@ -569,54 +577,71 @@
                         <Border Grid.Column="1" Width="310" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Visibility="{Binding SelectedTab.IsPreviewVisible, Converter={StaticResource BoolToVisibility}}">
                             <Grid Margin="12">
                                 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                                <!-- Row 0: 文件元数据 -->
-                                <Grid>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="*"/>
-                                    </Grid.RowDefinitions>
-                                    <StackPanel Margin="0,0,0,8">
-                                        <TextBlock Text="详情" FontWeight="SemiBold" FontSize="15" />
-                                    </StackPanel>
-                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                                <RowDefinition Height="Auto"/>
-                                            </Grid.RowDefinitions>
-                                            <TextBlock Grid.Row="0" Text="名称" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                            <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.Name, FallbackValue=—}" TextWrapping="Wrap" FontSize="12"/>
-                                            <TextBlock Grid.Row="1" Text="类型" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                            <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.Kind, FallbackValue=—}" FontSize="12"/>
-                                            <TextBlock Grid.Row="2" Text="大小" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.DisplaySize, FallbackValue=—}" FontSize="12"/>
-                                            <TextBlock Grid.Row="3" Text="创建" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                            <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.CreationTime, StringFormat=yyyy-MM-dd HH:mm, FallbackValue=—}" FontSize="12"/>
-                                            <TextBlock Grid.Row="4" Text="修改" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                            <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.LastWriteTime, StringFormat=yyyy-MM-dd HH:mm, FallbackValue=—}" FontSize="12"/>
-                                            <TextBlock Grid.Row="5" Text="路径" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                            <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.FullPath, FallbackValue=—}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                                        <!-- P4：插件动态字段（IMetadataFieldContribution 追加在 6 个内置行之后） -->
-                                        <ItemsControl Grid.Row="6" Grid.ColumnSpan="2" ItemsSource="{Binding SelectedTab.PluginFields}" Margin="0,6,0,0">
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <Grid>
-                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                        <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
-                                                    </Grid>
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
-                                        </Grid>
-                                    </ScrollViewer>
-                                </Grid>
+                                <!-- Row 0: 元数据扩展标签页（详情 / WIKI），切换显示多类元数据 -->
+                                <TabControl Background="Transparent" BorderThickness="0" Padding="0"
+                                            Visibility="{Binding SelectedTab.IsPreviewVisible, Converter={StaticResource BoolToVisibility}}">
+                                    <TabItem Header="详情">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <TextBlock Grid.Row="0" Text="名称" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
+                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.Name, FallbackValue=—}" TextWrapping="Wrap" FontSize="12"/>
+                                                <TextBlock Grid.Row="1" Text="类型" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
+                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.Kind, FallbackValue=—}" FontSize="12"/>
+                                                <TextBlock Grid.Row="2" Text="大小" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
+                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.DisplaySize, FallbackValue=—}" FontSize="12"/>
+                                                <TextBlock Grid.Row="3" Text="创建" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
+                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.CreationTime, StringFormat=yyyy-MM-dd HH:mm, FallbackValue=—}" FontSize="12"/>
+                                                <TextBlock Grid.Row="4" Text="修改" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
+                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.LastWriteTime, StringFormat=yyyy-MM-dd HH:mm, FallbackValue=—}" FontSize="12"/>
+                                                <TextBlock Grid.Row="5" Text="路径" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
+                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.FullPath, FallbackValue=—}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                            </Grid>
+                                        </ScrollViewer>
+                                    </TabItem>
+                                    <!-- WIKI 扩展页：知识整理产出的语义摘要/类型要点/标签/事实/生成信息 -->
+                                    <TabItem Header="WIKI" Visibility="{Binding SelectedTab.HasWikiMetadata, Converter={StaticResource BoolToVisibility}}">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
+                                            <ItemsControl ItemsSource="{Binding SelectedTab.WikiFields}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,6">
+                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding Name}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,0,10,0"
+                                                                       VerticalAlignment="Top" MaxWidth="92" TextWrapping="Wrap"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </TabItem>
+                                    <!-- 插件扩展页：IMetadataFieldContribution 贡献的动态字段 -->
+                                    <TabItem Header="插件" Visibility="{Binding SelectedTab.HasPluginFields, Converter={StaticResource BoolToVisibility}}">
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
+                                            <ItemsControl ItemsSource="{Binding SelectedTab.PluginFields}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,6">
+                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{Binding Name}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,0,10,0"
+                                                                       VerticalAlignment="Top" MaxWidth="92" TextWrapping="Wrap"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </TabItem>
+                                </TabControl>
                                 <!-- Row 1: 预览渲染器 -->
                                 <Grid Grid.Row="1" Margin="0,8,0,0">
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

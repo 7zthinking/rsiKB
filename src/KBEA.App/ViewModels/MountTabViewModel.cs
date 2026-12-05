@@ -37,6 +37,30 @@ public sealed partial class MountTabViewModel : ObservableObject
     /// <summary>P4 详情面板插件动态字段（选中文件变化时由插件贡献刷新）。</summary>
     public System.Collections.ObjectModel.ObservableCollection<PluginFieldRow> PluginFields { get; } = [];
 
+    /// <summary>WIKI 元数据扩展页字段（选中文件的 catalog 记录：摘要/标签/事实/生成信息）。</summary>
+    public System.Collections.ObjectModel.ObservableCollection<PluginFieldRow> WikiFields { get; } = [];
+
+    private bool _hasWikiMetadata;
+
+    /// <summary>当前选中文件是否已有 WIKI 元数据（决定「WIKI」扩展页是否显示）。</summary>
+    public bool HasWikiMetadata
+    {
+        get => _hasWikiMetadata;
+        private set { if (SetProperty(ref _hasWikiMetadata, value)) OnPropertyChanged(nameof(HasExtensionTabs)); }
+    }
+
+    private bool _hasPluginFields;
+
+    /// <summary>当前选中文件是否有插件动态字段（决定「插件」扩展页是否显示）。</summary>
+    public bool HasPluginFields
+    {
+        get => _hasPluginFields;
+        private set { if (SetProperty(ref _hasPluginFields, value)) OnPropertyChanged(nameof(HasExtensionTabs)); }
+    }
+
+    /// <summary>预览面板是否显示扩展标签页（有 WIKI 元数据或插件字段时切换查看）。</summary>
+    public bool HasExtensionTabs => _hasWikiMetadata || _hasPluginFields;
+
     /// <summary>标签是否已关闭。关闭后不再回填任何后台结果。</summary>
     public bool IsDisposed => _disposed;
 
@@ -775,6 +799,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         PreviewImage = null;
         RefreshPluginFields();
+        LoadWikiMetadataAsync();
         var bridge = Services.PluginBridge.Instance;
         if (SelectedFile is null || SelectedFile.IsDirectory || !File.Exists(SelectedFile.FullPath))
         {
@@ -829,10 +854,71 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void RefreshPluginFields()
     {
         PluginFields.Clear();
+        HasPluginFields = false;
         var path = SelectedFile?.FullPath;
         if (string.IsNullOrEmpty(path)) return;
         foreach (var (name, value) in Services.PluginBridge.GetPluginFields(path))
             PluginFields.Add(new PluginFieldRow(name, value));
+        HasPluginFields = PluginFields.Count > 0;
+    }
+
+    /// <summary>
+    /// 异步加载选中文件的 WIKI 元数据（catalog/{hash}.json）：语义摘要、类型要点、标签、
+    /// 结构化事实与生成信息，供预览面板「WIKI」扩展页展示。
+    /// 哈希计算在后台线程；只有知识库（工作空间）标签页才有 catalog。
+    /// </summary>
+    private async void LoadWikiMetadataAsync()
+    {
+        WikiFields.Clear();
+        HasWikiMetadata = false;
+        var path = SelectedFile?.FullPath;
+        if (string.IsNullOrEmpty(path) || SourceKind != TabSourceKind.Workspace || _disposed) return;
+        if (!File.Exists(path) || SelectedFile?.IsDirectory == true) return;
+
+        var spaceRoot = RootPath;
+        var rows = await System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                var metadataPath = Path.Combine(spaceRoot, ".7z");
+                if (!Directory.Exists(metadataPath)) return new List<PluginFieldRow>();
+                byte[] hashBytes;
+                using (var stream = File.OpenRead(path))
+                    hashBytes = System.Security.Cryptography.SHA256.HashData(stream);
+                var hash = Convert.ToHexString(hashBytes);
+                var entry = new KBEA.Core.Knowledge.CatalogStore(metadataPath, spaceRoot).Load(hash);
+                if (entry is null) return new List<PluginFieldRow>();
+
+                var result = new List<PluginFieldRow>();
+                if (entry.Properties.TryGetValue("kb_summary", out var summary) && !string.IsNullOrWhiteSpace(summary))
+                    result.Add(new PluginFieldRow("语义摘要", summary));
+                if (entry.Properties.TryGetValue("type_highlights", out var highlights) && !string.IsNullOrWhiteSpace(highlights))
+                    result.Add(new PluginFieldRow("类型要点", highlights.Replace(" | ", "\n")));
+                var tags = entry.Tags.Where(t => !t.StartsWith("size/", StringComparison.Ordinal)).ToList();
+                if (tags.Count > 0) result.Add(new PluginFieldRow("标签", string.Join("  ", tags)));
+                foreach (var fact in entry.Facts.OrderBy(f => f.Key, StringComparer.Ordinal))
+                    result.Add(new PluginFieldRow($"事实 · {fact.Key}", fact.Value.ToString("0.##")));
+                foreach (var (key, value) in entry.Properties.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    if (key is "kb_summary" or "type_highlights" or "content_fingerprint"
+                        || key.EndsWith("_at", StringComparison.Ordinal)) continue;
+                    result.Add(new PluginFieldRow(key, value));
+                }
+                if (entry.GeneratedAt != default)
+                    result.Add(new PluginFieldRow("生成信息", $"{entry.Generator} · {entry.GeneratedAt:yyyy-MM-dd HH:mm}"));
+                return result;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                or System.Security.Cryptography.CryptographicException)
+            {
+                return [];
+            }
+        });
+
+        // 回填前校验：选中文件未变、标签未关闭
+        if (_disposed || !string.Equals(SelectedFile?.FullPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        foreach (var row in rows) WikiFields.Add(row);
+        HasWikiMetadata = rows.Count > 0;
     }
 
     // === 文件操作 ===

@@ -40,6 +40,8 @@ public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettin
             new ToolbarGroupVm
             {
                 Title = "标签",
+                // 仅知识库界面显示：标签词表按知识库存放，本地/远程位置无词表
+                WorkspaceOnly = true,
                 Buttons =
                 [
                     new ToolbarButtonVm

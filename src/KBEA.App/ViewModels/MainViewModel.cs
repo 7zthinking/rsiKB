@@ -276,6 +276,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(IsBrowserView));
             OnPropertyChanged(nameof(IsEmptyView));
             OnPropertyChanged(nameof(IsBrowserChromeVisible));
+            OnPropertyChanged(nameof(IsWorkspaceTab));
             OnPropertyChanged(nameof(SearchAddressText));
             OnPropertyChanged(nameof(SelectedTabItem));
             OnPropertyChanged(nameof(IsCurrentPathFavorited));
@@ -300,6 +301,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             OnPropertyChanged();
         }
     }
+
+    /// <summary>当前标签页是否为知识库（工作空间）界面：知识库专属工具组（WIKI/标签）据此显隐。</summary>
+    public bool IsWorkspaceTab => SelectedTab?.SourceKind == TabSourceKind.Workspace;
 
     public CatalogResult? SelectedCatalogResult
     {
@@ -1513,6 +1517,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             // 标签来源变化（空间↔本地↔远程）→ 左侧栏跟着切到对应类别。
             // 同一标签的来源切换不主动清三类选中（点击场景下视觉已正确），只设目标项。
             if (e.PropertyName == nameof(MountTabViewModel.SourceKind)) SyncSidebarToTab(clearOthers: false);
+            // 标签来源变化 → 知识库专属工具组（WIKI/标签）的可见性跟随
+            if (e.PropertyName == nameof(MountTabViewModel.SourceKind) && SelectedTab == tab)
+                OnPropertyChanged(nameof(IsWorkspaceTab));
             // 路径变化（向上一级/后退/前进/地址栏）→ 工具栏状态与侧栏选中态跟随当前目录
             else if (e.PropertyName == nameof(MountTabViewModel.CurrentPath)) OnTabPathChanged();
         };

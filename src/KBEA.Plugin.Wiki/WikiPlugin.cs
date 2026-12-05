@@ -37,6 +37,8 @@ public sealed class WikiPlugin : IPluginEntryPoint, IToolbarContribution
             new ToolbarGroupVm
             {
                 Title = "知识 WIKI",
+                // 仅知识库界面显示：本地/远程位置没有 catalog 元数据
+                WorkspaceOnly = true,
                 Buttons =
                 [
                     new ToolbarButtonVm
