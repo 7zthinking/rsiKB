@@ -547,7 +547,7 @@
                                             <Setter Property="ToolTip" Value="Git 状态：新增 / 已修改 / 已删除 / 重命名 / 冲突 / 忽略" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding GitState}" Value="冲突">
-                                                    <Setter Property="Foreground" Value="#E05252" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
                                                     <Setter Property="FontWeight" Value="Bold" />
                                                     <Setter Property="ToolTip" Value="该文件存在合并冲突，选中后点击「⚖ 版本比对」解决" />
                                                 </DataTrigger>

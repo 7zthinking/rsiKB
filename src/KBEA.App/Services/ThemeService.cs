@@ -4,6 +4,16 @@ using KBEA.App.Branding;
 
 namespace KBEA.App.Services;
 
+/// <summary>
+/// 主题服务：切换 <c>Themes/{Light,Dark,HighContrast}.xaml</c> 色板字典。
+///
+/// 机制：App.xaml 的 MergedDictionaries 第 0 项是色板字典，本类只替换它的 Source，
+/// 控件样式（Styles/Controls.xaml）通过 DynamicResource 跟随，无需重新加载。
+///
+/// 历史上这里是逐个替换 Application.Current.Resources[key]（13 个 brush 硬替换），
+/// 导致三个限制：加不了第三套主题、颜色定义散在 C# 而非 XAML、branding 覆盖与内置色耦合。
+/// 改为字典后新增主题只需多一个 xaml 文件。
+/// </summary>
 public static class ThemeService
 {
     /// <summary>主题切换后触发（图标等在加载时固化颜色的元素据此刷新）。</summary>
@@ -14,39 +24,65 @@ public static class ThemeService
     private static readonly (string Light, string Dark) AccentSoft = ("#FFEFC49B", "#FF7A4A22");
     private static readonly (string Light, string Dark) Success = ("#FF14804A", "#FF57C98B");
     private static readonly (string Light, string Dark) Warning = ("#FFB54708", "#FFFFC766");
-    private static readonly (string Light, string Dark) WarningSoft = ("#FFFCE9D6", "#FF5A3B12");
+
+    /// <summary>受 branding 覆盖的语义键。发行方只能改这几个——焦点色与
+    /// 强调底上的前景色（OnAccentBrush）刻意排除：无障碍达标是硬要求，
+    /// 不允许发行方配色把它们调没。</summary>
+    private static readonly string[] BrandableKeys =
+        { "AccentBrush", "AccentSoftBrush", "SuccessBrush", "WarningBrush" };
+
+    /// <summary>支持的主题名（大小写不敏感）。</summary>
+    public static bool IsKnownTheme(string theme) =>
+        theme.Equals("Light", StringComparison.OrdinalIgnoreCase)
+        || theme.Equals("Dark", StringComparison.OrdinalIgnoreCase)
+        || theme.Equals("HighContrast", StringComparison.OrdinalIgnoreCase);
 
     public static void Apply(string theme)
     {
         var dark = theme.Equals("Dark", StringComparison.OrdinalIgnoreCase);
+        var highContrast = theme.Equals("HighContrast", StringComparison.OrdinalIgnoreCase);
         var branding = BrandingLoader.Current;
 
-        Set("WindowBackground", dark ? "#FF15191F" : "#FFF5F7FA");
-        Set("PanelBackground", dark ? "#FF1C222B" : "#FFFFFFFF");
-        Set("SidebarBackground", dark ? "#FF181D25" : "#FFF0F3F7");
-        Set("CardBackground", dark ? "#FF232A35" : "#FFFFFFFF");
-        Set("TextBrush", dark ? "#FFF1F4F8" : "#FF1D2733");
-        Set("SecondaryTextBrush", dark ? "#FF9AA7B7" : "#FF667585");
-        Set("BorderBrush", dark ? "#FF343E4C" : "#FFDDE3EA");
-        // 强调色系：branding 指定则用发行方的，亮/暗主题共用同一色
-        Set("AccentBrush", Pick(branding.Accent, dark ? Accent.Dark : Accent.Light));
-        // 键盘焦点框：AccentBrush 在亮色主题下对浅底只有 2.62-2.92:1，不达 WCAG 非文本对比 3:1，
-        // 故单独压深（亮 #B94E12 = 4.53-5.05:1）。暗色沿用 Accent（7.67:1 已达标）。
-        // 不走 branding：焦点可见性是无障碍硬要求，不允许发行方配色把它调没。
-        Set("FocusBrush", dark ? Accent.Dark : "#FFB94E12");
-        // 选中态要明显深于悬浮态（HoverBrush），避免被误认成鼠标悬浮高亮
-        Set("AccentSoftBrush", Pick(branding.AccentSoft, dark ? AccentSoft.Dark : AccentSoft.Light));
-        // 悬浮态要比面板底色明显深一档才看得出（此前浅色 #F0F4F9 在白底上几乎不可见）
-        Set("HoverBrush", dark ? "#FF2B3542" : "#FFE2E9F2");
-        Set("SuccessBrush", Pick(branding.Success, dark ? Success.Dark : Success.Light));
-        Set("WarningBrush", Pick(branding.Warning, dark ? Warning.Dark : Warning.Light));
-        // 警告底色（离线徽标等）：浅色主题用极浅橙，深色主题用深橙压暗
-        Set("WarningSoftBrush", dark ? WarningSoft.Dark : WarningSoft.Light);
+        SwitchPalette(highContrast ? "HighContrast" : dark ? "Dark" : "Light");
+
+        // branding 覆盖必须在换字典之后：写 Application.Current.Resources[key] 会
+        // 遮蔽字典里的同名键，换字典前写会被新字典覆盖掉。
+        // HighContrast 下不应用 branding——高对比主题的色值是按 AAA 7:1 精算的，
+        // 发行方配色会破坏它。
+        if (!highContrast)
+        {
+            Override("AccentBrush", Pick(branding.Accent, dark ? Accent.Dark : Accent.Light));
+            Override("AccentSoftBrush", Pick(branding.AccentSoft, dark ? AccentSoft.Dark : AccentSoft.Light));
+            Override("SuccessBrush", Pick(branding.Success, dark ? Success.Dark : Success.Light));
+            Override("WarningBrush", Pick(branding.Warning, dark ? Warning.Dark : Warning.Light));
+        }
+
         ThemeChanged?.Invoke();
+    }
+
+    /// <summary>替换 MergedDictionaries 第 0 项（色板字典）的 Source。</summary>
+    private static void SwitchPalette(string themeName)
+    {
+        var merged = Application.Current?.Resources?.MergedDictionaries;
+        if (merged is null || merged.Count == 0) return;
+
+        // 程序集名是 KBEA（csproj 的 AssemblyName），不是 KBEA.App（那是 RootNamespace）——
+        // pack URI 用错程序集名会在 set_Source 抛异常，且只在运行时暴露，编译期无警告。
+        var uri = new Uri($"pack://application:,,,/KBEA;component/Themes/{themeName}.xaml", UriKind.Absolute);
+        merged[0] = new ResourceDictionary { Source = uri };
+
+        // 换字典后上一轮 branding 写进 Resources 的覆盖值仍会遮蔽新字典，必须清掉，
+        // 否则从「带 branding 的 Light」切到「不带 branding 的 Dark」会残留旧品牌色。
+        foreach (var key in BrandableKeys)
+        {
+            if (Application.Current?.Resources is { } resources && resources.Contains(key))
+                resources.Remove(key);
+        }
     }
 
     /// <summary>取发行方指定的颜色；没指定或写坏了用内置配色。</summary>
     private static string Pick(string? configured, string fallback) => BrandingColor.Pick(configured, fallback);
 
-    private static void Set(string key, string color) => Application.Current.Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+    private static void Override(string key, string color) =>
+        Application.Current.Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
 }

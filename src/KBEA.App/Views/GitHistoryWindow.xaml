@@ -39,7 +39,7 @@
                                     <Setter Property="VerticalAlignment" Value="Center" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding State}" Value="冲突">
-                                            <Setter Property="Foreground" Value="#E05252" />
+                                            <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
                                             <Setter Property="FontWeight" Value="Bold" />
                                         </DataTrigger>
                                     </Style.Triggers>

@@ -9,17 +9,17 @@
             <Setter Property="Padding" Value="6,1" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding LeftKind}" Value="Deleted">
-                    <Setter Property="Background" Value="#48E05252" />
+                    <Setter Property="Background" Value="{DynamicResource DiffRemoveBackground}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding LeftKind}" Value="Imaginary">
-                    <Setter Property="Background" Value="#22FFFFFF" />
+                    <Setter Property="Background" Value="{DynamicResource DiffNeutralBackground}" />
                 </DataTrigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
                         <Condition Binding="{Binding LeftKind}" Value="Deleted" />
                         <Condition Binding="{Binding RightKind}" Value="Inserted" />
                     </MultiDataTrigger.Conditions>
-                    <Setter Property="Background" Value="#59D9A13B" />
+                    <Setter Property="Background" Value="{DynamicResource DiffChangeBackground}" />
                 </MultiDataTrigger>
             </Style.Triggers>
         </Style>
@@ -27,17 +27,17 @@
             <Setter Property="Padding" Value="6,1" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding RightKind}" Value="Inserted">
-                    <Setter Property="Background" Value="#484CAF7D" />
+                    <Setter Property="Background" Value="{DynamicResource DiffAddBackground}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding RightKind}" Value="Imaginary">
-                    <Setter Property="Background" Value="#22FFFFFF" />
+                    <Setter Property="Background" Value="{DynamicResource DiffNeutralBackground}" />
                 </DataTrigger>
                 <MultiDataTrigger>
                     <MultiDataTrigger.Conditions>
                         <Condition Binding="{Binding LeftKind}" Value="Deleted" />
                         <Condition Binding="{Binding RightKind}" Value="Inserted" />
                     </MultiDataTrigger.Conditions>
-                    <Setter Property="Background" Value="#59D9A13B" />
+                    <Setter Property="Background" Value="{DynamicResource DiffChangeBackground}" />
                 </MultiDataTrigger>
             </Style.Triggers>
         </Style>

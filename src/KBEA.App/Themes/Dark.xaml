@@ -1,0 +1,51 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 暗色主题色板。键集合必须与 Light.xaml 完全一致，缺一个会导致 DynamicResource
+         静默回退（表现为「某个控件颜色没跟着换主题」）。 -->
+
+    <!-- 表面 -->
+    <SolidColorBrush x:Key="WindowBackground" Color="#FF15191F" />
+    <SolidColorBrush x:Key="PanelBackground" Color="#FF1C222B" />
+    <SolidColorBrush x:Key="SidebarBackground" Color="#FF181D25" />
+    <SolidColorBrush x:Key="CardBackground" Color="#FF232A35" />
+
+    <!-- 文本 -->
+    <SolidColorBrush x:Key="TextBrush" Color="#FFF1F4F8" />
+    <SolidColorBrush x:Key="SecondaryTextBrush" Color="#FF9AA7B7" />
+
+    <!-- 描边与交互态 -->
+    <SolidColorBrush x:Key="BorderBrush" Color="#FF343E4C" />
+    <SolidColorBrush x:Key="HoverBrush" Color="#FF2B3542" />
+
+    <!-- 强调色 -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#FFFF9B55" />
+    <!-- 选中态要明显深于悬浮态（HoverBrush），避免被误认成鼠标悬浮高亮 -->
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#FF7A4A22" />
+
+    <!-- 暗色下强调底改配深色字：#FF9B55 上浅字 #F1F4F8 只有 1.89:1（FAIL），
+         配深字 #1C222B = 7.67:1。故暗色主题 AccentStrongBrush 不压暗（压暗反而更看不清），
+         只把前景换成深色——这是亮/暗两套主题唯一不对称的地方。 -->
+    <SolidColorBrush x:Key="AccentStrongBrush" Color="#FFFF9B55" />
+    <SolidColorBrush x:Key="OnAccentBrush" Color="#FF1C222B" />
+    <!-- 主按钮悬浮/按下态：暗色下逐级提亮，深字 7.67 → 9.06 → 10.59 -->
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#FFFFB27A" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#FFFFC79C" />
+    <SolidColorBrush x:Key="AccentBorderHoverBrush" Color="#FFFFB27A" />
+
+    <!-- 焦点框：暗色下 AccentBrush 已达 7.67:1，无需另设压暗版本 -->
+    <SolidColorBrush x:Key="FocusBrush" Color="#FFFF9B55" />
+
+    <!-- 语义色 -->
+    <SolidColorBrush x:Key="SuccessBrush" Color="#FF57C98B" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#FFFFC766" />
+    <!-- 警告底色（离线徽标等）：深色主题用深橙压暗 -->
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="#FF5A3B12" />
+    <!-- 亮色的 #E05252 在暗底上只有 3.78-4.19:1，提到 #FF6B6B（5.20-5.76:1） -->
+    <SolidColorBrush x:Key="DangerBrush" Color="#FFFF6B6B" />
+
+    <!-- 冲突对比视图：半透明色叠在暗面板上后与正文对比 7.29-10.32:1，达标 -->
+    <SolidColorBrush x:Key="DiffAddBackground" Color="#484CAF7D" />
+    <SolidColorBrush x:Key="DiffRemoveBackground" Color="#48E05252" />
+    <SolidColorBrush x:Key="DiffNeutralBackground" Color="#22FFFFFF" />
+    <SolidColorBrush x:Key="DiffChangeBackground" Color="#59D9A13B" />
+</ResourceDictionary>

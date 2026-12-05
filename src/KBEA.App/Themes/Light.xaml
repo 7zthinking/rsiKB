@@ -1,0 +1,57 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 亮色主题色板。纯色值，不含任何控件样式——样式统一在 Styles/Controls.xaml。
+         运行时由 ThemeService 替换 MergedDictionaries 的 Source 切换整套色板，
+         控件样式通过 DynamicResource 跟随，无需重新加载。
+
+         约定：每套主题必须提供全部语义键，缺一个会导致 DynamicResource 静默回退到
+         继承值（表现为「某个控件颜色没跟着换主题」，很难排查）。 -->
+
+    <!-- 表面 -->
+    <SolidColorBrush x:Key="WindowBackground" Color="#FFF5F7FA" />
+    <SolidColorBrush x:Key="PanelBackground" Color="#FFFFFFFF" />
+    <SolidColorBrush x:Key="SidebarBackground" Color="#FFF0F3F7" />
+    <SolidColorBrush x:Key="CardBackground" Color="#FFFFFFFF" />
+
+    <!-- 文本 -->
+    <SolidColorBrush x:Key="TextBrush" Color="#FF1D2733" />
+    <SolidColorBrush x:Key="SecondaryTextBrush" Color="#FF667585" />
+
+    <!-- 描边与交互态 -->
+    <SolidColorBrush x:Key="BorderBrush" Color="#FFDDE3EA" />
+    <SolidColorBrush x:Key="HoverBrush" Color="#FFE2E9F2" />
+
+    <!-- 强调色：品牌主色，用于选中态、链接、图标高亮等非文字承载场景 -->
+    <SolidColorBrush x:Key="AccentBrush" Color="#FFE87924" />
+    <SolidColorBrush x:Key="AccentSoftBrush" Color="#FFEFC49B" />
+
+    <!-- 承载白字的强调底色：AccentBrush #E87924 上白字只有 2.92:1（WCAG AA 要求 4.5:1），
+         故主按钮等「强调底 + 白字」场景必须用这个压暗版本（#B94E12 上白字 = 5.05:1）。
+         AccentBrush 本身保持品牌原色不动，避免影响选中高亮等非文字场景的观感。 -->
+    <SolidColorBrush x:Key="AccentStrongBrush" Color="#FFB94E12" />
+    <!-- 强调底上的前景色（主按钮文字）。亮色主题用白字。 -->
+    <SolidColorBrush x:Key="OnAccentBrush" Color="#FFFFFFFF" />
+    <!-- 主按钮悬浮/按下态：逐级压深，每级都保持白字 >=4.5:1（5.05 → 6.05 → 7.67）。
+         原内联色 #FFD9661B 悬浮态白字只有 3.05:1，且比常态更亮，视觉上不像「按下」。 -->
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="#FFA8430D" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="#FF8F380A" />
+    <!-- 普通按钮悬浮时的描边色：原内联 #FFF0B78E 对白底只有 1.77:1，低于非文本对比 3:1，
+         几乎看不出按钮被悬浮。压深到 4.58:1。 -->
+    <SolidColorBrush x:Key="AccentBorderHoverBrush" Color="#FFC0561A" />
+
+    <!-- 键盘焦点框：对白/浅灰底需 >= 3:1（非文本对比）。AccentBrush 只有 2.62-2.92:1，
+         故单独压深到 4.53-5.05:1。焦点可见性是无障碍硬要求。 -->
+    <SolidColorBrush x:Key="FocusBrush" Color="#FFB94E12" />
+
+    <!-- 语义色 -->
+    <SolidColorBrush x:Key="SuccessBrush" Color="#FF14804A" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#FFB54708" />
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="#FFFCE9D6" />
+    <SolidColorBrush x:Key="DangerBrush" Color="#FFE05252" />
+
+    <!-- 冲突对比视图的增删行底色（半透明，叠在面板底色上） -->
+    <SolidColorBrush x:Key="DiffAddBackground" Color="#484CAF7D" />
+    <SolidColorBrush x:Key="DiffRemoveBackground" Color="#48E05252" />
+    <SolidColorBrush x:Key="DiffNeutralBackground" Color="#22FFFFFF" />
+    <SolidColorBrush x:Key="DiffChangeBackground" Color="#59D9A13B" />
+</ResourceDictionary>
