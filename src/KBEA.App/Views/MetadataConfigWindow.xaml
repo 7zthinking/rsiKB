@@ -34,8 +34,7 @@
         </Border>
 
         <!-- 主体：整体概览 + 各库各层各插件明细 -->
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="18,12">
-            <StackPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="18,12">            <StackPanel>
                 <!-- 整体情况 -->
                 <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="1" CornerRadius="5" Padding="16,14" Margin="0,0,0,12">
@@ -52,26 +51,5 @@
                            Foreground="{DynamicResource SecondaryTextBrush}" Text="还没有知识库。请先在左侧创建一个知识库。" />
             </StackPanel>
         </ScrollViewer>
-
-        <!-- 底部：定时计划 -->
-        <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0"
-                Background="{DynamicResource PanelBackground}" Padding="18,10">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="定时计划" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
-                <ComboBox x:Name="ScheduleSpaceBox" Width="200" HorizontalAlignment="Left" SelectionChanged="ScheduleSpaceBox_SelectionChanged" />
-                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                    <TextBlock Text="每" VerticalAlignment="Center" Margin="0,0,6,0" />
-                    <TextBox x:Name="IntervalBox" Width="56" Text="24" VerticalAlignment="Center" />
-                    <TextBlock Text="小时执行" VerticalAlignment="Center" Margin="6,0,14,0" />
-                    <ComboBox x:Name="ScheduleLevelBox" Width="110" SelectedIndex="0" />
-                    <Button Content="添加计划" Style="{StaticResource ToolbarButton}" Margin="8,0,0,0" Click="AddSchedule_Click" />
-                </StackPanel>
-            </Grid>
-        </Border>
     </Grid>
 </Window>

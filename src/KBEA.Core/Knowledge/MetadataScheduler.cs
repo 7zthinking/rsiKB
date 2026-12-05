@@ -151,7 +151,11 @@ public sealed class MetadataScheduler
         return executed;
     }
 
-    /// <summary>检查所有空间的定时计划，把到期的计划转成任务入队。</summary>
+    /// <summary>
+    /// 检查所有空间的定时计划，把到期的计划转成任务入队。
+    /// 每个库只有一个计划（默认自动执行）：首次执行等待「开始时间」到期，
+    /// 之后按「距上次执行 ≥ 间隔小时」滚动触发。
+    /// </summary>
     public int TriggerDueSchedules()
     {
         var triggered = 0;
@@ -159,40 +163,41 @@ public sealed class MetadataScheduler
         {
             var planStore = new MetadataPlanStore(space.Path);
             var plan = planStore.Load();
-            if (plan.Schedules.Count == 0) continue;
-
+            plan.EnsureSchedule();
+            var schedule = plan.Schedule;
             var changed = false;
-            foreach (var schedule in plan.Schedules)
+
+            if (schedule.Enabled && schedule.IntervalHours > 0)
             {
-                if (!schedule.Enabled) continue;
-                if (schedule.IntervalHours <= 0) continue;
-
-                var level = plan.Find(schedule.Level);
-                if (level is null || !level.Enabled) continue;
-
+                var now = DateTimeOffset.Now;
                 var due = schedule.LastRunAt is null
-                    ? true
-                    : DateTimeOffset.Now - schedule.LastRunAt.Value >= TimeSpan.FromHours(schedule.IntervalHours);
+                    ? now >= schedule.TodayStart(now)
+                    : now - schedule.LastRunAt.Value >= TimeSpan.FromHours(schedule.IntervalHours);
 
-                if (!due) continue;
-
-                // 已有同层任务在跑则跳过，避免堆积
-                if (_jobs.HasActiveJob(space.Path)) continue;
-
-                schedule.LastRunAt = DateTimeOffset.Now;
-                schedule.NextRunAt = schedule.LastRunAt.Value.AddHours(schedule.IntervalHours);
-                changed = true;
-                triggered++;
-
-                _jobs.Enqueue(new MetadataJob
+                // 已有任务在跑则跳过，避免堆积
+                if (due && !_jobs.HasActiveJob(space.Path))
                 {
-                    SpacePath = space.Path,
-                    SpaceName = space.Name,
-                    Kind = MetadataLevelMapping.ToJobKind(schedule.Level),
-                    Trigger = "schedule",
-                    ScheduleId = schedule.Id,
-                    Stage = "等待 Worker 领取"
-                });
+                    schedule.LastRunAt = now;
+                    schedule.NextRunAt = schedule.LastRunAt.Value.AddHours(schedule.IntervalHours);
+                    changed = true;
+                    triggered++;
+
+                    // 依次入队计划中启用的层级（基础 → 类型 → 专题）
+                    var levels = new[] { MetadataLevel.Basic, MetadataLevel.Type, MetadataLevel.Semantic };
+                    foreach (var level in levels)
+                    {
+                        if (plan.Find(level) is not { Enabled: true }) continue;
+                        _jobs.Enqueue(new MetadataJob
+                        {
+                            SpacePath = space.Path,
+                            SpaceName = space.Name,
+                            Kind = MetadataLevelMapping.ToJobKind(level),
+                            Trigger = "schedule",
+                            ScheduleId = schedule.Id,
+                            Stage = "等待 Worker 领取"
+                        });
+                    }
+                }
             }
 
             if (changed) planStore.Save(plan);
@@ -211,8 +216,9 @@ public sealed class MetadataScheduler
             level.LastRunAt = DateTimeOffset.Now;
             level.LastResult = succeeded ? message : $"失败：{message}";
 
-            foreach (var schedule in plan.Schedules.Where(s => s.Id == job.ScheduleId))
-                schedule.LastRunAt = DateTimeOffset.Now;
+            plan.EnsureSchedule();
+            if (job.ScheduleId is null || job.ScheduleId == plan.Schedule.Id)
+                plan.Schedule.LastRunAt = DateTimeOffset.Now;
 
             planStore.Save(plan);
         }

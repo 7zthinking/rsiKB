@@ -397,13 +397,15 @@ public sealed class MetadataPlanStore
         }
     }
 
-    /// <summary>默认计划：基础层常开，类型层按已注册插件判断，专题层默认关闭（等模型就绪）。</summary>
+    /// <summary>默认计划：基础层常开，类型层按已注册插件判断，专题层默认关闭（等模型就绪）；
+    /// 默认带一个自动执行计划（每 24 小时，02:00 开始）。</summary>
     public static MetadataPlan CreateDefault(string spacePath)
     {
         var plan = new MetadataPlan { SpacePath = spacePath };
         plan.GetOrAdd(MetadataLevel.Basic).Enabled = true;
         plan.GetOrAdd(MetadataLevel.Type).Enabled = true;
         plan.GetOrAdd(MetadataLevel.Semantic).Enabled = false;
+        plan.EnsureSchedule();
         return plan;
     }
 }

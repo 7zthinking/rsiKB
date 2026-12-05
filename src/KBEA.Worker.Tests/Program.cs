@@ -102,15 +102,20 @@ Console.WriteLine("== 6. 校验定时计划触发");
 var planStore = new MetadataPlanStore(root);
 var schedulePlan = planStore.Load();
 schedulePlan.GetOrAdd(MetadataLevel.Basic).Enabled = true;
-schedulePlan.Schedules.Add(new MetadataSchedule { Level = MetadataLevel.Basic, IntervalHours = 24, Enabled = true });
+schedulePlan.EnsureSchedule();
+schedulePlan.Schedule.Enabled = true;
+schedulePlan.Schedule.IntervalHours = 24;
+schedulePlan.Schedule.StartTime = "00:00"; // 已过开始时间 → 首次执行立即到期
+schedulePlan.Schedule.LastRunAt = null;
 planStore.Save(schedulePlan);
 
 var triggered = scheduler.TriggerDueSchedules();
-Check("到期的计划应触发 1 个任务", triggered == 1, $"实际 {triggered}");
-Check("触发后应有新的排队任务", jobs.List(root).Count == 3, $"实际 {jobs.List(root).Count}");
+Check("到期的计划应触发 1 个计划", triggered == 1, $"实际 {triggered}");
+// 计划按启用层级入队（基础+类型，专题默认关闭）：2 个既有任务 + 2 个计划任务
+Check("触发后应有新的排队任务", jobs.List(root).Count == 4, $"实际 {jobs.List(root).Count}");
 
 var reloaded = planStore.Load();
-Check("计划应记录下次执行时间", reloaded.Schedules[0].NextRunAt is not null);
+Check("计划应记录下次执行时间", reloaded.Schedule.NextRunAt is not null);
 
 Console.WriteLine("== 7. 校验中断任务恢复");
 var stale = jobs.Enqueue(new MetadataJob { SpacePath = root, SpaceName = "测试库", Kind = MetadataJobKind.Basic, Trigger = "test" });

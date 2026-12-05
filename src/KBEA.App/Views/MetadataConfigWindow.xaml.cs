@@ -27,11 +27,6 @@ public partial class MetadataConfigWindow : Window
         _spaces = spaces;
         InitializeComponent();
 
-        ScheduleLevelBox.ItemsSource = new[] { "基础层", "类型层", "专题层" };
-        ScheduleLevelBox.SelectedIndex = 0;
-        ScheduleSpaceBox.ItemsSource = _spaces.Select(s => s.Name).ToList();
-        if (_spaces.Count > 0) ScheduleSpaceBox.SelectedIndex = 0;
-
         _timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         _timer.Tick += (_, _) => RefreshPanels();
         _timer.Start();
@@ -171,33 +166,8 @@ public partial class MetadataConfigWindow : Window
             stack.Children.Add(BuildLevelRow(space, level, job));
         }
 
-        // 该库的定时计划
-        var planStore = new MetadataPlanStore(space.Path);
-        var plan = planStore.Load();
-        if (plan.Schedules.Count > 0)
-        {
-            var schedulePanel = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
-            schedulePanel.Children.Add(new TextBlock
-            {
-                Text = "定时计划",
-                FontWeight = FontWeights.SemiBold,
-                FontSize = 12,
-                Margin = new Thickness(0, 0, 0, 4)
-            });
-            foreach (var schedule in plan.Schedules)
-            {
-                schedulePanel.Children.Add(new TextBlock
-                {
-                    Text = $"· {MetadataLevelMapping.DisplayName(schedule.Level)} · 每 {schedule.IntervalHours} 小时 · " +
-                           $"{(schedule.LastRunAt is null ? "尚未执行" : $"上次 {schedule.LastRunAt.Value:MM-dd HH:mm}")}" +
-                           $"{(schedule.Enabled ? "" : "（已停用）")}",
-                    FontSize = 12,
-                    Foreground = (Brush)FindResource("SecondaryTextBrush"),
-                    Margin = new Thickness(10, 0, 0, 2)
-                });
-            }
-            stack.Children.Add(schedulePanel);
-        }
+        // 自动执行计划：每个库默认一个（无需手动添加），可调执行周期与开始时间
+        stack.Children.Add(BuildScheduleEditor(space));
 
         return card;
     }
@@ -419,43 +389,100 @@ public partial class MetadataConfigWindow : Window
         RefreshPanels();
     }
 
-    private void ScheduleSpaceBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    /// <summary>
+    /// 自动执行计划编辑行：默认一个计划自动执行，可调执行周期（每小时/5小时/24小时）
+    /// 与开始时间（首次执行时刻，之后按周期滚动）。
+    /// </summary>
+    private FrameworkElement BuildScheduleEditor(SpaceDefinition space)
     {
-        // 切换知识库时刷新计划显示
-        RefreshPanels();
-    }
-
-    private void AddSchedule_Click(object sender, RoutedEventArgs e)
-    {
-        if (ScheduleSpaceBox.SelectedIndex < 0 || _spaces.Count == 0) return;
-        var space = _spaces[ScheduleSpaceBox.SelectedIndex];
-
-        if (!int.TryParse(IntervalBox.Text, out var hours) || hours <= 0)
-        {
-            MessageBox.Show(this, "间隔必须是大于 0 的整数小时。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        var level = ScheduleLevelBox.SelectedIndex switch
-        {
-            1 => MetadataLevel.Type,
-            2 => MetadataLevel.Semantic,
-            _ => MetadataLevel.Basic
-        };
-
         var planStore = new MetadataPlanStore(space.Path);
         var plan = planStore.Load();
-        plan.GetOrAdd(level).Enabled = true;
-        plan.Schedules.Add(new MetadataSchedule
-        {
-            Level = level,
-            IntervalHours = hours,
-            Enabled = true,
-            Description = $"每 {hours} 小时执行{MetadataLevelMapping.DisplayName(level)}"
-        });
-        planStore.Save(plan);
+        plan.EnsureSchedule();
+        var schedule = plan.Schedule;
 
-        RefreshPanels();
-        StatusChanged?.Invoke(this, $"已为“{space.Name}”添加{MetadataLevelMapping.DisplayName(level)}定时计划（每 {hours} 小时）。");
+        var panel = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "自动执行",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 0, 4)
+        });
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        panel.Children.Add(row);
+
+        // 执行周期预设：每小时 / 每 5 小时 / 每 24 小时
+        var intervalBox = new ComboBox { Width = 110, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
+        var presets = new (string Label, int Hours)[] { ("每小时", 1), ("每 5 小时", 5), ("每 24 小时", 24) };
+        intervalBox.ItemsSource = presets.Select(p => p.Label).ToList();
+        var presetIndex = Array.FindIndex(presets, p => p.Hours == schedule.IntervalHours);
+        if (presetIndex >= 0) intervalBox.SelectedIndex = presetIndex;
+        else
+        {
+            intervalBox.Items.Add($"每 {schedule.IntervalHours} 小时");
+            intervalBox.SelectedIndex = presets.Length;
+        }
+        row.Children.Add(intervalBox);
+
+        row.Children.Add(new TextBlock
+        {
+            Text = "开始时间",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 6, 0),
+            FontSize = 12,
+            Foreground = (Brush)FindResource("SecondaryTextBrush")
+        });
+        var startBox = new TextBox { Width = 56, Text = schedule.StartTime, VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
+        row.Children.Add(startBox);
+
+        var save = new Button
+        {
+            Content = "保存",
+            Style = (Style)FindResource("ToolbarButton"),
+            Margin = new Thickness(10, 0, 0, 0)
+        };
+        row.Children.Add(save);
+
+        // 状态行：上次/下次执行时间
+        var status = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = (Brush)FindResource("SecondaryTextBrush"),
+            Margin = new Thickness(0, 5, 0, 0),
+            Text = DescribeScheduleState(schedule)
+        };
+        panel.Children.Add(status);
+
+        save.Click += (_, _) =>
+        {
+            var text = startBox.Text.Trim();
+            if (!TimeSpan.TryParseExact(text, "hh\\:mm", System.Globalization.CultureInfo.InvariantCulture, out var start)
+                || start < TimeSpan.Zero || start >= TimeSpan.FromDays(1))
+            {
+                MessageBox.Show(this, "开始时间格式应为 HH:mm，例如 02:00。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            schedule.StartTime = text;
+            schedule.IntervalHours = intervalBox.SelectedIndex >= 0 && intervalBox.SelectedIndex < presets.Length
+                ? presets[intervalBox.SelectedIndex].Hours
+                : schedule.IntervalHours;
+            planStore.Save(plan);
+            status.Text = DescribeScheduleState(schedule);
+            StatusChanged?.Invoke(this, $"已保存“{space.Name}”的自动执行计划：{intervalBox.Text}，{schedule.StartTime} 开始。");
+        };
+
+        return panel;
+    }
+
+    /// <summary>计划的执行状态描述（上次/下次执行时间）。</summary>
+    private static string DescribeScheduleState(MetadataSchedule schedule)
+    {
+        if (!schedule.Enabled) return "已停用";
+        var last = schedule.LastRunAt is null ? "尚未执行" : $"上次 {schedule.LastRunAt.Value:MM-dd HH:mm}";
+        var next = schedule.LastRunAt is null
+            ? $"首次 {DateTime.Today + (schedule.ParseStartTime() ?? new TimeSpan(2, 0, 0)):MM-dd HH:mm}"
+            : $"下次 {schedule.NextRunAt:MM-dd HH:mm}";
+        return $"{last} · {next}";
     }
 }

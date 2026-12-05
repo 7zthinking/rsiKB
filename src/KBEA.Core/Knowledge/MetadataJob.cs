@@ -120,8 +120,16 @@ public sealed class MetadataPlan
     /// <summary>各层级的启用状态与插件白名单。</summary>
     public List<MetadataLevelPlan> Levels { get; set; } = [];
 
-    /// <summary>定时调度计划。</summary>
-    public List<MetadataSchedule> Schedules { get; set; } = [];
+    /// <summary>定时调度计划（每个知识库一个，默认自动执行）。</summary>
+    public MetadataSchedule Schedule { get; set; } = new();
+
+    /// <summary>
+    /// 确保存在默认的自动执行计划（旧版 plan 是列表结构，迁移后收敛为单个）。
+    /// </summary>
+    public void EnsureSchedule()
+    {
+        if (Schedule is null) Schedule = new MetadataSchedule();
+    }
 
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.Now;
 
@@ -161,23 +169,20 @@ public sealed class MetadataLevelPlan
     public int FileCount { get; set; }
 }
 
-/// <summary>定时调度计划。</summary>
+/// <summary>定时调度计划：每个知识库一个，默认自动执行（周期可选 1/5/24 小时 + 开始时间）。</summary>
 public sealed class MetadataSchedule
 {
     /// <summary>计划 id。</summary>
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
 
-    /// <summary>所属层级。</summary>
-    public MetadataLevel Level { get; set; } = MetadataLevel.Basic;
-
     /// <summary>是否启用。</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>
-    /// 触发间隔（小时）。Worker 按"距上次执行时间 ≥ 间隔"来判断到期。
-    /// 24 表示每天一次，168 表示每周一次。
-    /// </summary>
+    /// <summary>触发间隔（小时）。Worker 按「距上次执行时间 ≥ 间隔」判断到期；1/5/24 为常用预设。</summary>
     public int IntervalHours { get; set; } = 24;
+
+    /// <summary>开始时间（HH:mm）：首次执行在该时刻触发，之后按间隔滚动。</summary>
+    public string StartTime { get; set; } = "02:00";
 
     /// <summary>上次执行时间。</summary>
     public DateTimeOffset? LastRunAt { get; set; }
@@ -186,7 +191,23 @@ public sealed class MetadataSchedule
     public DateTimeOffset? NextRunAt { get; set; }
 
     /// <summary>计划说明。</summary>
-    public string Description { get; set; } = string.Empty;
+    public string Description { get; set; } = "自动执行";
+
+    /// <summary>解析开始时间；格式非法时返回 null。</summary>
+    public TimeSpan? ParseStartTime()
+    {
+        if (string.IsNullOrWhiteSpace(StartTime)) return null;
+        return TimeSpan.TryParseExact(StartTime.Trim(), "hh\\:mm", System.Globalization.CultureInfo.InvariantCulture, out var time)
+            ? time
+            : null;
+    }
+
+    /// <summary>今天的开始时刻（HH:mm 对应当天日期）；调度器据此判断首次执行是否到期。</summary>
+    public DateTimeOffset TodayStart(DateTimeOffset now)
+    {
+        var time = ParseStartTime() ?? new TimeSpan(2, 0, 0);
+        return now.Date + time;
+    }
 }
 
 /// <summary>单个插件在一次任务中的执行进度。</summary>
