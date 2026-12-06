@@ -29,7 +29,7 @@ public partial class PluginsPanel : UserControl
     /// <summary>
     /// P5 插件管理页：列出已发现的插件（名称/版本/能力/加载状态）+ 启用开关。
     /// 开关变更在「保存设置」时写回各自 plugin.json 的 enabled 字段；禁用/启用需重启后生效
-    /// （插件 ALC 不可热卸载，见 docs/plugin-architecture.md §6）。
+    /// （插件 ALC 不可热卸载，见 src/KBEA.Core/Plugins/PluginLoader.cs 的 PluginLoadContext 注释）。
     /// </summary>
     private FrameworkElement BuildPluginsPanel()
     {

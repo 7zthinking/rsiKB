@@ -3,7 +3,7 @@ using KBEA.Core.Plugins;
 namespace KBEA.Core.Knowledge;
 
 /// <summary>
-/// 知识 WIKI（元数据整理）能力契约（P3 插件化，docs/plugin-architecture.md §5）：
+/// 知识 WIKI（元数据整理）能力契约（P3 插件化，docs/plugin-development-guide.md §5、§6）：
 /// 接口与报告类型留在 Core，Ingest 引擎实现搬进 kbea-plugin-wiki 插件。
 /// Worker 的元数据任务循环（MetadataScheduler）通过 <see cref="WikiOperationsProvider"/> 解析实现；
 /// 插件未加载时返回 null，任务标记失败并提示安装 wiki 插件。

@@ -4,7 +4,7 @@ using KBEA.Core.Plugins;
 namespace KBEA.Plugin.Wiki;
 
 /// <summary>
-/// 知识 WIKI 插件入口（P3，docs/plugin-architecture.md §5）：
+/// 知识 WIKI 插件入口（P3，docs/plugin-development-guide.md §5、§6）：
 /// Init 时把 Ingest 引擎实现注册进 WikiOperationsProvider（Worker 调度器经 IWikiOperations 解析），
 /// 并经 IToolbarContribution 把「知识WIKI」工具栏按钮挂上宿主命令（行为在宿主，入口归插件）。
 /// 插件缺失/被禁用时：Worker 元数据任务标记失败（提示插件未加载），工具栏不再出现知识WIKI 按钮。

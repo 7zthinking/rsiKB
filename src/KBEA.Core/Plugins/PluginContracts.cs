@@ -399,7 +399,7 @@ public sealed class PluginCatalog
     }
 }
 
-// ===== P1 插件宿主契约（docs/plugin-architecture.md §3）=====
+// ===== P1 插件宿主契约（docs/plugin-development-guide.md §3）=====
 
 /// <summary>插件入口：宿主加载程序集后实例化的第一个类型。</summary>
 public interface IPluginEntryPoint
@@ -435,27 +435,27 @@ public interface IPluginHostContext
     /// <summary>
     /// 宿主 Git 命令面（App 内有效；Worker 内为 null）。
     /// Git 插件用它把「拉取更新/保存并上传/历史/比对/远程配置」按钮挂上宿主命令，
-    /// 行为留在宿主（对话框、配置写回），入口归插件（docs/plugin-architecture.md §5）。
+    /// 行为留在宿主（对话框、配置写回），入口归插件（docs/plugin-development-guide.md §5、§6）。
     /// </summary>
     IGitUiCommands? GitUi { get; }
 
     /// <summary>
     /// 宿主 WIKI 命令面（App 内有效；Worker 内为 null）。
-    /// WIKI 插件用它把「知识WIKI」按钮挂上宿主命令，元数据面板窗口留在宿主（docs/plugin-architecture.md §5）。
+    /// WIKI 插件用它把「知识WIKI」按钮挂上宿主命令，元数据面板窗口留在宿主（docs/plugin-development-guide.md §5、§6）。
     /// </summary>
     IWikiUiCommands? WikiUi { get; }
 
     /// <summary>
     /// 宿主归档命令面（App 内有效；Worker 内为 null）。
     /// rsync 归档插件用它把「关键节点」「留档历史」按钮挂上宿主命令，
-    /// 对话框与历史窗口留在宿主（docs/plugin-architecture.md §5）。
+    /// 对话框与历史窗口留在宿主（docs/plugin-development-guide.md §5、§6）。
     /// </summary>
     IArchiveUiCommands? ArchiveUi { get; }
 
     /// <summary>
     /// 宿主标签命令面（App 内有效；Worker 内为 null）。
     /// 标签插件用它把「标签」「标签管理」按钮挂上宿主命令，
-    /// 标签面板窗口与词表编辑留在宿主（docs/plugin-architecture.md §5）。
+    /// 标签面板窗口与词表编辑留在宿主（docs/plugin-development-guide.md §5、§6）。
     /// </summary>
     ITagUiCommands? TagUi { get; }
 
@@ -615,7 +615,7 @@ public enum ToolbarIcon
 /// 工具栏按钮视图模型：插件经 IToolbarContribution 注册。
 /// 插件只定义「约定图标 + 短文字 + 悬停提示 + 命令」；按钮如何排布、
 /// 空间不足时如何降级（图标+文字 → 仅图标 → 首按钮+下拉 → 更多面板），
-/// 全部由宿主框架负责（docs/plugin-architecture.md §4、§7 P7）。
+/// 全部由宿主框架负责（docs/plugin-development-guide.md §4.1）。
 /// </summary>
 public sealed record ToolbarButtonVm
 {
@@ -677,7 +677,7 @@ public interface IToolbarContribution
     IReadOnlyList<ToolbarGroupVm> GetToolbarGroups();
 }
 
-// ===== P4 扩展点（docs/plugin-architecture.md §4）：详情字段 / 预览 / 设置页 =====
+// ===== P4 扩展点（docs/plugin-development-guide.md §4）：详情字段 / 预览 / 设置页 =====
 // 发现方式与 IToolbarContribution 一致：宿主在加载后按 manifest 能力 + 接口实现识别，
 // 插件无需显式注册；Worker 只加载 metadata 能力插件，这些 UI 贡献对 Worker 无意义。
 

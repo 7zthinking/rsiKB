@@ -19,7 +19,7 @@ public enum ToolbarGroupLayout
 }
 
 /// <summary>
-/// 工具栏溢出规划（框架层，docs/plugin-architecture.md §4、§7 P7）：
+/// 工具栏溢出规划（框架层，docs/plugin-development-guide.md §4.1）：
 /// 决定每个工具组用哪一档显示（图标+文字 / 仅图标 / 收起 / 更多面板）。
 ///
 /// 规则：

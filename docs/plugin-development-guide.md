@@ -2,7 +2,7 @@
 
 面向第三方插件开发者。读完本文你将能独立写出一个可被 KBEA 加载、并在工具栏/设置页/详情面板/预览中展现功能的插件。
 
-- **宿主版本**：0.5.0
+- **宿主版本**：以 `Directory.Build.props` 的 `<Version>` 为准（当前 0.7.1）；发版时由 tag 覆盖
 - **契约命名空间**：`KBEA.Core.Plugins`
 - **契约程序集**：`KBEA.Core.dll`（插件直接引用即可）
 - **参考实现**：`src/KBEA.Plugin.Sample`（样例）、`src/KBEA.Plugin.Git`（完整功能插件）
@@ -182,7 +182,7 @@ KBEA 退出
 ```csharp
 public interface IPluginHostContext
 {
-    string HostVersion { get; }              // "0.5.0"
+    string HostVersion { get; }              // 如 "0.7.1"（读程序集，非硬编码）
 
     IMetadataWorkbench Metadata { get; }     // 元数据读写
     ISidebarState   Sidebar { get; }         // 左侧栏状态（只读快照）
@@ -193,8 +193,46 @@ public interface IPluginHostContext
     IWikiUiCommands? WikiUi { get; }         // 宿主 WIKI 命令（Worker 内为 null）
     IArchiveUiCommands? ArchiveUi { get; }   // 宿主归档命令（Worker 内为 null）
     ITagUiCommands? TagUi { get; }           // 宿主标签命令（Worker 内为 null）
+
+    // 默认接口实现：四个命令面任一非 null 即为 true。宿主无需显式实现。
+    bool HasUi => GitUi is not null || WikiUi is not null
+               || ArchiveUi is not null || TagUi is not null;
 }
 ```
+
+### 3.0 判断「宿主有没有 UI」：用 `HasUi`
+
+`HasUi` 是**默认接口成员**，按四个命令面是否非 null 推断。App 内为 `true`，Worker 内为 `false`。
+它存在的理由：插件不必逐个写 `context.GitUi is null` / `context.WikiUi is null`……
+
+```csharp
+public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
+{
+    if (_context?.HasUi != true) return [];   // Worker / 无 UI 宿主
+    var ui = _context!.GitUi!;
+    // …
+}
+```
+
+> ⚠️ **不要用 `Ui is null` 判断有没有 UI。** `Ui` 在 Worker 内是 no-op 而非 null——
+> 往里注册工具栏分组不会报错，但按钮永远不会出现。判断宿主形态请用 `HasUi`。
+>
+> `HasUi` 是默认接口成员，**只能经接口引用访问**：`(IPluginHostContext)host).HasUi`。
+> 直接在实现类实例上写 `host.HasUi` 编译不过（CS1061）。
+
+### 3.0.1 契约里的 `ICommand` 不引入 WPF 依赖
+
+`System.Windows.Input.ICommand` 在 .NET 8 由 **`System.ObjectModel`**（跨平台基础库）提供，
+不在 `PresentationFramework` / `WindowsBase` 里。`KBEA.Core.dll` 的依赖清单只有
+`System.ObjectModel`——**Worker 进程（无 UI、self-contained）引用本契约不会拖进 WPF**。
+
+所以：
+
+- 插件实现 `ICommand` 只需 `System.ObjectModel`，无需引 WPF。
+- 真正需要 WPF 的**只有一处**：`ISettingsContribution` 的 `SettingsPageVm.Content` 要装
+  `FrameworkElement`。那里刻意用 `object` 而非 `FrameworkElement`，把 WPF 挡在 Core 之外。
+  需要构建 WPF 元素的插件自行加 `<FrameworkReference Include="Microsoft.WindowsDesktop.App" />`
+  （`src/KBEA.Plugin.Sample` / `KBEA.Plugin.Tag` 是范例）。
 
 ### 3.1 IMetadataWorkbench（元数据读写）
 
@@ -280,6 +318,10 @@ public sealed record ToolbarGroupVm
 {
     public string Title { get; init; } = string.Empty;              // 分组标题（悬停提示/无障碍名）
     public IReadOnlyList<ToolbarButtonVm> Buttons { get; init; } = [];
+
+    // 仅知识库（工作空间）界面显示。默认 false（所有标签页显示）。
+    // 知识整理类插件（WIKI/标签）设为 true——本地与远程位置没有 catalog 与词表，按钮无意义。
+    public bool WorkspaceOnly { get; init; }
 }
 
 public sealed record ToolbarButtonVm
@@ -288,8 +330,17 @@ public sealed record ToolbarButtonVm
     public string Label { get; init; } = string.Empty;              // 短文字，建议 2-4 字
     public string Tooltip { get; init; } = string.Empty;            // 悬停提示，完整句
     public ICommand? Command { get; init; }                         // 点击动作
+
+    // 右侧小尖头 ▾ 的下拉动作（可选）。非空时宿主渲染为「主按钮 + ▾」：
+    // 主按钮执行 Command，小箭头执行本命令。
+    public ICommand? DropdownCommand { get; init; }
+    public string DropdownTooltip { get; init; } = string.Empty;    // 小尖头悬停提示
 }
 ```
+
+> `WorkspaceOnly` 是**插件工具的作用域声明**，不是宿主开关：
+> 本地文件/远程位置标签页没有 catalog 元数据与标签词表，
+> 这类按钮放上去只会点了没反应。WIKI 与标签插件都设为 `true`。
 
 **宿主负责排布，你只管声明**：空间不足时宿主自动四档降级 ——
 
@@ -311,8 +362,8 @@ Full (图标+文字) → IconsOnly (仅图标) → Collapsed (首按钮 + ▾ �
 |---|---|
 | 导航 | `Back` `Forward` `Up` `Refresh` `Menu` `Sidebar` `Preview` `Search` `Clear` |
 | 文件操作 | `Star` `Folder` `Tag` `Catalog` `Open` `Copy` `Cut` `Paste` `Delete` `Rename` `Edit` `Save` |
-| 版本对比 | `Compare` `History` `Branch` `Merge` `Pull` `Push` `Upload` `Download` `Remote` `Sync` |
-| 知识元数据 | `Wiki` `Metadata` `Catalog2` `Index` `Tag2` `Layer` `Chart` |
+| 版本对比 | `Compare` `History` `Branch` `Merge` `Pull` `Push` `Upload` `Download` `Remote` `Sync` `Ignore` |
+| 知识元数据 | `Wiki` `Metadata` `Catalog2` `Index` `Tag2` `Layer` `Chart` `ColorDot` |
 | 通用 | `Settings` `Info` `Warning` `Error` `Check` `Close` `Add` `Remove` `More` `Play` `Stop` |
 
 需要新图标：向主仓库提 issue 请求在枚举中追加（追加是兼容变更）。
@@ -544,6 +595,31 @@ public void Init(IPluginHostContext context)
 
 这是"把宿主某个可选功能整体插件化"的推荐做法。Git 插件（`src/KBEA.Plugin.Git`）是完整范例。
 
+### 5.1 静态 Provider 的生命周期与并发
+
+四个 Provider + `PluginManager` 都是**进程内单实现**静态注册表，语义一致：
+
+| 类型 | 注册方法 | 备注 |
+|---|---|---|
+| `GitOperationsProvider` | `Register(IGitOperations)` | |
+| `ArchiveOperationsProvider` | `Register(IArchiveOperations)` | |
+| `WikiOperationsProvider` | `Register(IWikiOperations)` | |
+| `TagOperationsProvider` | `Register(ITagOperations)` 或 `Register(Func<string, ITagOperations>)` | 工厂重载按空间创建实例（空间可切换） |
+| `PluginManager` | `Instance.Register(IMetadataPlugin)` | 按 `PluginId` 去重，重复 Init 不叠加 |
+
+要点：
+
+- **在 `Init` 里注册**。宿主在插件 `Init` 返回后才开始消费，注册早于消费。
+- **重复 `Register` 以最后一次为准**，不做热切换（禁用插件需重启生效）。
+- **`Reset()` 仅供测试隔离**：清空注册（`PluginManager.Reset()` 会恢复内置插件）。
+  插件代码**不应**调用 `Reset`——它会把其他插件的注册一并清掉。
+- **并发**：`PluginManager` 用写时复制快照——`Register` 在锁内构造新数组，
+  查询侧无锁读快照。所以 `Init`（宿主加载线程）与元数据扫描线程并发是安全的。
+  四个 `OperationsProvider` 是单字段赋值，同样安全（引用读写原子）。
+
+> 静态 Provider 之所以不用 DI：插件在独立 `AssemblyLoadContext` 里，
+> 无法参与宿主的 DI 容器。静态注册表是 ALC 边界上唯一可行的解法。
+
 ---
 
 ## 6. 宿主命令面：挂按钮不写逻辑
@@ -553,12 +629,12 @@ public void Init(IPluginHostContext context)
 ```csharp
 public interface IGitUiCommands
 {
-    ICommand CompareConflictCommand { get; }   // 版本比对
+    ICommand CompareConflictCommand { get; }    // 版本比对（HEAD 基线 vs 工作区）
     ICommand PullCommand { get; }               // 拉取更新
     ICommand SavePushCommand { get; }           // 保存并上传
     ICommand HistoryCommand { get; }            // Git 状态及历史
     ICommand BindGitCommand { get; }            // Git 远程配置
-    ICommand AddIgnoreCommand { get; }         // 把选中项加入忽略清单
+    ICommand ToggleIgnoreCommand { get; }       // 切换忽略状态（toggle 语义）
     ICommand OpenIgnoreConfigCommand { get; }   // 打开忽略清单配置面板
 }
 
@@ -575,11 +651,15 @@ public interface IArchiveUiCommands
 
 public interface ITagUiCommands
 {
-    ICommand OpenTagPanelCommand { get; }      // 打开标签编辑面板
-    ICommand OpenTagManagerCommand { get; }    // 打开标签词表管理
-    object BuildManagementContent();           // 构建标签管理页（设置页用）
+    ICommand OpenTagPanelCommand { get; }       // 打开标签编辑面板
+    ICommand OpenTagManagerCommand { get; }     // 打开标签词表管理
+    ICommand SetTagColorCommand { get; }        // 颜色标记选择器（CommandParameter 为锚定按钮）
+    object BuildManagementContent();            // 构建标签管理页（设置页用）
 }
 ```
+
+> 全部是 `System.Windows.Input.ICommand`（由 `System.ObjectModel` 提供，见 §3.0.1），
+> 带 `CanExecute` 状态——宿主按钮的可用性跟随 `CanExecuteChanged`。
 
 按钮若需要「主按钮 + 右侧小尖头」的双动作形态，在 `ToolbarButtonVm` 里声明 `DropdownCommand`
 （宿主把按钮渲染为「主按钮 + ▾ 小箭头」；收起形态下由组尾的 ▾ 承担，不再重复渲染）。
@@ -589,8 +669,9 @@ public interface ITagUiCommands
 ```csharp
 public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 {
-    var ui = _context?.GitUi;
-    if (ui is null) return [];      // Worker 等无 UI 宿主环境：返回空组，不报错
+    // HasUi 一次判断即可，不必逐个判空（见 §3.0）
+    if (_context?.HasUi != true) return [];   // Worker 等无 UI 宿主：返回空组，不报错
+    var ui = _context!.GitUi!;
     return [new ToolbarGroupVm { Title = "Git", Buttons = [ /* … */ ] }];
 }
 ```
@@ -669,20 +750,20 @@ public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 
 同一套契约在两个宿主中加载：
 
-| 宿主 | `GitUi`/`WikiUi` | `Ui` | 用途 |
-|---|---|---|---|
-| **App**（主程序） | 有 | 有 | 完整功能 |
-| **Worker**（后台进程） | `null` | no-op | 只跑元数据扫描/整理 |
+| 宿主 | `HasUi` | `GitUi`/`WikiUi`/`ArchiveUi`/`TagUi` | `Ui` | 用途 |
+|---|---|---|---|---|
+| **App**（主程序） | `true` | 有 | 有 | 完整功能 |
+| **Worker**（后台进程） | `false` | 全为 `null` | no-op | 只跑元数据扫描/整理 |
 
 插件在 Worker 中加载时：
-- `context.GitUi` / `context.WikiUi` 为 `null` → **必须判空**，返回空工具栏组
-- `context.Ui.*` 调用无效果（no-op，不报错）
+- `context.HasUi` 为 `false` → 用它一次判断即可，不必逐个判空
+- `context.Ui.*` 调用无效果（no-op，**不报错**——所以不能靠 `Ui is null` 判断）
 
 ```csharp
 public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 {
-    var ui = _context?.GitUi;
-    if (ui is null) return [];     // ← 关键：无 UI 宿主降级
+    if (_context?.HasUi != true) return [];   // ← 关键：无 UI 宿主降级
+    var ui = _context!.GitUi!;
     // …
 }
 ```
@@ -696,9 +777,10 @@ public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 1. **图标只从 `ToolbarIcon` 枚举取**，禁止 emoji/字符图标
 2. **`Label` 2-4 字**，功能用 `Tooltip` 写完整句
 3. **不感知排布**——只声明分组与按钮内容
-4. **`GitUi`/`WikiUi`/`ArchiveUi` 必须判空**（Worker 环境）
+4. **用 `context.HasUi` 判断宿主形态**（Worker 环境），不要逐个判空，也不要用 `Ui is null`
 5. **插件设置自行持久化**（v1 契约无宿主配置存储）
 6. **异常自己兜住**——宿主会吞掉你的异常并写日志，但用户看不到效果
+7. **不要调用任何 `Provider.Reset()`**——那是测试隔离用的，会清掉其他插件的注册
 
 ### 当前不支持
 
@@ -711,6 +793,17 @@ public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 | 直接访问宿主的 SQLite | 未开放，走 `IMetadataWorkbench`；插件可自建独立数据库 |
 | 团队共享（TeamShare） | 未开放 |
 | 插件权限 / 信任模型 | 暂无（插件可执行任意代码与文件 IO） |
+
+#### 契约里的预留接口（尚未接线，不要实现）
+
+`PluginContracts.cs` 顶部有 6 个接口，当前**没有任何宿主实现、也没有任何发现逻辑**——
+它们是占位预留，插件实现了也不会被宿主识别：
+
+`IAssistantProvider` · `IReportProvider` · `IProjectMgmtProvider` ·
+`IIndexEngine` · `ICatalogRuleSource` · `IInfoCardProvider`
+
+（目前都只有 `DisplayName` 一个成员，`IIndexEngine` 只有一个 `RebuildAsync`。）
+等宿主接线后本表会更新；在此之前请用上面「完整能力速查表」里的接口。
 
 > 想要其中某项能力？向主仓库提 issue 描述场景——这正是扩展点设计的输入。
 
@@ -735,7 +828,8 @@ public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 | 读宿主当前侧栏状态 | `context.Sidebar.Current` | — |
 | 读/写编目元数据 | `context.Metadata` | — |
 | 在状态栏显示提示 | `context.Ui.SetGlobalStatus()` | — |
-| 挂宿主已有命令 | `context.GitUi` / `context.WikiUi` / `context.ArchiveUi` | — |
+| 挂宿主已有命令 | `context.GitUi` / `context.WikiUi` / `context.ArchiveUi` / `context.TagUi` | — |
+| 判断宿主有没有 UI | `context.HasUi`（默认接口成员） | — |
 
 ---
 
@@ -750,7 +844,8 @@ public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
 **Q：工具栏按钮没出现？**
 1. `plugin.json` 的 `capabilities` 是否含 `toolbar`
 2. 是否实现了 `IToolbarContribution`
-3. `GetToolbarGroups()` 是否返回了空列表（例如 `GitUi` 为 null 提前 return）
+3. `GetToolbarGroups()` 是否返回了空列表（例如 `HasUi` 为 false 提前 return）
+4. `ToolbarGroupVm.WorkspaceOnly = true` 的分组只在知识库界面显示，本地/远程位置标签页不出现
 
 **Q：怎么在插件里弹窗？**
 当前无对话框接口。做法：把逻辑放在宿主命令面（宿主弹窗），插件只提供入口；或用 `SetGlobalStatus` 做轻提示。
