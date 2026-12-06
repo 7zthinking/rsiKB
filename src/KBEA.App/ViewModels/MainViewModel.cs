@@ -56,6 +56,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     private readonly GitPanelController _git;
     /// <summary>标签面板协作者：标签编辑/颜色标记/词表管理。视图构造已收口到 Views 与 IDialogService。</summary>
     private readonly TagPanelController _tags;
+    /// <summary>远程位置协作者：CRUD/缓存准备/挂接为空间/标签来源切换。</summary>
+    private readonly RemoteLocationController _remote;
 
     /// <param name="team">
     /// 团队共享门面；省略时由本类自建（生产路径）。测试传入以临时目录与临时身份构造的实例，
@@ -88,6 +90,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 协作者在命令构造之前创建：命令的 CanExecute 与执行体都转发给它们
         _git = new GitPanelController(this, _dialogs);
         _tags = new TagPanelController(this, _dialogs);
+        _remote = new RemoteLocationController(this, _dialogs, _worker);
         NewSpaceCommand = new AsyncRelayCommand(NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(NewDirectoryAsync);
         AssignCategoryCommand = new RelayCommand(AssignCategory, () => SelectedTab?.IsLocal == false && SelectedTab.SelectedFile is not null);
@@ -110,9 +113,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         ShowWorkspaceSidebarCommand = new RelayCommand(() => SidebarSection = SidebarSection.Workspace);
         ShowLocalSidebarCommand = new RelayCommand(() => SidebarSection = SidebarSection.Local);
         ShowRemoteSidebarCommand = new RelayCommand(() => SidebarSection = SidebarSection.Remote);
-        AddRemoteLocationCommand = new RelayCommand(AddRemoteLocation);
-        OpenRemoteLocationCommand = new AsyncRelayCommand<RemoteLocationDefinition>(OpenRemoteAsync);
-        MountRemoteCommand = new AsyncRelayCommand(MountRemoteAsync);
+        AddRemoteLocationCommand = new RelayCommand(_remote.AddRemoteLocation);
+        OpenRemoteLocationCommand = new AsyncRelayCommand<RemoteLocationDefinition>(_remote.OpenRemoteAsync);
+        MountRemoteCommand = new AsyncRelayCommand(_remote.MountRemoteAsync);
         EditSpaceCommand = new RelayCommand<WorkspaceNodeViewModel>(EditSpace);
         EditDirectoryCommand = new RelayCommand<WorkspaceNodeViewModel>(EditDirectory);
         DeleteNodeCommand = new RelayCommand(DeleteNode, () => SelectedNode is not null);
@@ -133,7 +136,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 早期只在 GitState=="冲突" 时可用，导致按钮长期灰着、被误认为未实现。
         ShowSpaceMetadataCommand = new RelayCommand<WorkspaceNodeViewModel>(ShowSpaceMetadata, node => node?.IsSpace == true && node.Space is not null);
         RunSpaceMetadataCommand = new RelayCommand<WorkspaceNodeViewModel>(RunSpaceMetadata, node => node?.IsSpace == true && node.Space is not null);
-        SwitchTabRemoteCommand = new AsyncRelayCommand<RemoteLocationDefinition>(SwitchTabSourceToRemote);
+        SwitchTabRemoteCommand = new AsyncRelayCommand<RemoteLocationDefinition>(_remote.SwitchTabSourceToRemote);
         ShowTeamManagerCommand = new RelayCommand(ShowTeamManager);
         RefreshTeamCommand = new AsyncRelayCommand(RefreshTeamAsync);
         OpenSharedItemCommand = new RelayCommand<SharedSpaceItem>(OpenSharedItem, item => item is not null);
@@ -474,9 +477,16 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public RemoteLocationDefinition? SelectedRemoteLocation
     {
         get => _selectedRemoteLocation;
-        private set => SetProperty(ref _selectedRemoteLocation, value);
+        set => SetProperty(ref _selectedRemoteLocation, value);
     }
     private RemoteLocationDefinition? _selectedRemoteLocation;
+
+    /// <summary>清空左侧栏「本地目录」类的选中态（收藏高亮 + 本地目录高亮）。</summary>
+    public void ClearLocalSidebarSelection()
+    {
+        SelectedLocalFolder = null;
+        SelectedFavoritePath = null;
+    }
 
     /// <summary>左侧栏「收藏」分组中与当前标签路径一致的条目（纯路径字符串，供 UI 高亮）。</summary>
     public string? SelectedFavoritePath
@@ -496,7 +506,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         TabItems.Add(MountTabViewModel.CreatePlaceholder());
         _dialogs.SetDirectories(_configuration.Directories);
-        MigrateRemoteLocations();
+        _remote.MigrateRemoteLocations();
         RefreshRemoteLocations();
         RefreshLocalFolders();
         RebuildTree();
@@ -780,33 +790,6 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         {
             GlobalStatus = $"团队检索合并失败：{ex.Message}";
         }
-    }
-
-    // === 标签来源切换 ===
-
-    /// <summary>把当前标签切换到指定远程位置。</summary>
-    private async Task SwitchTabSourceToRemote(RemoteLocationDefinition? location)
-    {
-        if (location is null || SelectedTab is null || IsBusy) return;
-        IsBusy = true;
-        ExitSearchIfActive(); // 点左边栏其他位置 → 自动取消检索结果
-        GlobalStatus = $"正在准备远程位置 {location.Name}…";
-        try
-        {
-            var path = await Task.Run(() => PrepareRemoteLocation(location));
-            SaveConfiguration();
-            SelectedTab.SwitchRemote(location, path);
-            GlobalStatus = location.Kind == RemoteLocationKind.Rsync
-                ? $"已切换到 {location.Name} 的本地缓存；尚未执行实时 rsync 浏览。"
-                : $"已切换到远程位置 {location.Name}：{path}";
-            SyncSidebarToTab();
-        }
-        catch (Exception ex)
-        {
-            GlobalStatus = "远程位置打开失败";
-            _dialogs.Info($"远程位置打开失败：{ex.Message}");
-        }
-        finally { IsBusy = false; }
     }
 
     private void RefreshLocalFolders()
@@ -1170,6 +1153,20 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         ShowMetadataPanel(node.Space);
     }
 
+    /// <summary>
+    /// 从「本地目录」侧栏点击网络位置：只把当前标签切到该远程来源，
+    /// 左侧栏保持在「本地目录」页不跳走（网络位置分组内高亮该条目）。转发给远程位置协作者。
+    /// </summary>
+    public Task OpenRemoteLocationFromLocalAsync(RemoteLocationDefinition? location) =>
+        _remote.OpenRemoteLocationFromLocalAsync(location);
+
+    /// <summary>把配置里的远程位置重灌进 <see cref="RemoteLocations"/> 展示集合。</summary>
+    public void RefreshRemoteLocations()
+    {
+        RemoteLocations.Clear();
+        foreach (var location in _configuration.RemoteLocations) RemoteLocations.Add(location);
+    }
+
     /// <summary>构建「标签管理」页内容（供插件挂到设置窗口）；转发给标签协作者。</summary>
     public object BuildTagManagementContent() => _tags.BuildTagManagementContent();
 
@@ -1411,158 +1408,6 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         if (_configuration.RecentLocalFolders.Count > 12) _configuration.RecentLocalFolders.RemoveRange(12, _configuration.RecentLocalFolders.Count - 12);
         SaveConfiguration();
         // 不立即刷新“最近访问”列表，避免刚点开的条目瞬间跳到第一位；列表在下次启动时更新排序。
-    }
-
-    private void MigrateRemoteLocations()
-    {
-        var before = _configuration.RemoteLocations.Count;
-        foreach (var space in _configuration.Spaces.Where(x => !string.IsNullOrWhiteSpace(x.RemoteUrl)))
-            RememberRemoteLocation(new RemoteLocationDefinition
-            {
-                Name = space.Name,
-                Kind = space.RemoteKind,
-                Address = space.RemoteUrl,
-                LocalPath = space.Path
-            });
-        if (_configuration.RemoteLocations.Count != before) SaveConfiguration();
-    }
-
-    private static string CreateCachePath() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KBEA", "RemoteCache", Guid.NewGuid().ToString("N"));
-
-    private RemoteLocationDefinition RememberRemoteLocation(RemoteLocationDefinition location)
-    {
-        var existing = _configuration.RemoteLocations.FirstOrDefault(x => x.Kind == location.Kind
-            && x.Address.Equals(location.Address, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
-        {
-            if (string.IsNullOrWhiteSpace(existing.LocalPath) && !string.IsNullOrWhiteSpace(location.LocalPath))
-                existing.LocalPath = location.LocalPath;
-            return existing;
-        }
-        _configuration.RemoteLocations.Add(location);
-        return location;
-    }
-
-    public void RefreshRemoteLocations()
-    {
-        RemoteLocations.Clear();
-        foreach (var location in _configuration.RemoteLocations) RemoteLocations.Add(location);
-    }
-
-    private void AddRemoteLocation()
-    {
-        var location = _dialogs.ShowRemoteLocation();
-        if (location is null) return;
-        RememberRemoteLocation(location);
-        SaveConfiguration();
-        RefreshRemoteLocations();
-        GlobalStatus = $"已保存远程位置“{location.Name}”。";
-    }
-
-    private async Task OpenRemoteAsync(RemoteLocationDefinition? location)
-    {
-        if (location is null || IsBusy) return;
-        // 当前有标签 → 把它切到远程来源；没有标签 → 走标签来源切换命令（它会新建/复用标签）
-        if (SelectedTab is not null)
-        {
-            await SwitchTabSourceToRemote(location);
-            return;
-        }
-        IsBusy = true;
-        GlobalStatus = $"正在打开远程位置 {location.Name}…";
-        try
-        {
-            var path = await Task.Run(() => PrepareRemoteLocation(location));
-            SaveConfiguration();
-            OpenLocal(path);
-            GlobalStatus = location.Kind == RemoteLocationKind.Rsync
-                ? $"已打开 {location.Name} 的本地缓存；尚未执行实时 rsync 浏览。"
-                : $"已打开 {location.Name}：{path}";
-        }
-        catch (Exception ex)
-        {
-            GlobalStatus = "远程位置打开失败";
-            _dialogs.Info($"远程位置打开失败：{ex.Message}");
-        }
-        finally { IsBusy = false; }
-    }
-
-    /// <summary>
-    /// 从「本地目录」侧栏点击网络位置：只把当前标签切到该远程来源，
-    /// 左侧栏保持在「本地目录」页不跳走（网络位置分组内高亮该条目）。
-    /// </summary>
-    public async Task OpenRemoteLocationFromLocalAsync(RemoteLocationDefinition? location)
-    {
-        if (location is null) return;
-        _suppressSidebarSync = true;
-        try { await OpenRemoteAsync(location); }
-        finally { _suppressSidebarSync = false; }
-        // 侧栏选中态手动收尾：本地目录类清空，网络位置分组高亮点击项
-        SelectedLocalFolder = null;
-        SelectedFavoritePath = null;
-        SelectedRemoteLocation = location;
-    }
-
-    private string PrepareRemoteLocation(RemoteLocationDefinition location)
-    {
-        if (location.Kind == RemoteLocationKind.Network)
-        {
-            if (!Directory.Exists(location.Address)) throw new DirectoryNotFoundException("网络位置当前不可用，请检查地址、网络连接和访问权限。");
-            return location.Address;
-        }
-        if (string.IsNullOrWhiteSpace(location.LocalPath)) location.LocalPath = CreateCachePath();
-        if (location.Kind == RemoteLocationKind.Rsync)
-        {
-            Directory.CreateDirectory(location.LocalPath);
-            return location.LocalPath;
-        }
-        if (Directory.Exists(location.LocalPath) && Directory.EnumerateFileSystemEntries(location.LocalPath).Any())
-            return location.LocalPath;
-        return GitOperationsProvider.Instance?.CloneRepository(location.Address, location.LocalPath)
-            ?? throw new InvalidOperationException("Git 插件未加载，无法克隆远程仓库。");
-    }
-
-    private async Task MountRemoteAsync()
-    {
-        var location = _dialogs.ShowRemoteLocation();
-        if (location is null) return;
-        location = RememberRemoteLocation(location);
-        SaveConfiguration();
-        RefreshRemoteLocations();
-        IsBusy = true;
-        GlobalStatus = $"正在挂接远程位置 {location.Name}…";
-        try
-        {
-            var path = await Task.Run(() => PrepareRemoteLocation(location));
-            if (_configuration.Spaces.Any(x => x.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
-            {
-                _dialogs.Info("这个远程位置已经是空间了，无需重复添加。");
-                return;
-            }
-            var space = new SpaceDefinition
-            {
-                Name = location.Name,
-                Path = path,
-                RemoteUrl = location.Kind == RemoteLocationKind.Git ? location.Address : string.Empty,
-                RemoteKind = location.Kind
-            };
-            if (SelectedNode is { Kind: WorkspaceNodeKind.Directory, Directory: { } parent }) space.DirectoryId = parent.Id;
-            // 索引同样交给 Worker 队列异步跑（大目录不让挂接流程干等）
-            await Task.Run(() => { var metadata = new MetadataStore(path); metadata.Initialize(); });
-            _worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Index, "remote-mounted");
-            _configuration.Spaces.Add(space);
-            SaveConfiguration();
-            RebuildTree();
-            OpenSpace(space);
-            GlobalStatus = $"已挂接 {space.Name}，隐藏元数据目录已建立，文件名索引正在后台生成…";
-        }
-        catch (Exception ex)
-        {
-            GlobalStatus = "远程位置挂接失败";
-            _dialogs.Info($"远程位置挂接失败：{ex.Message}");
-        }
-        finally { IsBusy = false; }
     }
 
     private async Task ArchiveAsync()

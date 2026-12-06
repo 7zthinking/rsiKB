@@ -105,6 +105,12 @@ public interface IShellContext
     /// <summary>在左侧栏里选中对应的远程位置（不触发打开）。</summary>
     void SelectRemoteLocation(RemoteLocationDefinition? location);
 
+    /// <summary>左侧栏当前选中的远程位置（供 UI 同步高亮）。</summary>
+    RemoteLocationDefinition? SelectedRemoteLocation { get; set; }
+
+    /// <summary>清空左侧栏「本地目录」类的选中态（收藏高亮 + 本地目录高亮）。</summary>
+    void ClearLocalSidebarSelection();
+
     /// <summary>把左侧栏同步到当前标签对应的类别，并选中对应条目。</summary>
     void SyncSidebarToTab(bool clearOthers = true);
 
