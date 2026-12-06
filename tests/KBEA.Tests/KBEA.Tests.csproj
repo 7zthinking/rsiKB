@@ -40,6 +40,8 @@
          （SemanticSummaryTests 直接测 CleanSummary / BuildSummaryPrompt）。 -->
     <Compile Include="..\..\src\KBEA.Plugin.Wiki\KnowledgeIngestService.cs"
              Link="Core\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\KBEA.Plugin.Wiki\ContentPreview.cs"
+             Link="Core\%(Filename)%(Extension)" />
     <!-- 品牌固化配置（App 层）：以源码方式编入以便单测 -->
     <Compile Include="..\..\src\KBEA.App\Branding\*.cs"
              Link="Branding\%(Filename)%(Extension)" />

@@ -117,15 +117,57 @@ public sealed class SemanticSummaryTests
     public void CleanSummary_StripsWrappingQuotes(string raw)
         => Assert.Equal("黎川县以矿+地组合供应实现资源价值显化。", KnowledgeIngestService.CleanSummary(raw));
 
-    /// <summary>违反规则 2 的输出（以「该文件/本文档/该文档」等开头）直接判废。</summary>
+    /// <summary>
+    /// 开头的「该文件介绍了…」指代从句要剥掉，保留后面真正有主体的内容。
+    /// 早期版本直接判废，实测导致压缩包/文档类摘要被随机丢弃（两轮各丢 1 个）。
+    /// </summary>
     [Theory]
-    [InlineData("该文件介绍了黎川县矿+地组合供应的实践。")]
-    [InlineData("本文档说明黎川县矿+地组合供应的实践。")]
-    [InlineData("该文档梳理了自然资源资产管理的典型成功案例。")]
-    [InlineData("这个文件讲的是黎川县矿+地组合供应。")]
-    [InlineData("此文件记录了黎川县矿+地组合供应。")]
-    public void CleanSummary_RejectsFileCentricOutput(string raw)
+    [InlineData("该文件介绍了黎川县矿+地组合供应的实践。", "黎川县矿+地组合供应的实践。")]
+    [InlineData("本文档说明黎川县矿+地组合供应的实践。", "黎川县矿+地组合供应的实践。")]
+    [InlineData("该文档梳理了自然资源资产管理的典型成功案例。", "自然资源资产管理的典型成功案例。")]
+    [InlineData("这个文件讲的是黎川县矿+地组合供应。", "黎川县矿+地组合供应。")]
+    [InlineData("此文件记录了黎川县矿+地组合供应。", "黎川县矿+地组合供应。")]
+    [InlineData("该压缩包收录了自然资源部及多省厅的组合供应政策。", "自然资源部及多省厅的组合供应政策。")]
+    public void CleanSummary_StripsFileReferenceClause(string raw, string expected)
+        => Assert.Equal(expected, KnowledgeIngestService.CleanSummary(raw));
+
+    /// <summary>剥掉指代后什么都不剩 = 整句只是指代，判废。</summary>
+    [Theory]
+    [InlineData("该文件介绍了。")]
+    [InlineData("本文档说明。")]
+    [InlineData("该文件。")]
+    public void CleanSummary_RejectsPureFileReference(string raw)
         => Assert.Equal(string.Empty, KnowledgeIngestService.CleanSummary(raw));
+
+    /// <summary>
+    /// 以「三部门/有关部门」开头 = 没有具体主体，agent 无法据此定位归属，判废。
+    /// 只判开头：「江西省六部门联合发文…」有具体主体，不能误杀。
+    /// </summary>
+    [Theory]
+    [InlineData("三部门联合发文优化自然资源配置以推动旅游业规范有序发展。")]
+    [InlineData("多部门联合发布关于自然资源资产组合供应的通知。")]
+    [InlineData("有关部门印发支持城市更新行动的若干措施。")]
+    public void CleanSummary_RejectsVagueSubjectPrefix(string raw)
+        => Assert.Equal(string.Empty, KnowledgeIngestService.CleanSummary(raw));
+
+    /// <summary>具体主体在前、模糊部门在后（正常表述）不能误杀。</summary>
+    [Fact]
+    public void CleanSummary_KeepsConcreteSubjectBeforeVagueDepartments()
+    {
+        const string good = "江西省六部门联合发文推行自然资源资产组合包供应并附交易规则。";
+        Assert.Equal(good, KnowledgeIngestService.CleanSummary(good));
+    }
+
+    /// <summary>超长输出在最后一个逗号处收尾，保持完整句而不是硬截断成半句。</summary>
+    [Fact]
+    public void CleanSummary_TrimsOverlongOutputAtComma()
+    {
+        var raw = "江西省自然资源厅发布的江西省自然资源资产整体评估技术指南规定了自然资源资产包整体评估的原则程序与技术方法以及分估合估路径。";
+        var cleaned = KnowledgeIngestService.CleanSummary(raw);
+
+        Assert.True(cleaned.Length <= 61, $"清洗后长度 {cleaned.Length} 超过硬上限");
+        Assert.EndsWith("。", cleaned);
+    }
 
     /// <summary>
     /// 短句 + 空洞尾缀 = 文件名复述，判废。
@@ -191,9 +233,9 @@ public sealed class SemanticSummaryTests
         Assert.Contains("矿+地组合供应", preview);
     }
 
-    /// <summary>二进制/非文本扩展名不读正文——没有正文就不送 LLM，避免模型照文件名瞎编。</summary>
+    /// <summary>损坏/伪造的二进制文件不读正文——抽不出可读文字时返回 null，绝不拿乱码喂模型。</summary>
     [Fact]
-    public void TryReadTextPreview_NullForBinaryFormats()
+    public void TryReadTextPreview_NullForUnreadableBinaries()
     {
         using var dir = new TestDirectory();
         Assert.Null(KnowledgeIngestService.TryReadTextPreview(WriteFile(dir, "a.pdf", "fake")));
@@ -213,4 +255,100 @@ public sealed class SemanticSummaryTests
         Assert.NotNull(preview);
         Assert.True(preview!.Length <= 2500, $"预览长度 {preview.Length} 超过上限");
     }
+
+    // ---------- 容器格式正文抽取 ----------
+
+    /// <summary>
+    /// docx 必须能抽出正文：实测真实目录里 17 个 PDF + Office 文档在旧实现下完全没有语义摘要
+    /// （覆盖率 55%），知识库里 PDF/Office 才是多数派。
+    /// </summary>
+    [Fact]
+    public void TryReadTextPreview_ExtractsDocxBody()
+    {
+        using var dir = new TestDirectory();
+        var path = Path.Combine(dir.Path, "案例.docx");
+        WriteZip(path, ("word/document.xml",
+            "<w:document><w:body><w:p><w:r><w:t>江西省抚州市黎川县</w:t></w:r></w:p>" +
+            "<w:p><w:r><w:t>矿+地组合供应模式盘活矿泉水资源</w:t></w:r></w:p></w:body></w:document>"));
+
+        var preview = KnowledgeIngestService.TryReadTextPreview(path);
+
+        Assert.NotNull(preview);
+        Assert.Contains("江西省抚州市黎川县", preview);
+        Assert.Contains("矿+地组合供应", preview);
+    }
+
+    /// <summary>压缩包：条目清单就是最好的语义线索。</summary>
+    [Fact]
+    public void TryReadTextPreview_ListsZipEntries()
+    {
+        using var dir = new TestDirectory();
+        var path = Path.Combine(dir.Path, "政策.zip");
+        WriteZip(path, ("01-江西省组合供应通知.md", "正文"), ("02-广东省组合供应通知.md", "正文"));
+
+        var preview = KnowledgeIngestService.TryReadTextPreview(path);
+
+        Assert.NotNull(preview);
+        Assert.Contains("01-江西省组合供应通知.md", preview);
+        Assert.Contains("2 个文件", preview);
+    }
+
+    /// <summary>乱码/十六进制字形码不得当作正文送模型（否则摘要必然是幻觉）。</summary>
+    [Fact]
+    public void ContentPreview_RejectsUnreadableText()
+    {
+        Assert.False(ContentPreviewExtractor.LooksReadable("<0001><0002><0003>"));
+        Assert.False(ContentPreviewExtractor.LooksReadable("短"));
+        Assert.True(ContentPreviewExtractor.LooksReadable("江西省抚州市黎川县通过矿地组合供应盘活自然资源资产。"));
+    }
+
+    private static void WriteZip(string path, params (string Name, string Content)[] entries)
+    {
+        using var archive = System.IO.Compression.ZipFile.Open(path, System.IO.Compression.ZipArchiveMode.Create);
+        foreach (var (name, content) in entries)
+        {
+            var entry = archive.CreateEntry(name);
+            using var stream = entry.Open();
+            using var writer = new StreamWriter(stream);
+            writer.Write(content);
+        }
+    }
+
+    // ---------- 背景信息与弱信号模式 ----------
+
+    /// <summary>背景信息必须带上所在目录、格式与大小量级——弱信号模式下这是唯一可用的语义线索。</summary>
+    [Fact]
+    public void BuildSummaryPrompt_IncludesLocationFormatAndSize()
+    {
+        var entry = Entry("组合供应政策及案例/原始/14-广东省组合供应通知.pdf", "pdf");
+        entry.Size = 391152;
+
+        var prompt = KnowledgeIngestService.BuildSummaryPrompt(entry, string.Empty, weak: true);
+
+        Assert.Contains("所在目录：组合供应政策及案例/原始", prompt);
+        Assert.Contains("PDF 文档", prompt);
+        Assert.Contains("约 382 KB", prompt);
+        // 精确字节数不进 prompt，避免小模型把数字抄进摘要
+        Assert.DoesNotContain("391152", prompt);
+    }
+
+    /// <summary>弱信号模式必须明令禁止编造正文细节，并禁止替换主题词。</summary>
+    [Fact]
+    public void BuildSummaryPrompt_WeakModeForbidsFabrication()
+    {
+        var prompt = KnowledgeIngestService.BuildSummaryPrompt(Entry("a.pdf", "pdf"), string.Empty, weak: true);
+
+        Assert.Contains("读不出正文", prompt);
+        Assert.Contains("禁止编造", prompt);
+        Assert.Contains("不要换成近义说法", prompt);
+    }
+
+    /// <summary>大小量级描述：字节数不直接暴露，避免模型复述统计信息。</summary>
+    [Theory]
+    [InlineData(512, "512 B")]
+    [InlineData(7530, "7.4 KB")]
+    [InlineData(391152, "382 KB")]
+    [InlineData(19676447, "18.8 MB")]
+    public void DescribeSize_UsesMagnitudeNotBytes(long bytes, string expected)
+        => Assert.Equal(expected, KnowledgeIngestService.DescribeSize(bytes));
 }

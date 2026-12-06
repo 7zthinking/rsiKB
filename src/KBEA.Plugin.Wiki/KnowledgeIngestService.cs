@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 
@@ -11,7 +12,7 @@ namespace KBEA.Core.Knowledge;
 /// P3 起实现随 kbea-plugin-wiki 分发（docs/plugin-development-guide.md §5、§6）；
 /// 命名空间保持 KBEA.Core.Knowledge：契约与报告类型同源，宿主侧只需经 IWikiOperations 解析。
 /// </summary>
-public sealed class KnowledgeIngestService : IWikiOperations
+public sealed partial class KnowledgeIngestService : IWikiOperations
 {
     private readonly PluginManager _plugins = PluginManager.Instance;
 
@@ -343,15 +344,18 @@ public sealed class KnowledgeIngestService : IWikiOperations
         return entry;
     }
 
-    /// <summary>可读文本扩展名白名单：这些格式读正文开头交给 LLM 概括；其余格式仅凭结构化事实概括。</summary>
-    private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".md", ".mdx", ".txt", ".log", ".csv", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg",
-        ".html", ".htm", ".css", ".sql", ".sh", ".bat", ".ps1",
-        ".cs", ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp"
-    };
-
-    /// <summary>专题层：为文件准备语义摘要输入。hash 未变且已有摘要时幂等跳过（不重复调用 LLM）。</summary>
+    /// <summary>
+    /// 专题层：为文件准备语义摘要输入。hash 未变且已有摘要时幂等跳过（不重复调用 LLM）。
+    /// </summary>
+    /// <remarks>
+    /// 两档输入：
+    /// 1) 能抽出正文（文本/OOXML/PDF 文本流/压缩包清单）→ body 模式，摘要质量最高；
+    /// 2) 抽不出正文但格式有主题可推断（PDF 的 CID 字体、老 doc/wps）→ weak 模式，
+    ///    只允许模型依据文件名与所在目录判断主题，并明令禁止编造正文细节；
+    /// 3) 图片/音视频没有任何文字线索 → 不送 LLM，保留机械摘要（避免纯幻觉）。
+    /// 早期版本「读不到正文一律不送 LLM」，实测导致真实目录 54 个文件里 24 个（PDF/Office/压缩包）
+    /// 完全没有语义摘要，覆盖率只有 55%。
+    /// </remarks>
     private CatalogEntry? ProcessFileForSemantic(string filePath, string root, KbManifest manifest,
         Dictionary<string, CatalogEntry> existing, HashSet<string> liveHashes)
     {
@@ -389,15 +393,30 @@ public sealed class KnowledgeIngestService : IWikiOperations
         // 幂等：内容未变且上一轮已生成过摘要，直接沿用
         if (entry.Properties.ContainsKey("kb_summary")) return entry;
 
-        // 读不到正文就不送 LLM：实测小模型会照着文件名与格式瞎编
-        // （PDF「江西省组合供应第一批案例」被总结成「首批汽车组合供应试点案例名单」）。
-        // 宁可留空让宿主回落机械摘要，也不要把幻觉写进知识库。
-        var preview = TryReadTextPreview(filePath);
-        if (preview is null) return null;
+        var preview = ContentPreviewExtractor.Extract(filePath);
+        if (preview is not null)
+        {
+            entry.Properties["__summary_input"] = $"正文开头：\n{preview}";
+            entry.Properties["__summary_mode"] = "body";
+            return entry;
+        }
 
-        entry.Properties["__summary_input"] = $"正文开头：\n{preview}";
+        // 无正文：只有「文件名能承载主题」的格式才值得问模型
+        if (!WeakSignalFormats.Contains(entry.Format)) return entry;
+
+        entry.Properties["__summary_mode"] = "weak";
         return entry;
     }
+
+    /// <summary>
+    /// 弱信号模式允许的格式：抽不出正文时，文件名与所在目录仍足以判断主题。
+    /// 图片/音视频不在列——没有任何文字线索，送 LLM 只会得到纯幻觉。
+    /// </summary>
+    private static readonly HashSet<string> WeakSignalFormats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pdf", "doc", "docx", "xls", "xlsx", "xlsm", "ppt", "pptx",
+        "rtf", "odt", "ods", "odp", "archive", "other"
+    };
 
     /// <summary>
     /// 并发生成 LLM 语义摘要（并发 4，适配本地 Ollama）；未配置端点或调用失败时保留机械摘要。
@@ -415,11 +434,17 @@ public sealed class KnowledgeIngestService : IWikiOperations
         // 此前是「先按 ContainsKey 收集 pending、紧接着 Remove、lambda 里再读」——
         // 读到的永远是空串，线上语义层即使跑起来也只送文件名给模型（实测 prompt 无正文）。
         var pending = entries
-            .Where(e => e.Properties.TryGetValue("__summary_input", out var v) && !string.IsNullOrWhiteSpace(v))
-            .Select(e => (Entry: e, Input: e.Properties["__summary_input"]))
+            .Where(e => e.Properties.TryGetValue("__summary_mode", out var mode) && !string.IsNullOrWhiteSpace(mode))
+            .Select(e => (
+                Entry: e,
+                Mode: e.Properties["__summary_mode"],
+                Input: e.Properties.TryGetValue("__summary_input", out var v) ? v : string.Empty))
             .ToList();
         foreach (var entry in entries)
+        {
             entry.Properties.Remove("__summary_input");
+            entry.Properties.Remove("__summary_mode");
+        }
 
         var settings = LlmSettingsProvider.Current;
         if (settings is null)
@@ -436,6 +461,7 @@ public sealed class KnowledgeIngestService : IWikiOperations
         progress?.Report($"正在生成语义摘要（{pending.Count} 个文件，模型 {settings.Model}）…");
         layerProgress?.Report(new LayerProgress("语义摘要", 0, pending.Count));
         var done = 0;
+        var failed = 0;
         using var gate = new SemaphoreSlim(4);
         var tasks = pending.Select(async item =>
         {
@@ -445,21 +471,36 @@ public sealed class KnowledgeIngestService : IWikiOperations
             await gate.WaitAsync(ct);
             try
             {
-                var summary = await LlmClient.ChatAsync(
-                    settings.Endpoint, settings.Token, settings.Model,
-                    BuildSummaryPrompt(item.Entry, item.Input), maxTokens: SummaryMaxTokens, ct);
-                var cleaned = CleanSummary(summary);
+                var prompt = BuildSummaryPrompt(item.Entry, item.Input, item.Mode == "weak");
+                var cleaned = string.Empty;
+                // 单次重试：实测本地 Ollama 并发 4 时偶发单次调用失败（两轮各丢 1 个文件，
+                // 且两次丢的不是同一个），不重试就会在知识库里留下随机空洞。
+                for (var attempt = 0; attempt < 2 && string.IsNullOrWhiteSpace(cleaned); attempt++)
+                {
+                    var summary = await LlmClient.ChatAsync(
+                        settings.Endpoint, settings.Token, settings.Model,
+                        prompt, maxTokens: SummaryMaxTokens, ct);
+                    cleaned = CleanSummary(summary);
+                }
+
                 if (!string.IsNullOrWhiteSpace(cleaned))
                 {
                     item.Entry.Properties["kb_summary"] = cleaned;
+                    // 摘要来源随条目落库：agent 与人都需要知道这条摘要依据的是正文还是文件名
+                    item.Entry.Properties["summary_source"] = item.Mode == "weak" ? "llm-filename" : "llm-body";
                     item.Entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
                     item.Entry.Generator = $"semantic+llm:{settings.Model}";
+                }
+                else
+                {
+                    Interlocked.Increment(ref failed);
                 }
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception)
             {
                 // 单文件失败保留机械摘要，不中断整体
+                Interlocked.Increment(ref failed);
             }
             finally
             {
@@ -476,14 +517,16 @@ public sealed class KnowledgeIngestService : IWikiOperations
         Task.WhenAll(tasks).GetAwaiter().GetResult();
 
         var generated = entries.Count(e => e.Properties.ContainsKey("kb_summary"));
-        progress?.Report($"语义摘要完成：{generated}/{entries.Count} 个文件已生成");
+        var message = $"语义摘要完成：{generated}/{entries.Count} 个文件已生成";
+        if (failed > 0) message += $"（{failed} 个失败或输出不合格，已回落机械摘要）";
+        progress?.Report(message);
         layerProgress?.Report(new LayerProgress("语义摘要完成", pending.Count, pending.Count));
     }
 
     /// <summary>
     /// 组装语义摘要 prompt。
-    /// 面向本地裸 LLM（qwen3.5:4b 等小模型）设计：不给统计数字、不给格式信息，
-    /// 只给文件名与正文开头，并用编号规则把输出形态钉死。
+    /// 面向本地裸 LLM（qwen3.5:4b 等小模型）设计：不给精确统计数字，只给文件名、正文开头
+    /// 与「所在目录 / 格式 / 大小量级」这类判断主题用的背景，并用编号规则把输出形态钉死。
     /// 实测对比（同一模型同一批案例）：旧 prompt 144-237 字、84-124 eval tokens、
     /// 开头全是「该文件介绍了…」；本版 35-47 字、22-27 eval tokens、直接给主体。
     /// </summary>
@@ -491,22 +534,88 @@ public sealed class KnowledgeIngestService : IWikiOperations
     /// 关键约束是「禁止复述统计信息」：旧 prompt 把 char_count/line_count 喂给模型，
     /// 小模型会照抄进摘要，导致 describe 里充满无意义数字。类型要点（章节数等）
     /// 同理不进 prompt——它是给人看的结构提示，不是语义线索。
+    /// 目录与格式是例外：实测它们是弱信号模式下唯一可用的语义线索，
+    /// 「政策 / 案例 / 原始 / md文件」这类目录名直接把主题域告诉模型。
+    /// 大小只给量级（"约 4.1 MB"），不给字节数，避免模型把数字抄进摘要。
     /// </remarks>
-    internal static string BuildSummaryPrompt(CatalogEntry entry, string input)
+    internal static string BuildSummaryPrompt(CatalogEntry entry, string input, bool weak = false)
     {
+        var context = BuildContextBlock(entry);
+        var rules = weak
+            ? """
+              1. 只输出这一句话，不要标题、列表、代码块、引号。
+              2. 必须包含具体主体（地区/机构/项目/系统名称）；机构要写出名称，不要用"多部门""有关部门"代替。
+              3. 只能使用文件名和所在目录里出现过的主题词，不要换成近义说法（例：不要把"生态产品价值实现"写成"生态系统保护与修复"），不要添加文件名里没有的限定语。
+              4. 禁止编造正文里才有的细节（金额、日期、名单、条款编号、结论数据）。
+              5. 禁止复述文件格式、字数、行数、大小等统计信息，也不要复述背景信息。
+              6. 40 字以内。
+              7. 信息不足时按文件名与所在目录推断，不要说"无法判断"。
+              """
+            : """
+              1. 只输出这一句话，不要标题、列表、代码块、引号。
+              2. 必须包含具体主体（地区/机构/项目/系统名称）；机构要写出名称，不要用"多部门""有关部门"代替。
+              3. 禁止复述文件格式、字数、行数、大小等统计信息，也不要复述背景信息。
+              4. 40 字以内。
+              5. 如果正文信息不足，就根据文件名推断，不要说"无法判断"。
+              """;
+
+        var lead = weak
+            ? "你是知识库索引员。这个文件读不出正文，请根据文件名、所在目录和格式判断它讲的是什么。"
+            : "你是知识库索引员。读完下面的文件，用一句中文说明它讲的是什么。";
+
+        var tail = string.IsNullOrWhiteSpace(input) ? string.Empty : input;
+
         return $"""
-            你是知识库索引员。读完下面的文件，用一句中文说明它讲的是什么。
+            {lead}
 
             输出规则：
-            1. 只输出这一句话，不要标题、列表、代码块、引号。
-            2. 必须包含具体主体（地区/机构/项目/系统名称），不要写"该文件"、"本文档"。
-            3. 禁止复述文件格式、字数、行数、大小等统计信息。
-            4. 40 字以内。
-            5. 如果正文信息不足，就根据文件名推断，不要说"无法判断"。
+            {rules}
 
+            {context}
             文件名：{Path.GetFileName(entry.PrimaryPath)}
-            {input}
+            {tail}
             """;
+    }
+
+    /// <summary>背景信息块：所在目录 / 格式 / 大小量级。全部是判断主题用的线索，禁止写进摘要。</summary>
+    private static string BuildContextBlock(CatalogEntry entry)
+    {
+        var directory = Path.GetDirectoryName(entry.PrimaryPath.Replace('\\', '/'))?.Replace('\\', '/');
+        var lines = new List<string> { "背景信息（只用于判断主题，不要写进摘要）：" };
+        if (!string.IsNullOrWhiteSpace(directory))
+            lines.Add($"- 所在目录：{directory}");
+        lines.Add($"- 文件格式：{DescribeFormat(entry.Format)}");
+        lines.Add($"- 文件大小：约 {DescribeSize(entry.Size)}");
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>格式 → 人类可读名称（给模型的中文语境，比 "docx" 这种扩展名更容易被小模型理解）。</summary>
+    internal static string DescribeFormat(string format) => format switch
+    {
+        "pdf" => "PDF 文档",
+        "doc" or "docx" or "rtf" or "odt" => "Word 文档",
+        "xls" or "xlsx" or "xlsm" or "ods" or "csv" => "表格",
+        "ppt" or "pptx" or "odp" => "演示文稿",
+        "markdown" => "Markdown 文本",
+        "text" => "纯文本",
+        "json" or "xml" or "yaml" => "结构化数据文件",
+        "html" => "网页",
+        "code" => "源代码文件",
+        "archive" => "压缩包",
+        "image" => "图片",
+        "video" => "视频",
+        "audio" => "音频",
+        _ => "文档"
+    };
+
+    /// <summary>大小量级（一位小数），刻意不给精确字节数，避免小模型把数字抄进摘要。</summary>
+    internal static string DescribeSize(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB"];
+        double value = bytes;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+        return unit == 0 ? $"{bytes} B" : $"{value:0.#} {units[unit]}";
     }
 
     /// <summary>
@@ -514,6 +623,12 @@ public sealed class KnowledgeIngestService : IWikiOperations
     /// 会让思考模型把预算烧光。40 字中文约 30-60 token，留到 160 足够容错。
     /// </summary>
     private const int SummaryMaxTokens = 160;
+
+    /// <summary>
+    /// 摘要硬上限（字符）。prompt 要求 40 字，但小模型常超标（实测最长 57 字，
+    /// 且是把文件名整段复述一遍）。超过上限时在最后一个逗号处收尾，保证仍是完整句。
+    /// </summary>
+    private const int SummaryHardMaxLength = 60;
 
     /// <summary>
     /// 清洗模型输出：裸 LLM 未必严格遵守「只输出一句话」，这里兜住常见违规形态。
@@ -544,9 +659,23 @@ public sealed class KnowledgeIngestService : IWikiOperations
         var sentenceEnd = text.IndexOfAny(new[] { '。', '；', ';' });
         if (sentenceEnd > 0) text = text[..(sentenceEnd + 1)];
 
+        // 超长兜底：在最后一个逗号处收尾，保持完整句而不是硬截断成半句
+        if (text.Length > SummaryHardMaxLength)
+        {
+            var comma = text.LastIndexOfAny(new[] { '，', ',' }, SummaryHardMaxLength);
+            text = comma > 20 ? text[..comma] + "。" : text[..SummaryHardMaxLength].TrimEnd('，', ',', '、') + "。";
+        }
+
         // 拒绝明显不是摘要的输出：模型没听话时宁可留空，由调用方回落机械摘要
         if (text.Length < 6) return string.Empty;
-        if (FileCentricPrefixes.Any(p => text.StartsWith(p, StringComparison.Ordinal)))
+        // 「该文件介绍了黎川县矿+地组合供应的实践。」——违规的是开头那截指代，不是整句。
+        // 早期版本直接判废，导致压缩包/文档类摘要被随机丢弃（实测 zip 清单摘要两轮各丢 1 个）。
+        // 现在剥掉指代从句后看剩余部分：有具体主体就留，纯指代（剩余过短）仍然判废。
+        text = FileReferencePattern().Replace(text, string.Empty).TrimStart('：', ':', '，', ',', ' ');
+        if (text.Length < 6) return string.Empty;
+        // 以「三部门/有关部门」开头 = 整句没有具体主体，违反规则 2。
+        // 只判开头：「江西省六部门联合发文…」有具体主体，不能误杀。
+        if (VagueSubjectPrefixes.Any(p => text.StartsWith(p, StringComparison.Ordinal)))
             return string.Empty;
         if (text.Contains("无法判断", StringComparison.Ordinal) || text.Contains("信息不足", StringComparison.Ordinal))
             return string.Empty;
@@ -559,9 +688,18 @@ public sealed class KnowledgeIngestService : IWikiOperations
         return text.Trim();
     }
 
-    /// <summary>以「该文件/本文档」等开头的输出违反规则 2（必须给具体主体），判废。</summary>
-    private static readonly string[] FileCentricPrefixes =
-        ["该文件", "本文档", "该文档", "这个文件", "这份文件", "此文件", "该资料", "本文件"];
+    /// <summary>
+    /// 开头的「该文件/本文档 + 动词」指代从句。剥掉后剩余部分才是真正的摘要内容。
+    /// </summary>
+    [GeneratedRegex(@"^(?:该|这个|这份|此|本)(?:文件|文档|资料|压缩包|表格|演示文稿|附件|材料)\s*(?:主要)?(?:介绍了|介绍|说明了|说明|讲述了|讲述|记录了|记录|梳理了|梳理|收录了|收录|包含了|包含|讲的是|说的是|内容是|是关于|讲了|是)\s*")]
+    private static partial Regex FileReferencePattern();
+
+    /// <summary>
+    /// 以模糊主体开头的输出判废：「三部门联合发文…」这类句子 agent 无法据此定位归属。
+    /// 实测在 30 条 markdown 摘要里出现 1 条（自然资发〔2026〕122 号被总结成「三部门联合发文…」）。
+    /// </summary>
+    private static readonly string[] VagueSubjectPrefixes =
+        ["多部门", "三部门", "两部门", "四部门", "五部门", "六部门", "有关部门", "相关部门", "多个部门", "几个部门"];
 
     /// <summary>
     /// 以「案例介绍/案例说明」等空洞尾缀收尾、且整句只是文件名改写的输出，判废。
@@ -575,26 +713,10 @@ public sealed class KnowledgeIngestService : IWikiOperations
     private const int EmptyTailMaxLength = 30;
 
     /// <summary>
-    /// 读取文本类文件的正文开头（非文本或读取失败返回 null）。
-    /// 上限 2500 字符：实测这个量级能让 qwen3.5:4b 稳定产出含具体主体的摘要（11/11 合格）；
-    /// 此前按「4KB 字节 + 60 行」截断，长文档的语义信息被切掉，摘要质量明显下降。
+    /// 读取正文预览（非文本或读取失败返回 null）。
+    /// 委托给 <see cref="ContentPreviewExtractor"/>：覆盖文本类、OOXML/ODF、PDF 文本流与 ZIP 条目清单。
     /// </summary>
-    internal static string? TryReadTextPreview(string filePath)
-    {
-        if (!TextExtensions.Contains(Path.GetExtension(filePath))) return null;
-        try
-        {
-            using var stream = File.OpenRead(filePath);
-            var buffer = new byte[8192];
-            var read = stream.Read(buffer, 0, buffer.Length);
-            var text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
-            return text.Length > 2500 ? text[..2500] : text;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
+    internal static string? TryReadTextPreview(string filePath) => ContentPreviewExtractor.Extract(filePath);
 
     /// <summary>把各插件的覆盖情况上报给调用方（面板按 plugin 展示构建情况）。</summary>
     private static void ReportPluginProgress(
@@ -675,6 +797,10 @@ public sealed class KnowledgeIngestService : IWikiOperations
             builder.AppendLine("## 语义摘要");
             builder.AppendLine();
             builder.AppendLine(llmSummary);
+            // 摘要依据必须可见：正文摘要可信，文件名推断的摘要需要读者自行核对
+            var source = entry.Properties.TryGetValue("summary_source", out var s) ? s : "llm-body";
+            builder.AppendLine();
+            builder.AppendLine($"> 摘要依据：{(source == "llm-filename" ? "文件名与所在目录（未读到正文）" : "文件正文")}");
         }
 
         var tags = entry.Tags.Where(t => !t.StartsWith("size/", StringComparison.Ordinal)).ToArray();
