@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 #  KBEA batch code signer — INCREMENTAL
 #  Three tiers to avoid re-signing unchanged files:
 #    1. Already has a valid signature  -> skip
@@ -16,8 +16,11 @@ function Resolve-SignTool {
     if ($env:KBEA_SIGNTOOL -and (Test-Path $env:KBEA_SIGNTOOL)) { return $env:KBEA_SIGNTOOL }
     $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
     if (Test-Path $kits) {
+        # 只取形如 10.0.26100.0 的版本目录：bin 下还混有 arm64 / x86 等架构目录，
+        # 原实现用 -replace '[^0-9.]' 会把 arm64 变成 "64"，[version] 转换直接抛错。
         $candidates = Get-ChildItem $kits -Directory -ErrorAction SilentlyContinue |
-            Sort-Object { [version]($_.Name -replace '[^0-9.]', '') } -Descending
+            Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.Name } -Descending
         foreach ($c in $candidates) {
             $p = Join-Path $c.FullName 'x64\signtool.exe'
             if (Test-Path $p) { return $p }
@@ -44,6 +47,23 @@ $TS_SERVERS = @(
     'http://timestamp.sectigo.com'
     'http://timestamp.globalsign.com/tsa/rfc3161'
     'http://tsa.starfieldtech.com'
+)
+
+# Retry policy for timestamp failures.
+# 实测：DigiCert 时间戳服务器偶发 "could not be reached"，同一文件首次失败、
+# 紧接着重试 4 次全部成功——单次尝试会把这种瞬时抖动当成硬失败。
+$TS_ATTEMPTS_PER_SERVER = 3   # 每个服务器最多试几次
+$TS_RETRY_DELAY_MS      = 1500 # 每次重试前的退避
+
+# 不可重试的失败特征：重试或换时间戳服务器都无意义，直接失败并给出可操作的提示。
+#   - 文件被占用：需要先停掉 KBEA / KBEA.Worker 进程
+#   - 证书缺失/指纹不匹配：需要修证书环境
+$NON_RETRYABLE_PATTERNS = @(
+    'being used by another process'
+    'Access is denied'
+    'No certificates were found'
+    'certificate.*not found'
+    'Cannot find the certificate'
 )
 
 if (-not (Test-Path $SIGNTOOL)) {
@@ -80,11 +100,43 @@ function Test-SignatureValid {
     } catch { return $false }
 }
 
+function Test-NonRetryable {
+    param([string]$Output)
+    foreach ($p in $NON_RETRYABLE_PATTERNS) {
+        if ($Output -match $p) { return $true }
+    }
+    return $false
+}
+
 function Sign-One {
     param([string]$Path)
+
+    # 记录最后一次失败原因，供最终报告使用（区分时间戳抖动 / 文件占用 / 证书问题）
+    $script:LastSignError = ''
+
     foreach ($ts in $TS_SERVERS) {
-        & $SIGNTOOL sign /fd SHA256 /tr $ts /td SHA256 /sha1 $THUMB $Path 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { return $true }
+        for ($attempt = 1; $attempt -le $TS_ATTEMPTS_PER_SERVER; $attempt++) {
+            $output = & $SIGNTOOL sign /fd SHA256 /tr $ts /td SHA256 /sha1 $THUMB $Path 2>&1
+            if ($LASTEXITCODE -eq 0) {
+                if ($attempt -gt 1) {
+                    Write-Host ("  [retry] 第 $attempt 次尝试成功 ($ts)") -ForegroundColor DarkGray
+                }
+                return $true
+            }
+
+            $text = ($output | Out-String).Trim()
+            $script:LastSignError = $text
+
+            # 不可重试：换服务器也是白试，立刻返回让调用方报告
+            if (Test-NonRetryable $text) { return $false }
+
+            # 时间戳类失败：退避后重试同一服务器，仍失败再换下一个服务器
+            if ($attempt -lt $TS_ATTEMPTS_PER_SERVER) {
+                Write-Host ("  [retry] 时间戳失败，${TS_RETRY_DELAY_MS}ms 后重试 ($ts, 第 $attempt/$TS_ATTEMPTS_PER_SERVER 次)") -ForegroundColor DarkGray
+                Start-Sleep -Milliseconds $TS_RETRY_DELAY_MS
+            }
+        }
+        Write-Host ("  [retry] 服务器不可用，切换下一个: $ts") -ForegroundColor DarkGray
     }
     return $false
 }
@@ -131,7 +183,18 @@ for ($i = 0; $i -lt $count; $i++) {
         }
         $ok++
     } else {
-        $failedFiles += $f.FullName
+        # 记录失败原因：原来一律提示「可能被进程占用」，实际多数是时间戳抖动，
+        # 按真实原因分类才能给出可操作的处置建议。
+        $reason = if (Test-NonRetryable $script:LastSignError) {
+            if ($script:LastSignError -match 'being used by another process|Access is denied') {
+                '文件被占用（先执行 Stop-Process -Name KBEA,KBEA.Worker -Force 再重跑）'
+            } else {
+                '证书问题（检查指纹与 CurrentUser\My 存储）'
+            }
+        } else {
+            "所有时间戳服务器均失败（已重试 $($TS_SERVERS.Count * $TS_ATTEMPTS_PER_SERVER) 次）"
+        }
+        $failedFiles += [pscustomobject]@{ Path = $f.FullName; Reason = $reason }
         $fail++
     }
 }
@@ -162,8 +225,14 @@ Write-Host "Verify valid : $vOK   invalid : $vBad" -ForegroundColor $(if ($vBad 
 
 if ($fail -gt 0) {
     Write-Host ""
-    Write-Host "[WARNING] These files could not be signed (may be locked by running process):" -ForegroundColor Yellow
-    $failedFiles | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+    Write-Host "[WARNING] 以下文件签名失败（已按原因分类）：" -ForegroundColor Yellow
+    $failedFiles | ForEach-Object {
+        Write-Host ("  " + $_.Path.Replace("$ARTIFACTS\", '')) -ForegroundColor Yellow
+        Write-Host ("      原因: " + $_.Reason) -ForegroundColor DarkYellow
+    }
+    Write-Host ""
+    Write-Host "  处置：时间戳类失败可直接重跑本脚本（内容未变，走缓存不会重签）；" -ForegroundColor DarkGray
+    Write-Host "        文件占用类需先停进程。" -ForegroundColor DarkGray
 }
 if ($vBad -gt 0) { Write-Host "[WARNING] $vBad file(s) failed verification!" -ForegroundColor Red; exit 2 }
 exit 0
