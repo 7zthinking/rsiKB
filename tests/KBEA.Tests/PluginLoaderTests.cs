@@ -1,3 +1,4 @@
+using System.Windows.Input;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Plugins;
 
@@ -132,7 +133,26 @@ public sealed class PluginLoaderTests
         Assert.Equal("sample", found.Id);
     }
 
-    /// <summary>加载测试用精简宿主上下文（与 WorkerPluginHost 同构：元数据可用、UI no-op）。</summary>
+    /// <summary>
+    /// HasUi 的默认接口实现：四个命令面全为 null（Worker）时为 false，任一非 null（App）时为 true。
+    /// 这是契约级保证——插件只需一次判断，不必逐个判空。
+    /// 默认接口成员只能经接口引用访问，所以这里显式转成 IPluginHostContext。
+    /// </summary>
+    [Fact]
+    public void PluginHostContext_HasUi_FalseWhenAllCommandSurfacesNull()
+    {
+        IPluginHostContext host = new TestPluginHost();
+        Assert.False(host.HasUi);
+    }
+
+    [Fact]
+    public void PluginHostContext_HasUi_TrueWhenAnyCommandSurfacePresent()
+    {
+        IPluginHostContext host = new UiPluginHost();
+        Assert.True(host.HasUi);
+    }
+
+    /// <summary>Worker 形态宿主：四个命令面全为 null（与 WorkerPluginHost 同构）。</summary>
     private sealed class TestPluginHost : IPluginHostContext
     {
         public string HostVersion => "0.3.0";
@@ -162,6 +182,39 @@ public sealed class PluginLoaderTests
             public void AddToolbarGroup(ToolbarGroupVm group) { }
             public void RemoveToolbarGroup(ToolbarGroupVm group) { }
             public void SetGlobalStatus(string message) { }
+        }
+    }
+
+    /// <summary>App 形态宿主：命令面非 null。命令用 no-op 实现，只验证 HasUi 推断。</summary>
+    private sealed class UiPluginHost : IPluginHostContext
+    {
+        public string HostVersion => "0.3.0";
+        public IMetadataWorkbench Metadata { get; } = new MetadataWorkbench();
+        public ISidebarState Sidebar => throw new NotSupportedException();
+        public IBrowserState Browser => throw new NotSupportedException();
+        public IUiSurface Ui => throw new NotSupportedException();
+        public IGitUiCommands? GitUi => new NoopGitUi();
+        public IWikiUiCommands? WikiUi => null;
+        public IArchiveUiCommands? ArchiveUi => null;
+        public ITagUiCommands? TagUi => null;
+
+        private sealed class NoopGitUi : IGitUiCommands
+        {
+            public ICommand CompareConflictCommand => NoopCommand.Instance;
+            public ICommand PullCommand => NoopCommand.Instance;
+            public ICommand SavePushCommand => NoopCommand.Instance;
+            public ICommand HistoryCommand => NoopCommand.Instance;
+            public ICommand BindGitCommand => NoopCommand.Instance;
+            public ICommand ToggleIgnoreCommand => NoopCommand.Instance;
+            public ICommand OpenIgnoreConfigCommand => NoopCommand.Instance;
+        }
+
+        private sealed class NoopCommand : ICommand
+        {
+            public static readonly NoopCommand Instance = new();
+            public event EventHandler? CanExecuteChanged { add { } remove { } }
+            public bool CanExecute(object? parameter) => false;
+            public void Execute(object? parameter) { }
         }
     }
 }

@@ -26,12 +26,9 @@ public sealed class GitPlugin : IPluginEntryPoint, IToolbarContribution
 
     public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
     {
-        var ui = _context?.GitUi;
-        if (ui is null)
-        {
-            // Worker / 无 UI 宿主：不产出按钮
-            return [];
-        }
+        // Worker / 无 UI 宿主：不产出按钮（HasUi 为 false 时四个命令面全为 null）
+        if (_context?.HasUi != true) return [];
+        var ui = _context!.GitUi!;
         // 插件只声明「约定图标 + 短文字 + 提示 + 命令」；
         // 图标的线性风格、排布与放不下时的降级全部由宿主框架负责。
         return

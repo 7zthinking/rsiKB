@@ -1,7 +1,26 @@
 using System.Text.Json;
+using System.Windows.Input;
 using KBEA.Core.Knowledge;
 
 namespace KBEA.Core.Plugins;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 关于本文件里的 ICommand：它不引入 WPF 依赖。
+//
+// ICommand 在 .NET 8 里由 System.ObjectModel 提供（跨平台基础库），
+// 不在 PresentationFramework / WindowsBase 里。本程序集 KBEA.Core 的依赖清单只有
+// System.ObjectModel，没有 PresentationFramework——Worker 进程（无 UI、self-contained）
+// 引用本契约不会拖进 WPF。
+//
+// 之所以仍用 ICommand 而不是自定义命令接口：宿主命令面要直接绑定到 WPF 按钮的
+// Command 属性，自定义接口需要一层适配器，而适配器会丢掉 CanExecuteChanged 的
+// 弱引用语义（按钮订阅后无法释放）。第三方插件实现 ICommand 也只需 System.ObjectModel。
+//
+// 插件真正需要 WPF 的只有一处：ISettingsContribution 的 SettingsPageVm.Content
+// 要装 FrameworkElement——那里刻意用 object 而非 FrameworkElement，把 WPF 依赖
+// 挡在 Core 之外（见该类型注释）。需要构建 WPF 元素的插件自行加
+// <FrameworkReference Include="Microsoft.WindowsDesktop.App" />。
+// ─────────────────────────────────────────────────────────────────────────────
 
 public interface IAssistantProvider { string DisplayName { get; } }
 public interface IReportProvider { string DisplayName { get; } }
@@ -439,22 +458,36 @@ public interface IPluginHostContext
     /// 标签面板窗口与词表编辑留在宿主（docs/plugin-architecture.md §5）。
     /// </summary>
     ITagUiCommands? TagUi { get; }
+
+    /// <summary>
+    /// 宿主是否提供 UI 命令面。App 内为 true，Worker 内为 false（四个命令面全为 null）。
+    /// </summary>
+    /// <remarks>
+    /// 用默认接口实现按四个命令面推断，宿主无需显式实现——现有宿主实现零改动。
+    /// 插件据此一次判断即可，不必逐个写 <c>context.GitUi is null</c>：
+    /// <code>
+    /// if (!context.HasUi) return [];   // Worker / 无 UI 宿主：不产出按钮
+    /// </code>
+    /// 注意 <see cref="Ui"/> 在 Worker 内是 no-op 而非 null——往里注册工具栏分组不会报错，
+    /// 但按钮永远不会出现。判断「有没有 UI」请用本属性，不要用 <c>Ui is null</c>。
+    /// </remarks>
+    bool HasUi => GitUi is not null || WikiUi is not null || ArchiveUi is not null || TagUi is not null;
 }
 
 /// <summary>宿主暴露给标签插件的命令集。</summary>
 public interface ITagUiCommands
 {
     /// <summary>为当前选中文件打开标签编辑面板。</summary>
-    System.Windows.Input.ICommand OpenTagPanelCommand { get; }
+    ICommand OpenTagPanelCommand { get; }
 
     /// <summary>打开标签词表管理（设置页同源）。</summary>
-    System.Windows.Input.ICommand OpenTagManagerCommand { get; }
+    ICommand OpenTagManagerCommand { get; }
 
     /// <summary>
     /// 打开颜色标记选择器（宿主实现）：按钮面随选中文件显示当前颜色（无则空圆点），
     /// 点开横向 7 色 + 空色，选一个即写入该文件的颜色标记。CommandParameter 为锚定按钮。
     /// </summary>
-    System.Windows.Input.ICommand SetTagColorCommand { get; }
+    ICommand SetTagColorCommand { get; }
 
     /// <summary>
     /// 构建「标签管理」页面内容（设置页用）。
@@ -467,45 +500,45 @@ public interface ITagUiCommands
 public interface IArchiveUiCommands
 {
     /// <summary>标记关键节点（执行一次 rsync 归档）。</summary>
-    System.Windows.Input.ICommand ArchiveCommand { get; }
+    ICommand ArchiveCommand { get; }
 
     /// <summary>查看留档历史。</summary>
-    System.Windows.Input.ICommand ArchiveHistoryCommand { get; }
+    ICommand ArchiveHistoryCommand { get; }
 }
 
 /// <summary>宿主暴露给 WIKI 插件的工具栏命令集。</summary>
 public interface IWikiUiCommands
 {
     /// <summary>打开元数据构建面板（MetadataConfigWindow）。</summary>
-    System.Windows.Input.ICommand OpenMetadataConfigCommand { get; }
+    ICommand OpenMetadataConfigCommand { get; }
 }
 
 /// <summary>宿主暴露给 Git 插件的工具栏命令集（均为可绑定 ICommand，带 CanExecute 状态）。</summary>
 public interface IGitUiCommands
 {
     /// <summary>版本比对（HEAD 基线 vs 工作区）。</summary>
-    System.Windows.Input.ICommand CompareConflictCommand { get; }
+    ICommand CompareConflictCommand { get; }
 
     /// <summary>拉取更新。</summary>
-    System.Windows.Input.ICommand PullCommand { get; }
+    ICommand PullCommand { get; }
 
     /// <summary>保存并上传。</summary>
-    System.Windows.Input.ICommand SavePushCommand { get; }
+    ICommand SavePushCommand { get; }
 
     /// <summary>Git 状态及历史。</summary>
-    System.Windows.Input.ICommand HistoryCommand { get; }
+    ICommand HistoryCommand { get; }
 
     /// <summary>Git 远程配置。</summary>
-    System.Windows.Input.ICommand BindGitCommand { get; }
+    ICommand BindGitCommand { get; }
 
     /// <summary>
     /// 切换忽略状态：把当前选中的文件/文件夹加入忽略清单；
     /// 若已被忽略则取消忽略（按钮为 toggle 语义）。
     /// </summary>
-    System.Windows.Input.ICommand ToggleIgnoreCommand { get; }
+    ICommand ToggleIgnoreCommand { get; }
 
     /// <summary>打开忽略清单可视化面板。</summary>
-    System.Windows.Input.ICommand OpenIgnoreConfigCommand { get; }
+    ICommand OpenIgnoreConfigCommand { get; }
 }
 
 /// <summary>
@@ -596,14 +629,14 @@ public sealed record ToolbarButtonVm
     public string Tooltip { get; init; } = string.Empty;
 
     /// <summary>点击动作（宿主命令）。</summary>
-    public System.Windows.Input.ICommand? Command { get; init; }
+    public ICommand? Command { get; init; }
 
     /// <summary>
     /// 按钮右侧小尖头的下拉动作（可选）。
     /// 非空时宿主把按钮渲染为「主按钮 + ▾ 小箭头」：主按钮执行 <see cref="Command"/>，
     /// 小箭头执行本命令（如「忽略」旁的小尖头打开 ignore 配置面板）。
     /// </summary>
-    public System.Windows.Input.ICommand? DropdownCommand { get; init; }
+    public ICommand? DropdownCommand { get; init; }
 
     /// <summary>小尖头下拉的悬停提示。</summary>
     public string DropdownTooltip { get; init; } = string.Empty;
