@@ -602,7 +602,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             if (!Directory.Exists(catalogDirectory) || !Directory.EnumerateFiles(catalogDirectory, "*.json").Any())
             {
                 KnowledgeSearch.Reset();
-                _dialogs.Info("该空间尚未生成知识索引。\n\n请先点击工具栏「◈ 整理知识索引」，扫描文件生成标签与描述后再检索。");
+                // 指引文案必须与当前工具栏一致：插件化改造后「整理知识索引」已下线，
+                // 入口改为 Wiki 插件贡献的「知识WIKI」按钮（Tooltip 见 WikiPlugin.cs）。
+                _dialogs.Info("该空间尚未生成知识索引。\n\n请先点击工具栏「知识WIKI」，扫描文件生成标签与描述后再检索。");
                 return;
             }
 

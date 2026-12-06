@@ -65,15 +65,14 @@ try
     }
     else Console.WriteLine("WARN 未找到「冒烟空间」树节点");
 
-    // 查找语义检索入口（搜索框）、整理知识索引按钮
+    // 查找语义检索入口（搜索框）与知识WIKI 入口
     var searchBox = FindSearchBox(window);
     Console.WriteLine(searchBox is not null ? $"PASS 找到搜索框: {searchBox.Current.HelpText}" : "WARN 未找到搜索框");
 
-    var ingestButton = FindButtonByContent(window, "整理知识索引");
-    Console.WriteLine(ingestButton is not null ? "PASS 找到「◈ 整理知识索引」按钮" : "FAIL 未找到整理知识索引按钮");
-
-    var metadataButton = FindButtonByContent(window, "元数据面板");
-    Console.WriteLine(metadataButton is not null ? "PASS 找到「◧ 元数据面板」按钮" : "FAIL 未找到元数据面板按钮");
+    // 插件化改造后「整理知识索引」「元数据面板」两个宿主按钮已下线，
+    // 统一改为 Wiki 插件经 IToolbarContribution 贡献的「知识WIKI」按钮（Label=WIKI，按 Tooltip 定位）。
+    var metadataButton = FindButtonByToolTip(window, "知识WIKI");
+    Console.WriteLine(metadataButton is not null ? "PASS 找到「知识WIKI」工具栏按钮" : "FAIL 未找到知识WIKI 按钮");
 
     var spaceMetadataButton = FindButtonByToolTip(window, "查看该知识库的元数据构建情况");
     Console.WriteLine(spaceMetadataButton is not null ? "PASS 找到空间树「◈ 元数据」配置图标" : "FAIL 未找到空间树元数据配置图标");
@@ -92,7 +91,7 @@ try
             while (DateTime.UtcNow < deadline && panel is null)
             {
                 Thread.Sleep(400);
-                panel = FindWindowByName(window, "知识库元数据");
+                panel = FindWindowByName(window, "知识WIKI元数据");
             }
             Console.WriteLine(panel is not null ? "PASS 元数据面板已打开" : "FAIL 未找到元数据面板窗口");
             if (panel is not null)
@@ -185,17 +184,6 @@ static AutomationElement? FindSearchBox(AutomationElement root)
         if (help.Contains("语义检索")) return e;
     }
     return edits.Count > 0 ? edits[0] : null;
-}
-
-static AutomationElement? FindButtonByContent(AutomationElement root, string content)
-{
-    var buttons = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-    foreach (AutomationElement b in buttons)
-    {
-        var n = b.Current.Name;
-        if (n.Contains(content, StringComparison.OrdinalIgnoreCase)) return b;
-    }
-    return null;
 }
 
 static AutomationElement? FindButtonByToolTip(AutomationElement root, string toolTip)
