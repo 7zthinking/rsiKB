@@ -30,6 +30,9 @@ public static class WikiOperationsProvider
     public static IWikiOperations? Instance { get; private set; }
 
     public static void Register(IWikiOperations implementation) => Instance = implementation;
+
+    /// <summary>清空注册（仅供测试隔离用：进程内单实现，测试之间需要互不污染）。</summary>
+    public static void Reset() => Instance = null;
 }
 
 /// <summary>整理结果统计（原 KnowledgeIngestService.IngestReport，P3 随契约提升为 Core 类型）。</summary>

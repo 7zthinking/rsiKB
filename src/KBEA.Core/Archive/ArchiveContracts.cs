@@ -38,4 +38,7 @@ public static class ArchiveOperationsProvider
     public static IArchiveOperations? Instance { get; private set; }
 
     public static void Register(IArchiveOperations implementation) => Instance = implementation;
+
+    /// <summary>清空注册（仅供测试隔离用：进程内单实现，测试之间需要互不污染）。</summary>
+    public static void Reset() => Instance = null;
 }

@@ -1,0 +1,8 @@
+<UserControl x:Class="KBEA.App.Views.Settings.ProfilePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- 面板内容在 code-behind 构建：SettingsWindow 原本 9 个面板全用 C# 拼控件，
+         本次拆分只把面板搬进独立 UserControl（便于单独阅读与修改），未改写为声明式 XAML——
+         组织/插件/服务面板含大量动态列表与事件，改写风险远高于收益。 -->
+    <ContentControl x:Name="Root" />
+</UserControl>

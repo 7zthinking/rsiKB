@@ -42,6 +42,7 @@ public partial class App : Application
         // rsync 归档已随本次迁入 kbea-plugin-rsync：宿主经 ArchiveOperationsProvider.Instance 解析 IArchiveOperations
         services.AddSingleton<PluginCatalog>();
         services.AddSingleton<WorkerClient>();
+        services.AddSingleton<IWorkerClient>(sp => sp.GetRequiredService<WorkerClient>());
         services.AddSingleton<IDialogService, DialogService>();
         services.AddSingleton<MainViewModel>();
         services.AddSingleton<MainWindow>();
@@ -51,6 +52,17 @@ public partial class App : Application
         var window = _services.GetRequiredService<MainWindow>();
         MainWindow = window;
         window.Show();
+
+        // 设置窗口自检入口（调试用）：逐个切换全部分类面板，捕获加载期异常与 XAML 解析错误。
+        // 外部 UIA 自动化点不到 WindowChrome 标题栏里的设置按钮，故在应用内驱动。
+        if (e.Args.Contains("--settings-smoke"))
+        {
+            var code = SettingsSmoke.Run(viewModel.Configuration, Console.WriteLine);
+            Console.WriteLine(code == 0 ? "== 设置窗口自检全部通过 ==" : $"== 设置窗口自检失败（退出码 {code}）==");
+            Shutdown(code);
+            return;
+        }
+
         var openIndex = Array.IndexOf(e.Args, "--open");
         if (openIndex >= 0 && openIndex + 1 < e.Args.Length && Directory.Exists(e.Args[openIndex + 1]))
             viewModel.OpenLocal(e.Args[openIndex + 1]);

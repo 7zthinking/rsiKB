@@ -4,6 +4,7 @@ using KBEA.App.Views;
 using KBEA.Core.Archive;
 using KBEA.Core.Git;
 using KBEA.Core.Models;
+using KBEA.Core.Tags;
 using KBEA.Core.Team;
 using Microsoft.Win32;
 
@@ -89,6 +90,42 @@ public sealed class DialogService : IDialogService
     {
         var dialog = new RecordListWindow(title, records) { Owner = Application.Current.MainWindow };
         dialog.ShowDialog();
+    }
+
+    public void ShowConflictDiff(IGitOperations git, string repositoryPath, string relativePath)
+    {
+        var window = new Views.ConflictDiffWindow(git, repositoryPath, relativePath)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
+    public void ShowGitIgnore(IGitOperations git, string repositoryPath, string displayName)
+    {
+        var window = new Views.GitIgnoreWindow(git, repositoryPath, displayName)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
+    public bool ShowTagPanel(ITagOperations ops, string spacePath, string relativePath, string displayName)
+    {
+        var window = new Views.TagPanelWindow(ops, spacePath, relativePath, displayName)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        return window.ShowDialog() == true;
+    }
+
+    public void ShowTagManager(ITagOperations ops, string spacePath, string spaceName)
+    {
+        var window = new Views.TagManagerWindow(ops, spacePath, spaceName)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
     }
 
     public void ShowTeamManager(TeamShareClient teamService, AppConfiguration configuration, Action onChanged)

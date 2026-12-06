@@ -37,11 +37,13 @@ public sealed class TeamShareClient : IDisposable
     /// <summary>后台同步状态变化（true = 正在同步；UI 显示 loading 动画）。</summary>
     public event Action<bool>? SyncingChanged;
 
-    public TeamShareClient(Action<string>? log = null, string? storeRoot = null)
+    public TeamShareClient(Action<string>? log = null, string? storeRoot = null, MachineIdentity? identity = null)
     {
         _log = log ?? (_ => { });
         _store = new TeamStore(storeRoot);
-        _identity = MachineIdentity.LoadOrCreate();
+        // identity 省略时走默认机器身份（读写 %APPDATA%\KBEA\profile.json）；
+        // 测试传临时身份，避免污染真实用户环境。
+        _identity = identity ?? MachineIdentity.LoadOrCreate();
         _client = new TeamClient(_identity);
         _mirror = new TeamSpaceMirror(_client, GetPeer);
         _cache = new ContentCache();

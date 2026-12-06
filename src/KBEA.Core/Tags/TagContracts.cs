@@ -48,6 +48,9 @@ public static class TagOperationsProvider
     /// </summary>
     public static void Register(Func<string, ITagOperations> factory) =>
         Instance = new SpaceScopedTagOperations(factory);
+
+    /// <summary>清空注册（仅供测试隔离用：进程内单实现，测试之间需要互不污染）。</summary>
+    public static void Reset() => Instance = null;
 }
 
 /// <summary>

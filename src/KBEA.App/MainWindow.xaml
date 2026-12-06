@@ -102,7 +102,7 @@
                                 </TextBlock>
                                 <Button Grid.Column="3" Content="×" FontSize="16" Width="25" Height="25" Padding="0" Margin="2,0,0,0" BorderThickness="0" Background="Transparent" HorizontalAlignment="Right" VerticalAlignment="Center"
                                         Command="{Binding DataContext.CloseTabCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                        CommandParameter="{Binding}" ToolTip="关闭标签">
+                                        CommandParameter="{Binding}" ToolTip="关闭标签" AutomationProperties.Name="关闭标签">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource IconButton}">
                                             <Setter Property="Visibility" Value="Visible" />
@@ -141,9 +141,9 @@
                     <Image x:Name="IconSettings" Source="{toolbar:ToolbarIconSource Image=Settings}" Width="16" Height="16" />
                 </Button>
                 <Border Width="1" Height="18" Background="{DynamicResource BorderBrush}" Margin="5,0" />
-                <Button Style="{StaticResource IconButton}" ToolTip="最小化" Content="—" Width="42" Click="Minimize_Click" />
-                <Button Style="{StaticResource IconButton}" ToolTip="最大化或还原" Content="□" Width="42" Click="Maximize_Click" />
-                <Button Style="{StaticResource IconButton}" ToolTip="关闭" Content="×" FontSize="18" Width="46" Click="Close_Click" />
+                <Button Style="{StaticResource IconButton}" ToolTip="最小化" Content="—" Width="42" Click="Minimize_Click" AutomationProperties.Name="最小化" />
+                <Button Style="{StaticResource IconButton}" ToolTip="最大化或还原" Content="□" Width="42" Click="Maximize_Click" AutomationProperties.Name="最大化或还原" />
+                <Button Style="{StaticResource IconButton}" ToolTip="关闭" Content="×" FontSize="18" Width="46" Click="Close_Click" AutomationProperties.Name="关闭" />
             </StackPanel>
         </Grid>
 
@@ -200,11 +200,11 @@
                                                 <Border Grid.Column="2" Background="{DynamicResource WarningBrush}" CornerRadius="3" Padding="4,0" Margin="6,0,0,0" Visibility="{Binding Badge, Converter={StaticResource StringToVisibility}}">
                                                     <TextBlock Text="{Binding Badge}" Foreground="White" FontSize="9" />
                                                 </Border>
-                                                <Button Grid.Column="3" Content="◈" Style="{StaticResource IconButton}" FontSize="13" Padding="3,0" Margin="3,0,0,0" ToolTip="查看该知识库的元数据构建情况" Visibility="{Binding IsSpace, Converter={StaticResource BoolToVisibility}}"
+                                                <Button Grid.Column="3" Content="◈" Style="{StaticResource IconButton}" FontSize="13" Padding="3,0" Margin="3,0,0,0" ToolTip="查看该知识库的元数据构建情况" AutomationProperties.Name="查看该知识库的元数据构建情况" Visibility="{Binding IsSpace, Converter={StaticResource BoolToVisibility}}"
                                                         Command="{Binding DataContext.ShowSpaceMetadataCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
-                                                <Button Grid.Column="4" Content="✎" Style="{StaticResource IconButton}" FontSize="15" Padding="3,0" Margin="3,0,0,0" ToolTip="编辑空间（重命名 / 重新绑定位置）" Visibility="{Binding IsSpace, Converter={StaticResource BoolToVisibility}}"
+                                                <Button Grid.Column="4" Content="✎" Style="{StaticResource IconButton}" FontSize="15" Padding="3,0" Margin="3,0,0,0" ToolTip="编辑空间（重命名 / 重新绑定位置）" AutomationProperties.Name="编辑空间" Visibility="{Binding IsSpace, Converter={StaticResource BoolToVisibility}}"
                                                         Command="{Binding DataContext.EditSpaceCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
-                                                <Button Grid.Column="4" Content="✎" Style="{StaticResource IconButton}" FontSize="15" Padding="3,0" Margin="3,0,0,0" ToolTip="重命名目录" Visibility="{Binding IsDirectory, Converter={StaticResource BoolToVisibility}}"
+                                                <Button Grid.Column="4" Content="✎" Style="{StaticResource IconButton}" FontSize="15" Padding="3,0" Margin="3,0,0,0" ToolTip="重命名目录" AutomationProperties.Name="重命名目录" Visibility="{Binding IsDirectory, Converter={StaticResource BoolToVisibility}}"
                                                         Command="{Binding DataContext.EditDirectoryCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
                                             </Grid>
                                         </HierarchicalDataTemplate>
@@ -447,7 +447,7 @@
                         <Grid x:Name="ToolbarHost" SizeChanged="ToolbarHost_SizeChanged">
                             <DockPanel x:Name="ToolbarPanel" HorizontalAlignment="Left">
                                 <!-- 溢出按钮放最右侧 -->
-                                <ToggleButton x:Name="ToolbarOverflowButton" DockPanel.Dock="Right" Style="{StaticResource IconToggleButton}" Content="⋮" FontSize="16" Width="28" Height="28" Padding="0" Visibility="Collapsed" ToolTip="更多工具" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" />
+                                <ToggleButton x:Name="ToolbarOverflowButton" DockPanel.Dock="Right" Style="{StaticResource IconToggleButton}" Content="⋮" FontSize="16" Width="28" Height="28" Padding="0" Visibility="Collapsed" ToolTip="更多工具" AutomationProperties.Name="更多工具" BorderThickness="0" Background="Transparent" VerticalAlignment="Center" />
                                 <!-- 内置工具组（收藏/编目）：框架按组渲染，放不下时整组收起为首按钮+下拉 -->
                                 <ContentControl x:Name="BuiltinToolbarGroup" DockPanel.Dock="Left" />
                                 <!-- 插件工具组：插件只声明图标/提示/命令，分组与收起由框架负责 -->
@@ -547,7 +547,7 @@
                                             <Setter Property="ToolTip" Value="Git 状态：新增 / 已修改 / 已删除 / 重命名 / 冲突 / 忽略" />
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding GitState}" Value="冲突">
-                                                    <Setter Property="Foreground" Value="#E05252" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
                                                     <Setter Property="FontWeight" Value="Bold" />
                                                     <Setter Property="ToolTip" Value="该文件存在合并冲突，选中后点击「⚖ 版本比对」解决" />
                                                 </DataTrigger>
@@ -724,7 +724,7 @@
                                                     <Button Content="打开" Style="{StaticResource IconButton}" Command="{Binding DataContext.KnowledgeSearch.OpenHitCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}" />
                                                     <Button Content="所在文件夹" Style="{StaticResource IconButton}" Command="{Binding DataContext.KnowledgeSearch.OpenFolderCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}" ToolTip="新标签页定位到该文件所在文件夹" />
                                                     <Button Content="⌄" Style="{StaticResource IconButton}" Command="{Binding DataContext.KnowledgeSearch.ToggleSiblingsCommand, RelativeSource={RelativeSource AncestorType=ListBox}}" CommandParameter="{Binding}"
-                                                            Visibility="{Binding HasSiblings, Converter={StaticResource BoolToVisibility}}" ToolTip="{Binding SiblingSummary}" />
+                                                            Visibility="{Binding HasSiblings, Converter={StaticResource BoolToVisibility}}" ToolTip="{Binding SiblingSummary}" AutomationProperties.Name="展开或收起同目录结果" />
                                                 </StackPanel>
                                             </Grid>
                                             <!-- 地址 + 时间版本同行：地址头尾部可见、中段省略；时间版本右对齐 -->
@@ -873,7 +873,7 @@
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <StackPanel Orientation="Horizontal">
                                         <TextBlock Text="✦ 知识助手" FontSize="17" FontWeight="SemiBold" />
-                                        <Button HorizontalAlignment="Right" Content="×" Background="Transparent" BorderThickness="0" Command="{Binding ToggleAssistantCommand}" />
+                                        <Button HorizontalAlignment="Right" Content="×" Background="Transparent" BorderThickness="0" Command="{Binding ToggleAssistantCommand}" AutomationProperties.Name="关闭助手" />
                                     </StackPanel>
                                     <StackPanel Grid.Row="1" VerticalAlignment="Center">
                                         <TextBlock Text="◌" FontSize="54" HorizontalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />

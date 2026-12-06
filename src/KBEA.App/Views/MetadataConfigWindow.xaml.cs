@@ -14,14 +14,14 @@ namespace KBEA.App.Views;
 /// </summary>
 public partial class MetadataConfigWindow : Window
 {
-    private readonly WorkerClient _worker;
+    private readonly IWorkerClient _worker;
     private readonly List<SpaceDefinition> _spaces;
     private readonly System.Windows.Threading.DispatcherTimer _timer;
 
     /// <summary>状态提示回传，由主窗口写入状态栏。</summary>
     public event EventHandler<string>? StatusChanged;
 
-    public MetadataConfigWindow(WorkerClient worker, List<SpaceDefinition> spaces)
+    public MetadataConfigWindow(IWorkerClient worker, List<SpaceDefinition> spaces)
     {
         _worker = worker;
         _spaces = spaces;

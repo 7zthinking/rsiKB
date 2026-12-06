@@ -114,6 +114,7 @@ public partial class TagManagerPanel : UserControl
                 Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = "删除该标签项"
             };
+            System.Windows.Automation.AutomationProperties.SetName(remove, "删除该标签项");
             remove.Click += (_, _) =>
             {
                 category.Items.Remove(item);
