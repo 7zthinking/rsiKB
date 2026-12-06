@@ -182,9 +182,20 @@ public class McpProtocolTests
     [Fact]
     public async Task UnknownMethod_ReturnsMethodNotFound()
     {
-        var response = await CreateServer().HandleRequestAsync("""{"jsonrpc":"2.0","id":5,"method":"resources/list"}""", null);
+        // resources/list 已实现（见 McpToolsTests）；这里用一个真正未实现的方法
+        var response = await CreateServer().HandleRequestAsync("""{"jsonrpc":"2.0","id":5,"method":"prompts/list"}""", null);
         using var doc = JsonDocument.Parse(response!);
         Assert.Equal(-32601, doc.RootElement.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    /// <summary>没注册任何 resource 时不声明 resources 能力，避免客户端以为能读 kbea://*。</summary>
+    [Fact]
+    public async Task Initialize_OmitsResourcesCapabilityWhenNoneRegistered()
+    {
+        var response = await CreateServer().HandleRequestAsync("""{"jsonrpc":"2.0","id":8,"method":"initialize","params":{}}""", null);
+        using var doc = JsonDocument.Parse(response!);
+        var capabilities = doc.RootElement.GetProperty("result").GetProperty("capabilities");
+        Assert.Equal(JsonValueKind.Null, capabilities.GetProperty("resources").ValueKind);
     }
 
     [Fact]

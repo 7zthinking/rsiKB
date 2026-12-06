@@ -14,11 +14,13 @@ public sealed class KnowledgeSearchService
     private readonly string _metadataPath;
     private readonly CatalogStore _catalog;
     private readonly QueryParser _parser = new();
+    private readonly Func<IReadOnlyList<CatalogEntry>> _entriesProvider;
 
-    public KnowledgeSearchService(string metadataPath)
+    public KnowledgeSearchService(string metadataPath, Func<IReadOnlyList<CatalogEntry>>? entriesProvider = null)
     {
         _metadataPath = Path.GetFullPath(metadataPath);
         _catalog = new CatalogStore(_metadataPath);
+        _entriesProvider = entriesProvider ?? _catalog.LoadAll;
     }
 
     /// <summary>
@@ -58,6 +60,15 @@ public sealed class KnowledgeSearchService
         /// <summary>专题层生成的 LLM 语义摘要（未生成时为 null，回落到机械摘要行）。</summary>
         public string? LlmSummary { get; init; }
 
+        /// <summary>
+        /// 摘要依据：llm-body（读了正文）/ llm-filename（仅凭文件名与目录推断）/ null（无 LLM 摘要）。
+        /// agent 必须能区分这两者——后者只是文件名提炼，不能当成内容事实引用。
+        /// </summary>
+        public string? SummarySource { get; init; }
+
+        /// <summary>关联文档 hash（同版本簇成员或内容相近文件）。</summary>
+        public List<string> Related { get; init; } = [];
+
         /// <summary>同簇的其他版本（折叠展示用）。</summary>
         public List<SearchHit> Siblings { get; set; } = [];
 
@@ -88,24 +99,94 @@ public sealed class KnowledgeSearchService
         }
     }
 
+    /// <summary>
+    /// 检索入参：自然语言 query + 结构化 filters + 分页。
+    /// filters 与 query 里解析出的分面取交集——agent 可以先用自然语言粗查，
+    /// 再用 filters 精确收窄，不必把条件塞进句子碰运气。
+    /// </summary>
+    public sealed class SearchOptions
+    {
+        public string Query { get; init; } = string.Empty;
+
+        /// <summary>返回条数上限（分页页大小）。</summary>
+        public int TopK { get; init; } = 50;
+
+        /// <summary>跳过前 N 条（与 TopK 一起构成分页）。</summary>
+        public int Offset { get; init; }
+
+        /// <summary>是否折叠版本簇（默认折叠：同簇只回代表条目，其余进 Siblings）。</summary>
+        public bool ExpandVersions { get; init; } = true;
+
+        /// <summary>
+        /// 关键词一个都没命中时，是否退回「按分面过滤后的全量候选」。
+        /// UI 需要这个兜底（否则纯分面浏览会空），agent 不需要——它会把兜底当成命中。
+        /// </summary>
+        public bool AllowFallback { get; init; } = true;
+
+        /// <summary>限定目录（相对空间根，'/' 或 '\' 均可）。</summary>
+        public string? Folder { get; init; }
+
+        /// <summary>限定格式（任一命中即保留）。</summary>
+        public IReadOnlyList<string> Formats { get; init; } = [];
+
+        /// <summary>限定命名空间标签（全部命中才保留，AND 语义）。</summary>
+        public IReadOnlyList<string> Tags { get; init; } = [];
+
+        public DateTimeOffset? DateFrom { get; init; }
+        public DateTimeOffset? DateTo { get; init; }
+        public double? MinPages { get; init; }
+        public double? MaxPages { get; init; }
+    }
+
     /// <summary>检索结果集合。</summary>
     public sealed class SearchOutcome
     {
         public IReadOnlyList<SearchHit> Hits { get; init; } = [];
         public QueryParser.ParsedQuery Query { get; init; } = new();
+
+        /// <summary>空间内索引条目总数（未过滤）。0 表示该空间还没建索引。</summary>
+        public int TotalEntries { get; init; }
+
+        /// <summary>分面与 filters 过滤后的候选数（排序前）。</summary>
         public int TotalCandidates { get; init; }
+
+        /// <summary>排序（并折叠版本簇）后的总命中数——分页的 total。</summary>
+        public int TotalMatches { get; init; }
+
+        public int Offset { get; init; }
+
+        /// <summary>下一页的 offset；没有更多时为 null。</summary>
+        public int? NextOffset { get; init; }
+
+        public bool HasMore => NextOffset.HasValue;
+
         public bool UsedFts { get; init; }
+
+        /// <summary>
+        /// 本次结果是「关键词没命中、退回全量候选」的兜底。
+        /// agent 看到 true 必须知道这不是命中，只是分面过滤后的清单。
+        /// </summary>
+        public bool IsFallback { get; init; }
+
+        /// <summary>命中集的分面分布，供二次查询收窄。</summary>
+        public SearchFacets Facets { get; init; } = SearchFacets.Empty;
     }
 
-    /// <summary>执行一次检索。</summary>
-    public SearchOutcome Search(string query, int topK = 50, bool expandVersions = true)
-    {
-        var parsed = _parser.Parse(query);
-        var entries = _catalog.LoadAll();
-        if (entries.Count == 0) return new SearchOutcome { Query = parsed };
+    /// <summary>执行一次检索（兼容旧调用：纯 query + topK）。</summary>
+    public SearchOutcome Search(string query, int topK = 50, bool expandVersions = true) =>
+        Search(new SearchOptions { Query = query, TopK = topK, ExpandVersions = expandVersions });
 
-        // L2 分面预过滤
-        var candidates = entries.Where(e => MatchesFacets(e, parsed)).ToList();
+    /// <summary>执行一次检索。</summary>
+    public SearchOutcome Search(SearchOptions options)
+    {
+        var parsed = _parser.Parse(options.Query);
+        var entries = _entriesProvider();
+        if (entries.Count == 0)
+            return new SearchOutcome { Query = parsed, Offset = options.Offset };
+        // L2 分面预过滤：query 解析出的分面 ∩ 结构化 filters
+        var candidates = entries
+            .Where(e => MatchesFacets(e, parsed) && MatchesOptions(e, options))
+            .ToList();
         var totalCandidates = candidates.Count;
 
         // L3 排序：FTS5 稀疏匹配 + 标签加权（标签加权对所有候选生效）
@@ -127,63 +208,119 @@ public sealed class KnowledgeSearchService
             }
         }
 
+        // 兜底：关键词零命中。纯分面查询属于正常浏览，不算兜底。
+        var isFallback = false;
         if (hits.Count == 0)
         {
-            foreach (var entry in candidates)
-            {
-                hits.Add(BuildHit(entry, BaseScore + TagBonus(entry, parsed)));
-            }
+            isFallback = !parsed.IsPureFacet;
+            if (!isFallback || options.AllowFallback)
+                foreach (var entry in candidates)
+                    hits.Add(BuildHit(entry, BaseScore + TagBonus(entry, parsed)));
         }
 
         // 排序：分数降序 → 修改时间降序
         var ordered = hits
             .OrderByDescending(h => h.Score)
             .ThenByDescending(h => h.Mtime)
-            .Take(topK)
             .ToList();
 
         // L4 版本簇折叠：同簇版本只保留一条代表（最新/完整版优先），其余版本收进代表条目的 Siblings
-        if (expandVersions)
-        {
-            var byCluster = entries
-                .Where(e => !string.IsNullOrEmpty(e.ClusterId))
-                .GroupBy(e => e.ClusterId!)
-                .ToDictionary(g => g.Key, g => g.ToList());
+        var matched = options.ExpandVersions ? FoldVersionClusters(ordered, entries) : ordered;
 
-            var merged = new List<SearchHit>();
-            var consumedClusters = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var hit in ordered)
-            {
-                if (string.IsNullOrEmpty(hit.ClusterId) || !byCluster.TryGetValue(hit.ClusterId, out var members))
-                {
-                    merged.Add(hit);
-                    continue;
-                }
-                if (!consumedClusters.Add(hit.ClusterId)) continue; // 同簇其余成员已被代表条目吸收
-
-                // 代表：簇内最新成员（mtime 最迟；并列时取"最新/完整版"角色者优先）
-                var representative = members
-                    .OrderByDescending(m => m.Mtime)
-                    .ThenByDescending(m => m.Tags.Contains("version/latest") || m.Tags.Contains("version/full") ? 1 : 0)
-                    .First();
-                var rep = BuildHit(representative, Math.Max(hit.Score, ScoreOf(ordered, representative.Hash)));
-                rep.Siblings = members
-                    .Where(m => m.Hash != representative.Hash)
-                    .OrderByDescending(m => m.Mtime)
-                    .Select(m => BuildHit(m, 0))
-                    .ToList();
-                merged.Add(rep);
-            }
-            ordered = merged;
-        }
+        // 分页：先折叠再切片，保证 offset 翻页稳定（翻页不会因为簇折叠而漏项或重复）
+        var offset = Math.Max(0, options.Offset);
+        var topK = Math.Max(1, options.TopK);
+        var page = matched.Skip(offset).Take(topK).ToList();
+        var nextOffset = offset + page.Count < matched.Count ? offset + page.Count : (int?)null;
 
         return new SearchOutcome
         {
-            Hits = ordered,
+            Hits = page,
             Query = parsed,
+            TotalEntries = entries.Count,
             TotalCandidates = totalCandidates,
-            UsedFts = usedFts
+            TotalMatches = matched.Count,
+            Offset = offset,
+            NextOffset = nextOffset,
+            UsedFts = usedFts,
+            IsFallback = isFallback,
+            Facets = KnowledgeBrowseService.BuildFacets(
+                matched.Select(h => (h.Format, (IReadOnlyCollection<string>)h.Tags, h.RelativePath, h.Mtime)))
         };
+    }
+
+    /// <summary>版本簇折叠：每个簇只留一个代表条目，其余成员收进 Siblings。</summary>
+    private static List<SearchHit> FoldVersionClusters(List<SearchHit> ordered, IReadOnlyList<CatalogEntry> entries)
+    {
+        var byCluster = entries
+            .Where(e => !string.IsNullOrEmpty(e.ClusterId))
+            .GroupBy(e => e.ClusterId!)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var merged = new List<SearchHit>();
+        var consumedClusters = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var hit in ordered)
+        {
+            if (string.IsNullOrEmpty(hit.ClusterId) || !byCluster.TryGetValue(hit.ClusterId, out var members))
+            {
+                merged.Add(hit);
+                continue;
+            }
+            if (!consumedClusters.Add(hit.ClusterId)) continue; // 同簇其余成员已被代表条目吸收
+
+            // 代表：簇内最新成员（mtime 最迟；并列时取"最新/完整版"角色者优先）
+            var representative = members
+                .OrderByDescending(m => m.Mtime)
+                .ThenByDescending(m => m.Tags.Contains("version/latest") || m.Tags.Contains("version/full") ? 1 : 0)
+                .First();
+            var rep = BuildHit(representative, Math.Max(hit.Score, ScoreOf(ordered, representative.Hash)));
+            rep.Siblings = members
+                .Where(m => m.Hash != representative.Hash)
+                .OrderByDescending(m => m.Mtime)
+                .Select(m => BuildHit(m, 0))
+                .ToList();
+            merged.Add(rep);
+        }
+        return merged;
+    }
+
+    /// <summary>结构化 filters 过滤（与 query 解析出的分面取交集）。</summary>
+    private static bool MatchesOptions(CatalogEntry entry, SearchOptions options)
+    {
+        if (options.Formats.Count > 0 &&
+            !options.Formats.Any(f => string.Equals(entry.Format, f, StringComparison.OrdinalIgnoreCase)))
+            return false;
+
+        if (options.Tags.Count > 0)
+        {
+            foreach (var tag in options.Tags)
+                if (!entry.Tags.Any(t => string.Equals(t, tag, StringComparison.OrdinalIgnoreCase)))
+                    return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.Folder))
+        {
+            var folder = KnowledgeBrowseService.NormalizeRelative(options.Folder);
+            if (folder.Length > 0)
+            {
+                var path = KnowledgeBrowseService.NormalizeRelative(entry.PrimaryPath);
+                if (!path.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)) return false;
+            }
+        }
+
+        if (options.DateFrom.HasValue && entry.Mtime < options.DateFrom.Value) return false;
+        if (options.DateTo.HasValue && entry.Mtime > options.DateTo.Value) return false;
+
+        if (options.MinPages.HasValue || options.MaxPages.HasValue)
+        {
+            // 结构化 filters 是 agent 的显式收窄：页数未知的条目直接排除。
+            // （自然语言解析出的页数线索仍然宽松，见 MatchesFacets——那里宁可召回不可错杀。）
+            if (!entry.Facts.TryGetValue("page_count", out var pages) || pages <= 0) return false;
+            if (options.MinPages.HasValue && pages < options.MinPages.Value) return false;
+            if (options.MaxPages.HasValue && pages > options.MaxPages.Value) return false;
+        }
+
+        return true;
     }
 
     /// <summary>代码类格式：正文自然语言密度低，语义匹配降权。html/json/xml 是序列化文本，不降权。</summary>
@@ -372,15 +509,19 @@ public sealed class KnowledgeSearchService
             VersionRole = versionRole,
             Score = score,
             LlmSummary = entry.Properties.TryGetValue("kb_summary", out var llmSummary)
-                && !string.IsNullOrWhiteSpace(llmSummary) ? llmSummary : null
+                && !string.IsNullOrWhiteSpace(llmSummary) ? llmSummary : null,
+            SummarySource = entry.Properties.TryGetValue("kb_summary", out _) &&
+                            entry.Properties.TryGetValue("summary_source", out var source)
+                ? source
+                : null,
+            Related = entry.Related.ToList()
         };
     }
 
     /// <summary>重建 SQLite 查询投影（files / files_fts），供检索使用。</summary>
     public int RebuildIndex()
     {
-        var entries = _catalog.LoadAll();
-        var databasePath = Path.Combine(_metadataPath, "meta.db");
+        var entries = _catalog.LoadAll();        var databasePath = Path.Combine(_metadataPath, "meta.db");
         Directory.CreateDirectory(_metadataPath);
 
         using var connection = OpenConnection(databasePath);
@@ -505,12 +646,21 @@ public sealed class KnowledgeSearchService
         return entries.Count;
     }
 
-    /// <summary>构造进入全文索引的正文：文件名 + 人工描述正文 + 标签 + 实体概念。</summary>
+    /// <summary>
+    /// 构造进入全文索引的正文：文件名 + LLM 语义摘要 + 人工描述正文 + 标签 + 实体概念。
+    /// </summary>
+    /// <remarks>
+    /// kb_summary 必须进索引：专题层花 LLM 算力算出来的摘要如果只在 describe 里，
+    /// 检索侧完全看不到（实测「四权融合」「43 个城市」这类只出现在摘要里的词 FTS 命中 0），
+    /// 语义层对检索的贡献为零。
+    /// </remarks>
     private string BuildSearchBody(CatalogEntry entry)
     {
         var builder = new StringBuilder();
         builder.Append(Path.GetFileNameWithoutExtension(entry.PrimaryPath));
         builder.Append(' ');
+        if (entry.Properties.TryGetValue("kb_summary", out var summary) && !string.IsNullOrWhiteSpace(summary))
+            builder.Append(summary).Append(' ');
         var describe = _catalog.ReadDescribe(entry.Hash);
         if (!string.IsNullOrWhiteSpace(describe))
         {

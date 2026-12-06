@@ -19,10 +19,31 @@ public sealed class McpTool
 }
 
 /// <summary>
+/// 一个 MCP resource：agent 可直接读取的静态/半静态上下文（使用指南、空间清单、空间地图）。
+/// 工具回答「怎么查」，resource 回答「这里有什么、该怎么查」——
+/// 客户端通常在会话开始时把 resource 注入上下文，避免 agent 靠猜工具语义。
+/// </summary>
+public sealed class McpResource
+{
+    /// <summary>资源 URI（如 kbea://guide）。</summary>
+    public required string Uri { get; init; }
+
+    public required string Name { get; init; }
+
+    public required string Description { get; init; }
+
+    public string MimeType { get; init; } = "text/markdown";
+
+    /// <summary>读取器：返回资源正文文本。</summary>
+    public required Func<CancellationToken, Task<string>> Reader { get; init; }
+}
+
+/// <summary>
 /// MCP 协议分发器（JSON-RPC 2.0，Streamable HTTP 语义）。
 /// 与传输解耦：HandleRequestAsync 只处理一条请求文本 → 响应文本（通知返回 null），
 /// HTTP 壳由宿主负责（App 侧 Kestrel，见 McpServerService）。单测无需网络。
-/// 支持方法：initialize / ping / tools/list / tools/call；notifications/* 一律静默。
+/// 支持方法：initialize / ping / tools/list / tools/call / resources/list / resources/read；
+/// notifications/* 一律静默。
 /// </summary>
 public sealed class McpServer
 {
@@ -30,19 +51,24 @@ public sealed class McpServer
     public const string ProtocolVersion = "2025-03-26";
 
     private readonly Dictionary<string, McpTool> _tools;
+    private readonly Dictionary<string, McpResource> _resources;
     private readonly string _serverName;
     private readonly string _serverVersion;
     private readonly string? _token;
 
-    public McpServer(string serverName, string serverVersion, string? token, IReadOnlyList<McpTool> tools)
+    public McpServer(string serverName, string serverVersion, string? token, IReadOnlyList<McpTool> tools,
+        IReadOnlyList<McpResource>? resources = null)
     {
         _serverName = serverName;
         _serverVersion = serverVersion;
         _token = string.IsNullOrWhiteSpace(token) ? null : token;
         _tools = tools.ToDictionary(t => t.Name, StringComparer.Ordinal);
+        _resources = (resources ?? []).ToDictionary(r => r.Uri, StringComparer.Ordinal);
     }
 
     public int ToolCount => _tools.Count;
+
+    public int ResourceCount => _resources.Count;
 
     /// <summary>
     /// 处理一条 JSON-RPC 请求：返回响应文本；通知类请求返回 null（HTTP 层回 202）。
@@ -85,11 +111,15 @@ public sealed class McpServer
                 "initialize" => InitializeResult(),
                 "ping" => (object?)new { },
                 "tools/list" => ToolsListResult(),
+                "resources/list" => ResourcesListResult(),
                 "tools/call" => null,
+                "resources/read" => null,
                 _ => null
             };
             if (method == "tools/call")
                 return await HandleToolsCallAsync(id, root, ct);
+            if (method == "resources/read")
+                return await HandleResourcesReadAsync(id, root, ct);
             if (result is null)
                 return JsonRpcError(id, -32601, $"Method not found: {method}");
             return JsonRpcResult(id, result);
@@ -135,10 +165,41 @@ public sealed class McpServer
         }
     }
 
+    private async Task<string?> HandleResourcesReadAsync(JsonElement id, JsonElement root, CancellationToken ct)
+    {
+        string? uri = null;
+        if (TryGetProperty(root, "params", out var parameters) && TryGetProperty(parameters, "uri", out var uriProp))
+            uri = uriProp.GetString();
+
+        if (uri is null || !_resources.TryGetValue(uri, out var resource))
+            return JsonRpcError(id, -32602, $"Unknown resource: {uri ?? "(none)"}");
+
+        try
+        {
+            var text = await resource.Reader(ct);
+            return JsonRpcResult(id, new
+            {
+                contents = new[]
+                {
+                    new { uri = resource.Uri, mimeType = resource.MimeType, text }
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            return JsonRpcError(id, -32603, $"Resource '{uri}' failed: {ex.Message}");
+        }
+    }
+
     private object InitializeResult() => new
     {
         protocolVersion = ProtocolVersion,
-        capabilities = new { tools = new { listChanged = false } },
+        capabilities = new
+        {
+            tools = new { listChanged = false },
+            // 只有真的注册了 resource 才声明能力，否则客户端会以为能读 kbea://*
+            resources = _resources.Count > 0 ? new { listChanged = false } : (object?)null
+        },
         serverInfo = new { name = _serverName, version = _serverVersion }
     };
 
@@ -149,6 +210,17 @@ public sealed class McpServer
             name = t.Name,
             description = t.Description,
             inputSchema = JsonSerializer.Deserialize<JsonElement>(t.InputSchemaJson)
+        }).ToArray()
+    };
+
+    private object ResourcesListResult() => new
+    {
+        resources = _resources.Values.Select(r => new
+        {
+            uri = r.Uri,
+            name = r.Name,
+            description = r.Description,
+            mimeType = r.MimeType
         }).ToArray()
     };
 
