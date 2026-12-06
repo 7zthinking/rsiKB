@@ -67,6 +67,12 @@ public interface IShellContext
     /// <summary>编目结果集合。</summary>
     ObservableCollection<CatalogResult> CatalogResults { get; }
 
+    /// <summary>编目视图标题（目录名 · 项数）。</summary>
+    string CatalogTitle { get; set; }
+
+    /// <summary>编目列表当前选中项。</summary>
+    CatalogResult? SelectedCatalogResult { get; set; }
+
     /// <summary>语义检索视图状态（跨 ViewModel 的视图属性依赖它）。</summary>
     KnowledgeSearchViewModel KnowledgeSearch { get; }
 
