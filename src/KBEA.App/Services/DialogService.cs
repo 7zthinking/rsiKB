@@ -91,6 +91,24 @@ public sealed class DialogService : IDialogService
         dialog.ShowDialog();
     }
 
+    public void ShowConflictDiff(IGitOperations git, string repositoryPath, string relativePath)
+    {
+        var window = new Views.ConflictDiffWindow(git, repositoryPath, relativePath)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
+    public void ShowGitIgnore(IGitOperations git, string repositoryPath, string displayName)
+    {
+        var window = new Views.GitIgnoreWindow(git, repositoryPath, displayName)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+    }
+
     public void ShowTeamManager(TeamShareClient teamService, AppConfiguration configuration, Action onChanged)
     {
         var dialog = new TeamManagementWindow(teamService, configuration, this) { Owner = Application.Current.MainWindow };

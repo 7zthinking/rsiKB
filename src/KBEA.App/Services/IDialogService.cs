@@ -1,4 +1,5 @@
 using KBEA.Core.Archive;
+using KBEA.Core.Git;
 using KBEA.Core.Models;
 using KBEA.Core.Team;
 
@@ -27,6 +28,10 @@ public interface IDialogService
     GitDialogResult? ShowGitRepository(string currentPath);
     void ShowHistory(string title, string repositoryPath);
     void ShowArchives(IEnumerable<ArchiveRecord> records, string title);
+    /// <summary>打开版本比对窗口（HEAD 基线 vs 工作区）。</summary>
+    void ShowConflictDiff(IGitOperations git, string repositoryPath, string relativePath);
+    /// <summary>打开 Git 忽略清单可视化面板。</summary>
+    void ShowGitIgnore(IGitOperations git, string repositoryPath, string displayName);
     IGitProgress BeginGitOperation(string title, string subtitle);
     void ShowTeamManager(TeamShareClient teamService, AppConfiguration configuration, Action onChanged);
 }

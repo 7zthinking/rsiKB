@@ -137,6 +137,10 @@ internal sealed class FakeDialogService : IDialogService
     public GitDialogResult? GitResult { get; set; }
     public RemoteLocationDefinition? RemoteResult { get; set; }
     public bool SettingsResult { get; set; }
+    /// <summary>记录版本比对窗口的打开请求（仓库根 + 相对路径）。</summary>
+    public List<(string Root, string RelativePath)> ConflictDiffCalls { get; } = [];
+    /// <summary>记录忽略清单面板的打开请求（仓库根 + 显示名）。</summary>
+    public List<(string Root, string DisplayName)> GitIgnoreCalls { get; } = [];
 
     public void SetDirectories(List<DirectoryDefinition> directories) { }
 
@@ -165,6 +169,16 @@ internal sealed class FakeDialogService : IDialogService
     public void ShowHistory(string title, string repositoryPath) { }
 
     public void ShowArchives(IEnumerable<ArchiveRecord> records, string title) { }
+
+    public void ShowConflictDiff(IGitOperations git, string repositoryPath, string relativePath)
+    {
+        ConflictDiffCalls.Add((repositoryPath, relativePath));
+    }
+
+    public void ShowGitIgnore(IGitOperations git, string repositoryPath, string displayName)
+    {
+        GitIgnoreCalls.Add((repositoryPath, displayName));
+    }
 
     public IGitProgress BeginGitOperation(string title, string subtitle) => new FakeGitProgress();
 

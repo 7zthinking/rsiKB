@@ -25,7 +25,7 @@ namespace KBEA.App.ViewModels;
 
 public enum SidebarSection { Workspace, Local, Remote }
 
-public sealed class MainViewModel : ObservableObject, IDisposable
+public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
 {
     private readonly WorkspaceStore _store;
     private readonly FileBrowserService _files;
@@ -52,6 +52,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private readonly TeamShareClient _team;
     private readonly bool _ownsTeam;
     private PluginHostService? _pluginHost;
+    /// <summary>Git 面板协作者：仓库关联/拉取/上传/忽略/比对/历史。不持有选中态，全部经本类枢纽读取。</summary>
+    private readonly GitPanelController _git;
 
     /// <param name="team">
     /// 团队共享门面；省略时由本类自建（生产路径）。测试传入以临时目录与临时身份构造的实例，
@@ -81,13 +83,15 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _team.PeersChanged += OnTeamPresenceChanged;
         _team.SharesChanged += OnTeamSharesChanged;
         _team.SyncingChanged += OnTeamSyncingChanged;
+        // 协作者在命令构造之前创建：命令的 CanExecute 与执行体都转发给它们
+        _git = new GitPanelController(this, _dialogs);
         NewSpaceCommand = new AsyncRelayCommand(NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(NewDirectoryAsync);
         AssignCategoryCommand = new RelayCommand(AssignCategory, () => SelectedTab?.IsLocal == false && SelectedTab.SelectedFile is not null);
-        BindGitCommand = new AsyncRelayCommand(BindGitAsync, () => SelectedTab?.IsOnline == true && !IsBusy);
-        PullCommand = new AsyncRelayCommand(PullAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
-        SavePushCommand = new AsyncRelayCommand(SavePushAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
-        HistoryCommand = new RelayCommand(ShowHistory, () => SelectedTab?.CanUseGit == true);
+        BindGitCommand = new AsyncRelayCommand(_git.BindGitAsync, () => SelectedTab?.IsOnline == true && !IsBusy);
+        PullCommand = new AsyncRelayCommand(_git.PullAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
+        SavePushCommand = new AsyncRelayCommand(_git.SavePushAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
+        HistoryCommand = new RelayCommand(_git.ShowHistory, () => SelectedTab?.CanUseGit == true);
         ArchiveCommand = new AsyncRelayCommand(ArchiveAsync, () => SelectedTab?.IsLocal == false && SelectedTab.IsOnline && !IsBusy);
         ArchiveHistoryCommand = new RelayCommand(ShowArchiveHistory, () => SelectedTab?.IsLocal == false);
         SettingsCommand = new RelayCommand(ShowSettings);
@@ -117,10 +121,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OpenTagPanelCommand = new RelayCommand(ShowTagPanel, () => SelectedTab?.SelectedFile is not null);
         OpenTagManagerCommand = new RelayCommand(ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
         SetTagColorCommand = new RelayCommand<object?>(PickTagColor, _ => SelectedTab?.SelectedFile is not null);
-        AddIgnoreCommand = new RelayCommand(AddIgnore, () => SelectedTab?.SelectedFile is not null);
-        ToggleIgnoreCommand = new RelayCommand(ToggleIgnore, () => SelectedTab?.SelectedFile is not null);
-        OpenIgnoreConfigCommand = new RelayCommand(OpenIgnoreConfig, () => SelectedTab is not null);
-        CompareConflictCommand = new RelayCommand(CompareConflict, () =>
+        AddIgnoreCommand = new RelayCommand(_git.AddIgnore, () => SelectedTab?.SelectedFile is not null);
+        ToggleIgnoreCommand = new RelayCommand(_git.ToggleIgnore, () => SelectedTab?.SelectedFile is not null);
+        OpenIgnoreConfigCommand = new RelayCommand(_git.OpenIgnoreConfig, () => SelectedTab is not null);
+        CompareConflictCommand = new RelayCommand(_git.CompareConflict, () =>
             SelectedTab?.SelectedFile is { IsDirectory: false });
         // 按钮对任意选中文件可用（HEAD 基线 vs 工作区比对）；非 Git 目录时窗口内提示。
         // 早期只在 GitState=="冲突" 时可用，导致按钮长期灰着、被误认为未实现。
@@ -384,7 +388,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// 标签切换后，把左侧栏同步到该标签对应的类别，并选中对应条目。
     /// 左侧栏三类互斥由 <see cref="SidebarSection"/> 单值枚举保证。
     /// </summary>
-    private void SyncSidebarToTab(bool clearOthers = true)
+    public void SyncSidebarToTab(bool clearOthers = true)
     {
         if (_suppressSidebarSync) return;
         var tab = SelectedTab;
@@ -425,7 +429,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>在左侧栏里选中对应的工作空间节点（不触发导航）。</summary>
-    private void SelectWorkspaceNode(SpaceDefinition? space)
+    public void SelectWorkspaceNode(SpaceDefinition? space)
     {
         if (space is null) return;
         var node = FindSpaceNode(space.Id);
@@ -450,7 +454,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>在左侧栏里选中对应的远程位置（不触发打开）。</summary>
-    private void SelectRemoteLocation(RemoteLocationDefinition? location)
+    public void SelectRemoteLocation(RemoteLocationDefinition? location)
     {
         SelectedRemoteLocation = location;
     }
@@ -635,6 +639,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// <summary>从侧栏团队共享树打开空间/WebDAV 时置位：标签切换不把左侧栏拽去工作空间/本地分组，
     /// 保持用户停留在团队共享面板（右侧照常切到对应空间浏览）。</summary>
     private bool _suppressSidebarSync;
+
+    /// <summary>置位/复位「标签切换不拽走左侧栏」抑制开关（团队共享面板与本地网络位置入口用）。</summary>
+    public void SetSidebarSyncSuppressed(bool suppressed) => _suppressSidebarSync = suppressed;
 
     /// <summary>侧栏团队树点击共享空间行：
     /// 我创建的团队 → 直接打开对应本地空间（与工作空间浏览一致）；
@@ -837,7 +844,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>重建「目录 → 空间」树：目录为逻辑分组，空间为物理位置。</summary>
-    private void RebuildTree()
+    public void RebuildTree()
     {
         Workspaces.Clear();
         var directoryNodes = _configuration.Directories
@@ -1153,33 +1160,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ShowMetadataPanel(space);
     }
 
-    /// <summary>打开冲突/变更版本比对窗口（HEAD 基线 vs 工作区）。</summary>
-    private void CompareConflict()
-    {
-        var tab = SelectedTab;
-        var file = tab?.SelectedFile;
-        if (tab is null || file is null || file.IsDirectory) return;
-        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
-            ? Git?.DiscoverRepositoryRoot(tab.CurrentPath)
-            : tab.GitRepositoryRoot;
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            _dialogs.Info("当前目录不在 Git 仓库中。");
-            return;
-        }
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法进行版本比对。");
-            return;
-        }
-        var window = new Views.ConflictDiffWindow(git, root, file.RelativePath)
-        {
-            Owner = Application.Current.MainWindow
-        };
-        window.ShowDialog();
-    }
-
     /// <summary>打开知识库元数据面板，并聚焦到指定知识库。</summary>
     private void ShowSpaceMetadata(WorkspaceNodeViewModel? node)
     {
@@ -1422,7 +1402,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>用户跳转到其他位置（侧栏/空间/本地/远程）时自动取消检索结果，回到文件夹浏览。</summary>
-    private void ExitSearchIfActive()
+    public void ExitSearchIfActive()
     {
         if (!KnowledgeSearch.IsSearching) return;
         KnowledgeSearch.Reset(); // IsSearching 变更会经构造器转发器刷新视图属性
@@ -1486,7 +1466,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(IsEmptyView));
     }
 
-    private void OpenSpace(SpaceDefinition space, bool forceNew = false)
+    public void OpenSpace(SpaceDefinition space, bool forceNew = false)
     {
         if (!Directory.Exists(space.Path)) { _dialogs.Info("该位置当前离线。重新连接磁盘或网络后即可使用。"); return; }
         IsCatalogView = false;
@@ -1568,7 +1548,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         tab.Dispose();
     }
 
-    private void NewTab()
+    public void NewTab()
     {
         // 新标签默认跟随「第一个工作空间」；没有工作空间时退到我的电脑
         var first = _configuration.Spaces.FirstOrDefault(x => Directory.Exists(x.Path));
@@ -1661,7 +1641,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return location;
     }
 
-    private void RefreshRemoteLocations()
+    public void RefreshRemoteLocations()
     {
         RemoteLocations.Clear();
         foreach (var location in _configuration.RemoteLocations) RemoteLocations.Add(location);
@@ -1782,263 +1762,6 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         finally { IsBusy = false; }
     }
 
-    private async Task BindGitAsync()
-    {
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法关联 Git 仓库。");
-            return;
-        }
-        if (SelectedTab is not { } tab) return;
-        var result = _dialogs.ShowGitRepository(tab.CurrentPath);
-        if (result is null) return;
-        var repositoryPath = result.RepositoryPath;
-        var remote = result.RemoteUrl.Trim();
-        await RunOperationAsync(tab, "Git 仓库关联", repositoryPath, progress => git.BindRepository(repositoryPath, remote, progress).Display, "初始化本地仓库并关联远程 origin");
-        // 只在标签绑定的是工作空间时写回配置（本地标签的 Space 是临时对象）
-        if (tab.WorkspaceSpace is { } bound) bound.RemoteUrl = remote;
-        if (!string.IsNullOrWhiteSpace(remote))
-        {
-            RememberRemoteLocation(new RemoteLocationDefinition
-            {
-                Name = new DirectoryInfo(repositoryPath).Name,
-                Kind = RemoteLocationKind.Git,
-                Address = remote,
-                LocalPath = repositoryPath
-            });
-            RefreshRemoteLocations();
-        }
-        SaveConfiguration();
-        if (!tab.CurrentPath.Equals(repositoryPath, StringComparison.OrdinalIgnoreCase)
-            && !tab.CurrentPath.StartsWith(repositoryPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-            OpenLocal(repositoryPath);
-    }
-
-    private Task PullAsync()
-    {
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法拉取更新。");
-            return Task.CompletedTask;
-        }
-        if (SelectedTab is not { } tab || string.IsNullOrEmpty(tab.GitRepositoryRoot)) return Task.CompletedTask;
-        return RunOperationAsync(tab, "拉取更新", tab.GitRepositoryRoot, progress => git.Pull(tab.GitRepositoryRoot, _configuration.AuthorName, _configuration.AuthorEmail, progress), "从远程仓库拉取最新版本");
-    }
-
-    private async Task SavePushAsync()
-    {
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法保存并上传。");
-            return;
-        }
-        if (SelectedTab is not { } tab || string.IsNullOrEmpty(tab.GitRepositoryRoot)) return;
-        var message = _dialogs.Prompt("保存并上传", "提交说明", $"更新资料 {DateTime.Now:MM-dd HH:mm}");
-        if (message is null) return;
-        await RunOperationAsync(tab, "保存并上传", tab.GitRepositoryRoot, progress => git.SaveAndPush(tab.GitRepositoryRoot, message, _configuration.AuthorName, _configuration.AuthorEmail, progress), "提交本地变更并上传到远程仓库");
-    }
-
-    private async Task RunOperationAsync(MountTabViewModel tab, string operation, string repoRoot, Func<IProgress<string>, string> action, string subtitle)
-    {
-        IsBusy = true;
-        using var progress = _dialogs.BeginGitOperation($"{tab.Title} · {operation}", subtitle);
-        progress.Report($"▶ {operation}：{repoRoot}");
-        GlobalStatus = $"{tab.Title}：正在{operation}…";
-        try
-        {
-            var message = await Task.Run(() => action(progress));
-            progress.Done(true, message);
-            var space = tab.WorkspaceSpace;
-            if (space is not null)
-            {
-                space.LastSyncAt = DateTimeOffset.Now;
-                new MetadataStore(space.Path).RecordSync(operation, "成功", message);
-            }
-            SaveConfiguration();
-            tab.Refresh();
-            GlobalStatus = $"{tab.Title}：{message}";
-        }
-        catch (Exception ex)
-        {
-            var detail = ex is GitCommandException gce ? gce.Message : $"{operation}失败：{ex.Message}";
-            progress.Report($"✖ {detail}");
-            progress.Done(false, detail);
-            try { if (tab.WorkspaceSpace is { } s) new MetadataStore(s.Path).RecordSync(operation, "失败", ex.Message); } catch { }
-            GlobalStatus = $"{tab.Title}：{operation}失败";
-        }
-        finally { IsBusy = false; }
-    }
-
-    private void ShowHistory()
-    {
-        if (SelectedTab is { } tab && !string.IsNullOrEmpty(tab.GitRepositoryRoot))
-            _dialogs.ShowHistory($"{tab.Title} · Git 状态及历史", tab.GitRepositoryRoot);
-    }
-
-    /// <summary>把当前选中的文件/文件夹加入 Git 忽略清单（写 .git/info/exclude，不动团队共享的 .gitignore）。</summary>
-    private void AddIgnore()
-    {
-        var tab = SelectedTab;
-        var file = tab?.SelectedFile;
-        if (tab is null || file is null)
-        {
-            _dialogs.Info("请先在文件列表中选中一个文件或文件夹。");
-            return;
-        }
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法使用忽略功能。");
-            return;
-        }
-        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
-            ? git.DiscoverRepositoryRoot(tab.CurrentPath)
-            : tab.GitRepositoryRoot;
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            _dialogs.Info("当前目录不在 Git 仓库中。");
-            return;
-        }
-        var relative = Path.GetRelativePath(root, file.FullPath);
-        if (relative.StartsWith("..", StringComparison.Ordinal))
-        {
-            _dialogs.Info("选中的项目不在当前 Git 仓库内。");
-            return;
-        }
-        try
-        {
-            git.AddIgnore(root, relative);
-            GlobalStatus = $"{tab.Title}：已把「{file.Name}」加入忽略清单。";
-        }
-        catch (Exception ex)
-        {
-            _dialogs.Info($"加入忽略清单失败：{ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// 切换忽略状态（工具条「忽略」按钮）：
-    ///   未忽略 → 加入忽略清单；已忽略 → 取消忽略（再点一下即恢复）。
-    /// 取消时优先移除命中该路径的精确规则；被通配/目录规则命中、
-    /// 没有精确规则可删时，直接为该路径写例外（不删规则、不影响其它文件）。
-    /// </summary>
-    private void ToggleIgnore()
-    {
-        var tab = SelectedTab;
-        var file = tab?.SelectedFile;
-        if (tab is null || file is null)
-        {
-            _dialogs.Info("请先在文件列表中选中一个文件或文件夹。");
-            return;
-        }
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法使用忽略功能。");
-            return;
-        }
-        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
-            ? git.DiscoverRepositoryRoot(tab.CurrentPath)
-            : tab.GitRepositoryRoot;
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            _dialogs.Info("当前目录不在 Git 仓库中。");
-            return;
-        }
-        var relative = Path.GetRelativePath(root, file.FullPath).Replace('\\', '/');
-        if (relative.StartsWith("..", StringComparison.Ordinal))
-        {
-            _dialogs.Info("选中的项目不在当前 Git 仓库内。");
-            return;
-        }
-
-        try
-        {
-            if (git.IsIgnored(root, relative))
-            {
-                // 已忽略 → 取消忽略：移除命中它的精确规则（优先本机补充清单）
-                var rule = FindExactIgnoreRule(git, root, relative);
-                if (rule is null)
-                {
-                    // 被通配规则命中（如 *.log 或目录规则）→ 不能删规则（会连带放开其它文件），
-                    // 直接为该路径写例外，效果等同取消这一个文件的忽略。
-                    git.AddIgnoreException(root, relative);
-                    GlobalStatus = $"{tab.Title}：已取消「{file.Name}」的忽略（通配规则下的例外）。";
-                }
-                else
-                {
-                    git.RemoveIgnore(root, rule.Rule);
-                    GlobalStatus = $"{tab.Title}：已取消「{file.Name}」的忽略。";
-                }
-            }
-            else
-            {
-                git.AddIgnore(root, relative);
-                GlobalStatus = $"{tab.Title}：已把「{file.Name}」加入忽略清单。";
-            }
-            // 忽略状态变了 → 刷新 Git 状态列
-            _ = tab.RefreshGitStatusAsync();
-        }
-        catch (Exception ex)
-        {
-            _dialogs.Info($"切换忽略状态失败：{ex.Message}");
-        }
-    }
-
-    /// <summary>
-    /// 找命中该路径的「精确规则」（规则文本等于相对路径，或等于该路径的父目录 + "/"）。
-    /// 找不到精确规则（说明是被 *.log 之类通配规则命中）时返回 null。
-    /// </summary>
-    /// <summary>
-    /// 找命中该路径的「精确规则」（规则文本正好等于相对路径）。
-    /// 找不到（说明是被 *.log 之类通配规则、或父目录规则命中）时返回 null——
-    /// 这时不能删规则（会连带放开其它文件），只能改用「设为例外」。
-    /// </summary>
-    private static GitIgnoreRule? FindExactIgnoreRule(IGitOperations git, string root, string relative)
-    {
-        var normalized = relative.TrimEnd('/');
-        foreach (var rule in git.GetIgnoreRules(root))
-        {
-            if (rule.IsException) continue;
-            var text = rule.Rule.TrimEnd('/');
-            if (text.Equals(normalized, StringComparison.OrdinalIgnoreCase)) return rule;
-        }
-        return null;
-    }
-
-    /// <summary>打开 Git 忽略清单可视化面板。</summary>
-    private void OpenIgnoreConfig()
-    {
-        var tab = SelectedTab;
-        if (tab is null)
-        {
-            _dialogs.Info("请先打开一个目录。");
-            return;
-        }
-        var git = Git;
-        if (git is null)
-        {
-            _dialogs.Info("Git 插件未加载，无法查看忽略清单。");
-            return;
-        }
-        var root = string.IsNullOrWhiteSpace(tab.GitRepositoryRoot)
-            ? git.DiscoverRepositoryRoot(tab.CurrentPath)
-            : tab.GitRepositoryRoot;
-        if (string.IsNullOrWhiteSpace(root))
-        {
-            _dialogs.Info("当前目录不在 Git 仓库中。");
-            return;
-        }
-        var window = new Views.GitIgnoreWindow(git, root, $"{tab.Title} · {root}")
-        {
-            Owner = Application.Current.MainWindow
-        };
-        window.ShowDialog();
-    }
-
     private async Task ArchiveAsync()
     {
         var archive = Archive;
@@ -2137,7 +1860,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(FavoriteButtonText));
     }
 
-    private void CloseTab(MountTabViewModel? tab)
+    public void CloseTab(MountTabViewModel? tab)
     {
         if (tab is null) return;
         // 选中态的迁移在 RemoveTab 内部完成（必须在集合改动之前）。
@@ -2162,7 +1885,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         });
     }
 
-    private WorkspaceNodeViewModel? FindSpaceNode(Guid spaceId) =>
+    public WorkspaceNodeViewModel? FindSpaceNode(Guid spaceId) =>
         Workspaces.SelectMany(Flatten).FirstOrDefault(x => x.Space?.Id == spaceId);
 
     private static IEnumerable<WorkspaceNodeViewModel> Flatten(WorkspaceNodeViewModel node)
@@ -2172,7 +1895,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         foreach (var item in Flatten(child)) yield return item;
     }
 
-    private void SaveConfiguration() => _store.Save(_configuration);
+    public void SaveConfiguration() => _store.Save(_configuration);
 
     /// <summary>
     /// 使用 MetadataScanningService 扫描空间全部可识别文件，产出 FileMetadata JSON。
@@ -2193,7 +1916,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void RefreshCommands()
+    public void RefreshCommands()
     {
         DeleteNodeCommand.NotifyCanExecuteChanged();
         AssignCategoryCommand.NotifyCanExecuteChanged();
@@ -2232,7 +1955,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>插件清单增减后刷新状态栏摘要（PluginHostService 调用）。</summary>
-    internal void NotifyPluginSummaryChanged() => OnPropertyChanged(nameof(PluginSummary));
+    public void NotifyPluginSummaryChanged() => OnPropertyChanged(nameof(PluginSummary));
 
     /// <summary>拖拽脱离空间：把 Directory 从当前父节点移除，放到 Workspaces 根层级。</summary>
     public void DetachWorkspaceNode(WorkspaceNodeViewModel node)
