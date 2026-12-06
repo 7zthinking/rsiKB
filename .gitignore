@@ -39,6 +39,8 @@ pm/
 # 一次性诊断探针工具（含本地绝对路径，不进仓库）
 tools/IconProbe/
 tools/MetaQuery/
+# 本地 UI 验证截图（不进仓库）
+.screenshots/
 Thumbs.db
 *.tif
 *.tiff

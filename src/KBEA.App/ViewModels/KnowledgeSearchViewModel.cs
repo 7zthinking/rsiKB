@@ -62,6 +62,9 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     public RelayCommand<SearchHitItem> OpenFolderCommand { get; }
 
     public bool HasResult => Hits.Count > 0;
+
+    /// <summary>是否选中了命中项（右侧详情区据此决定显示内容还是空态）。</summary>
+    public bool HasSelectedHit => SelectedHit is not null;
     public bool HasImagePreview => PreviewImage is not null;
     public bool HasTextPreview => PreviewImage is null;
 
@@ -79,6 +82,7 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     partial void OnSelectedHitChanged(SearchHitItem? value)
     {
         OnPropertyChanged(nameof(SelectedInfo));
+        OnPropertyChanged(nameof(HasSelectedHit));
         if (value is null)
         {
             PreviewImage = null;

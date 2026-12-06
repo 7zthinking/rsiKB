@@ -47,6 +47,23 @@ public sealed partial class SearchHitItem : ObservableObject
 
     public string Summary => Hit.Summary;
 
+    /// <summary>LLM 语义摘要（catalog 的 kb_summary）；没有跑过语义层时为空。</summary>
+    public string LlmSummary => Hit.LlmSummary ?? string.Empty;
+
+    /// <summary>是否已有语义摘要（决定右侧详情是否显示摘要块）。</summary>
+    public bool HasLlmSummary => !string.IsNullOrWhiteSpace(Hit.LlmSummary);
+
+    /// <summary>摘要来源说明（依据正文 / 依据文件名与目录）。</summary>
+    public string SummarySourceText => Hit.SummarySource switch
+    {
+        "llm-body" => "依据正文生成",
+        "llm-filename" => "依据文件名与目录推断",
+        _ => "来源未记录"
+    };
+
+    /// <summary>没有语义摘要时的说明（机械摘要不能冒充语义摘要）。</summary>
+    public string NoLlmSummaryText => "该文件还没有语义摘要。在「知识WIKI」里运行专题层（语义）后生成。";
+
     public string Format => Hit.Format;
 
     public string Score => Hit.Score > 0 ? Hit.Score.ToString("F1") : string.Empty;

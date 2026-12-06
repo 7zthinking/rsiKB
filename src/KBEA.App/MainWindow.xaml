@@ -574,87 +574,208 @@
                                 </DataGridTextColumn>
                             </DataGrid.Columns>
                         </DataGrid>
-                        <Border Grid.Column="1" Width="310" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Visibility="{Binding SelectedTab.IsPreviewVisible, Converter={StaticResource BoolToVisibility}}">
-                            <Grid Margin="12">
-                                <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                                <!-- Row 0: 元数据扩展标签页（详情 / WIKI），切换显示多类元数据 -->
-                                <TabControl Background="Transparent" BorderThickness="0" Padding="0"
-                                            Visibility="{Binding SelectedTab.IsPreviewVisible, Converter={StaticResource BoolToVisibility}}">
-                                    <TabItem Header="详情">
-                                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
-                                            <Grid>
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                <Grid.RowDefinitions>
-                                                    <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/>
-                                                    <RowDefinition Height="Auto"/>
-                                                </Grid.RowDefinitions>
-                                                <TextBlock Grid.Row="0" Text="名称" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.Name, FallbackValue=—}" TextWrapping="Wrap" FontSize="12"/>
-                                                <TextBlock Grid.Row="1" Text="类型" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.Kind, FallbackValue=—}" FontSize="12"/>
-                                                <TextBlock Grid.Row="2" Text="大小" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.DisplaySize, FallbackValue=—}" FontSize="12"/>
-                                                <TextBlock Grid.Row="3" Text="创建" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.CreationTime, StringFormat=yyyy-MM-dd HH:mm, FallbackValue=—}" FontSize="12"/>
-                                                <TextBlock Grid.Row="4" Text="修改" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                <TextBlock Grid.Row="4" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.LastWriteTime, StringFormat=yyyy-MM-dd HH:mm, FallbackValue=—}" FontSize="12"/>
-                                                <TextBlock Grid.Row="5" Text="路径" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,2,10,2"/>
-                                                <TextBlock Grid.Row="5" Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.FullPath, FallbackValue=—}" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        <!-- 右侧预览面板：三段式（基本信息 / WIKI 信息 / 预览）。
+                             原先是「上：详情|WIKI|插件 三个标签页 + 下：预览」两栏等分，
+                             摘要被埋在标签页里、且没有 catalog 记录时整个 WIKI 页直接消失，
+                             用户看不到「为什么没有摘要」。现在三段常驻，WIKI 段自带空态说明。 -->
+                        <Border Grid.Column="1" Width="336" Background="{DynamicResource PanelBackground}"
+                                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0"
+                                Visibility="{Binding SelectedTab.IsPreviewVisible, Converter={StaticResource BoolToVisibility}}">
+                            <Grid Margin="14,12">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="1.35*" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <!-- 文件头：名称 + 一行元信息（类型 · 大小 · 修改） -->
+                                <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                                    <TextBlock Text="{Binding SelectedTab.SelectedFile.Name, FallbackValue=未选中文件}"
+                                               FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" MaxHeight="62"
+                                               TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedTab.SelectedFile.Name}" />
+                                    <TextBlock Text="{Binding SelectedTab.SelectedFileMetaLine}" Margin="0,4,0,0"
+                                               FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+
+                                <!-- ① 基本信息 -->
+                                <Border Grid.Row="1" Style="{StaticResource PreviewCard}">
+                                    <StackPanel>
+                                        <TextBlock Text="基本信息" Style="{StaticResource PreviewSectionTitle}" Margin="0,0,0,8" />
+                                        <TextBlock Text="在左侧列表中选中文件后，这里显示创建时间、修改时间与完整路径。"
+                                                   Style="{StaticResource PreviewEmptyText}"
+                                                   Visibility="{Binding SelectedTab.HasSelectedFile, Converter={StaticResource InverseBoolToVisibility}, ConverterParameter=Inverse}" />
+                                        <StackPanel Visibility="{Binding SelectedTab.HasSelectedFile, Converter={StaticResource BoolToVisibility}}">
+                                            <Grid Margin="0,0,0,4" Visibility="{Binding SelectedTab.SelectedFileCreatedText, Converter={StaticResource StringToVisibility}}">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="创建" Style="{StaticResource PreviewFieldLabel}" />
+                                                <TextBlock Grid.Column="1" Text="{Binding SelectedTab.SelectedFileCreatedText}" Style="{StaticResource PreviewFieldValue}" />
                                             </Grid>
-                                        </ScrollViewer>
-                                    </TabItem>
-                                    <!-- WIKI 扩展页：知识整理产出的语义摘要/类型要点/标签/事实/生成信息 -->
-                                    <TabItem Header="WIKI" Visibility="{Binding SelectedTab.HasWikiMetadata, Converter={StaticResource BoolToVisibility}}">
-                                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
-                                            <ItemsControl ItemsSource="{Binding SelectedTab.WikiFields}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Grid Margin="0,0,0,6">
-                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                            <TextBlock Text="{Binding Name}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,0,10,0"
-                                                                       VerticalAlignment="Top" MaxWidth="92" TextWrapping="Wrap"/>
-                                                            <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </TabItem>
-                                    <!-- 插件扩展页：IMetadataFieldContribution 贡献的动态字段 -->
-                                    <TabItem Header="插件" Visibility="{Binding SelectedTab.HasPluginFields, Converter={StaticResource BoolToVisibility}}">
-                                        <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,8,0,0">
-                                            <ItemsControl ItemsSource="{Binding SelectedTab.PluginFields}">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate>
-                                                        <Grid Margin="0,0,0,6">
-                                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                                            <TextBlock Text="{Binding Name}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="12" Margin="0,0,10,0"
-                                                                       VerticalAlignment="Top" MaxWidth="92" TextWrapping="Wrap"/>
-                                                            <TextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" FontSize="12"/>
-                                                        </Grid>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ScrollViewer>
-                                    </TabItem>
-                                </TabControl>
-                                <!-- Row 1: 预览渲染器 -->
-                                <Grid Grid.Row="1" Margin="0,8,0,0">
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                                    <TextBlock Text="预览" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,6"/>
-                                    <Border Grid.Row="1" Background="{DynamicResource CardBackground}" CornerRadius="4" Padding="6">
-                                        <Grid>
-                                            <TextBox Text="{Binding SelectedTab.PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
-                                                     FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" Visibility="{Binding SelectedTab.HasTextPreview, Converter={StaticResource BoolToVisibility}}" />
-                                            <Image Source="{Binding SelectedTab.PreviewImage}" Stretch="Uniform" Visibility="{Binding SelectedTab.HasImagePreview, Converter={StaticResource BoolToVisibility}}" />
-                                        </Grid>
-                                    </Border>
-                                </Grid>
+                                            <Grid Margin="0,0,0,4" Visibility="{Binding SelectedTab.SelectedFileModifiedText, Converter={StaticResource StringToVisibility}}">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="修改" Style="{StaticResource PreviewFieldLabel}" />
+                                                <TextBlock Grid.Column="1" Text="{Binding SelectedTab.SelectedFileModifiedText}" Style="{StaticResource PreviewFieldValue}" />
+                                            </Grid>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="路径" Style="{StaticResource PreviewFieldLabel}" />
+                                                <!-- 路径用只读 TextBox：可选中复制，排查问题时不用再回文件列表看地址栏 -->
+                                                <TextBox Grid.Column="1" Text="{Binding SelectedTab.SelectedFile.FullPath, Mode=OneWay}" IsReadOnly="True"
+                                                         BorderThickness="0" Background="Transparent" Padding="0" FontSize="11"
+                                                         Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"
+                                                         VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- ② WIKI 信息（+ 插件字段），整体滚动 -->
+                                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              helpers:SmoothScroll.Enabled="True">
+                                    <StackPanel>
+                                        <Border Style="{StaticResource PreviewCard}">
+                                            <StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                                    <TextBlock Text="WIKI 信息" Style="{StaticResource PreviewSectionTitle}" />
+                                                    <Border Style="{StaticResource PreviewChip}" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                            Visibility="{Binding SelectedTab.HasWikiFormatText, Converter={StaticResource BoolToVisibility}}">
+                                                        <TextBlock Text="{Binding SelectedTab.WikiFormatText}" FontSize="10"
+                                                                   Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- 语义摘要：全面板唯一需要「被看见」的内容，单独成块 -->
+                                                <StackPanel Visibility="{Binding SelectedTab.HasWikiSummary, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="语义摘要" Style="{StaticResource PreviewSubLabel}" Margin="0,0,0,4" />
+                                                    <Border Style="{StaticResource PreviewSummaryBox}">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding SelectedTab.WikiSummary}" TextWrapping="Wrap" FontSize="12" LineHeight="19" />
+                                                            <TextBlock Text="{Binding SelectedTab.WikiSummarySource}" Margin="0,6,0,0" FontSize="10"
+                                                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                                                       Visibility="{Binding SelectedTab.HasWikiSummarySource, Converter={StaticResource BoolToVisibility}}" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- 空态：为什么没有摘要、怎么生成 -->
+                                                <TextBlock Text="选中文件后，这里显示知识索引产出的语义摘要、标签与事实。"
+                                                           Style="{StaticResource PreviewEmptyText}"
+                                                           Visibility="{Binding SelectedTab.HasSelectedFile, Converter={StaticResource InverseBoolToVisibility}, ConverterParameter=Inverse}" />
+                                                <TextBlock Text="{Binding SelectedTab.WikiStatusText}" Style="{StaticResource PreviewEmptyText}"
+                                                           Visibility="{Binding SelectedTab.HasWikiStatusText, Converter={StaticResource BoolToVisibility}}" />
+
+                                                <!-- 语义标签 -->
+                                                <StackPanel Visibility="{Binding SelectedTab.HasWikiTags, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="标签" Style="{StaticResource PreviewSubLabel}" />
+                                                    <ItemsControl ItemsSource="{Binding SelectedTab.WikiTags}">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Border Style="{StaticResource PreviewChip}">
+                                                                    <StackPanel Orientation="Horizontal">
+                                                                        <TextBlock Text="{Binding Namespace}" FontSize="10" Margin="0,0,3,0"
+                                                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                                                   Visibility="{Binding Namespace, Converter={StaticResource StringToVisibility}}" />
+                                                                        <TextBlock Text="{Binding Value}" FontSize="11" />
+                                                                    </StackPanel>
+                                                                </Border>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+
+                                                <!-- 类型要点 -->
+                                                <StackPanel Visibility="{Binding SelectedTab.HasWikiHighlights, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="类型要点" Style="{StaticResource PreviewSubLabel}" />
+                                                    <ItemsControl ItemsSource="{Binding SelectedTab.WikiHighlights}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid Margin="0,0,0,3">
+                                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="·" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,6,0" VerticalAlignment="Top" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding}" Style="{StaticResource PreviewFieldValue}" />
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+
+                                                <!-- 数值事实 -->
+                                                <StackPanel Visibility="{Binding SelectedTab.HasWikiFacts, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="事实" Style="{StaticResource PreviewSubLabel}" />
+                                                    <ItemsControl ItemsSource="{Binding SelectedTab.WikiFacts}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid Margin="0,0,0,3">
+                                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource PreviewFieldLabel}" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Value}" Style="{StaticResource PreviewFieldValue}" />
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+
+                                                <!-- 扩展属性 -->
+                                                <StackPanel Visibility="{Binding SelectedTab.HasWikiProperties, Converter={StaticResource BoolToVisibility}}">
+                                                    <TextBlock Text="扩展属性" Style="{StaticResource PreviewSubLabel}" />
+                                                    <ItemsControl ItemsSource="{Binding SelectedTab.WikiProperties}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid Margin="0,0,0,3">
+                                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding Name}" Style="{StaticResource PreviewFieldLabel}" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding Value}" Style="{StaticResource PreviewFieldValue}" />
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+
+                                                <!-- 生成信息：模型与时间，摘要可信度的判断依据 -->
+                                                <TextBlock Text="{Binding SelectedTab.WikiGeneratedText}" Margin="0,10,0,0" FontSize="10"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap"
+                                                           Visibility="{Binding SelectedTab.HasWikiGeneratedText, Converter={StaticResource BoolToVisibility}}" />
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- 插件字段（IMetadataFieldContribution 贡献），有才显示 -->
+                                        <Border Style="{StaticResource PreviewCard}"
+                                                Visibility="{Binding SelectedTab.HasPluginFields, Converter={StaticResource BoolToVisibility}}">
+                                            <StackPanel>
+                                                <TextBlock Text="插件字段" Style="{StaticResource PreviewSectionTitle}" Margin="0,0,0,8" />
+                                                <ItemsControl ItemsSource="{Binding SelectedTab.PluginFields}">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <Grid Margin="0,0,0,3">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{Binding Name}" Style="{StaticResource PreviewFieldLabel}" />
+                                                                <TextBlock Grid.Column="1" Text="{Binding Value}" Style="{StaticResource PreviewFieldValue}" />
+                                                            </Grid>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </ScrollViewer>
+
+                                <!-- ③ 预览 -->
+                                <TextBlock Grid.Row="3" Text="预览" Style="{StaticResource PreviewSectionTitle}" Margin="0,2,0,6" />
+                                <Border Grid.Row="4" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1" CornerRadius="6" Padding="8">
+                                    <Grid>
+                                        <TextBox Text="{Binding SelectedTab.PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
+                                                 Padding="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                                                 Visibility="{Binding SelectedTab.HasTextPreview, Converter={StaticResource BoolToVisibility}}" />
+                                        <Image Source="{Binding SelectedTab.PreviewImage}" Stretch="Uniform"
+                                               Visibility="{Binding SelectedTab.HasImagePreview, Converter={StaticResource BoolToVisibility}}" />
+                                    </Grid>
+                                </Border>
                             </Grid>
                         </Border>
                     </Grid>
@@ -804,6 +925,22 @@
                                                 Command="{Binding KnowledgeSearch.OpenHitCommand}" CommandParameter="{Binding KnowledgeSearch.SelectedHit}" />
                                         <Button Content="所在文件夹" Margin="8,0,0,0" Padding="16,7"
                                                 Command="{Binding KnowledgeSearch.OpenFolderCommand}" CommandParameter="{Binding KnowledgeSearch.SelectedHit}" />
+                                    </StackPanel>
+                                    <!-- WIKI 语义摘要：检索视图里唯一能直接看到 LLM 摘要的位置。
+                                         没有摘要时明确说明原因，而不是用机械摘要顶替。 -->
+                                    <StackPanel Margin="0,10,0,0"
+                                                Visibility="{Binding KnowledgeSearch.HasSelectedHit, Converter={StaticResource BoolToVisibility}}">
+                                        <TextBlock Text="语义摘要" Style="{StaticResource PreviewSubLabel}" Margin="0,0,0,4" />
+                                        <Border Style="{StaticResource PreviewSummaryBox}"
+                                                Visibility="{Binding KnowledgeSearch.SelectedHit.HasLlmSummary, Converter={StaticResource BoolToVisibility}}">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding KnowledgeSearch.SelectedHit.LlmSummary}" TextWrapping="Wrap" FontSize="12" LineHeight="19" />
+                                                <TextBlock Text="{Binding KnowledgeSearch.SelectedHit.SummarySourceText}" Margin="0,6,0,0" FontSize="10"
+                                                           Foreground="{DynamicResource SecondaryTextBrush}" />
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock Text="{Binding KnowledgeSearch.SelectedHit.NoLlmSummaryText}" Style="{StaticResource PreviewEmptyText}"
+                                                   Visibility="{Binding KnowledgeSearch.SelectedHit.HasLlmSummary, Converter={StaticResource InverseBoolToVisibility}, ConverterParameter=Inverse}" />
                                     </StackPanel>
                                 </StackPanel>
                                 <Border Grid.Row="1" Margin="0,10,0,0" Background="{DynamicResource PanelBackground}" CornerRadius="4" Padding="6">

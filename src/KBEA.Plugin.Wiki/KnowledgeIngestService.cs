@@ -239,10 +239,45 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             entry.Concepts = old.Concepts;
             entry.Related = old.Related;
             entry.ClusterId = old.ClusterId;
+            PreserveUpperLayerData(entry, old);
         }
 
         properties["content_fingerprint"] = hash;
         return entry;
+    }
+
+    /// <summary>
+    /// 基础层重跑时保留上层（类型层/专题层）已产出的数据。
+    /// </summary>
+    /// <remarks>
+    /// 此前基础层只从旧记录继承 Entities/Concepts/Related/ClusterId，Properties 与上层标签
+    /// 全部重建——语义摘要（kb_summary）、类型要点、metadata_*_at 会在「重跑基础层」时被静默抹掉，
+    /// 而语义摘要是唯一需要调用 LLM 的产物，重新生成代价最高。
+    /// 只保留明确属于上层的键：基础层自己产出的属性仍以本次提取为准，避免插件下线后残留陈旧值。
+    /// </remarks>
+    private static void PreserveUpperLayerData(CatalogEntry entry, CatalogEntry old)
+    {
+        foreach (var (key, value) in old.Properties)
+        {
+            if (key is not ("kb_summary" or "summary_source" or "type_highlights")
+                && !key.StartsWith("metadata_", StringComparison.Ordinal)) continue;
+            entry.Properties.TryAdd(key, value);
+        }
+
+        // 上层标签以层名为命名空间（type/…、semantic/…），基础层规则标签不会用这两个前缀
+        foreach (var tag in old.Tags)
+        {
+            if (!tag.StartsWith("type/", StringComparison.OrdinalIgnoreCase)
+                && !tag.StartsWith("semantic/", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!entry.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase)) entry.Tags.Add(tag);
+        }
+
+        // 语义层登记的生成器（semantic+llm:模型名）不能被基础层的 rule+v0.1 覆盖
+        if (old.Generator.StartsWith("semantic", StringComparison.OrdinalIgnoreCase)
+            || old.Generator.StartsWith("type", StringComparison.OrdinalIgnoreCase))
+        {
+            entry.Generator = old.Generator;
+        }
     }
 
     /// <summary>

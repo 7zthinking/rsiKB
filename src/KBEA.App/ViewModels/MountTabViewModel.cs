@@ -37,12 +37,104 @@ public sealed partial class MountTabViewModel : ObservableObject
     /// <summary>P4 详情面板插件动态字段（选中文件变化时由插件贡献刷新）。</summary>
     public System.Collections.ObjectModel.ObservableCollection<PluginFieldRow> PluginFields { get; } = [];
 
-    /// <summary>WIKI 元数据扩展页字段（选中文件的 catalog 记录：摘要/标签/事实/生成信息）。</summary>
-    public System.Collections.ObjectModel.ObservableCollection<PluginFieldRow> WikiFields { get; } = [];
+    /// <summary>
+    /// WIKI 元数据（选中文件的 catalog 记录）——预览面板「WIKI 信息」分区。
+    /// 拆成摘要 / 标签 / 类型要点 / 事实 / 扩展属性五类，避免把摘要和键值混在一张扁平表里。
+    /// </summary>
+    public ObservableCollection<WikiTagChip> WikiTags { get; } = [];
+
+    /// <summary>类型要点（类型层插件贡献的结构化提示，逐条展示）。</summary>
+    public ObservableCollection<string> WikiHighlights { get; } = [];
+
+    /// <summary>数值事实（页数/字数/幻灯片数…），已过滤插件内部计数键。</summary>
+    public ObservableCollection<PluginFieldRow> WikiFacts { get; } = [];
+
+    /// <summary>其余扩展属性（编码/标题/作者…）与生成信息。</summary>
+    public ObservableCollection<PluginFieldRow> WikiProperties { get; } = [];
+
+    private string _wikiSummary = string.Empty;
+
+    /// <summary>语义摘要正文（catalog 的 kb_summary）。</summary>
+    public string WikiSummary
+    {
+        get => _wikiSummary;
+        private set { if (SetProperty(ref _wikiSummary, value)) OnPropertyChanged(nameof(HasWikiSummary)); }
+    }
+
+    /// <summary>当前选中文件是否已有语义摘要（决定摘要卡片显示正文还是空态提示）。</summary>
+    public bool HasWikiSummary => !string.IsNullOrWhiteSpace(_wikiSummary);
+
+    private string _wikiSummarySource = string.Empty;
+
+    /// <summary>摘要来源说明（如「依据正文生成」「依据文件名与目录推断」）。</summary>
+    public string WikiSummarySource
+    {
+        get => _wikiSummarySource;
+        private set { if (SetProperty(ref _wikiSummarySource, value)) OnPropertyChanged(nameof(HasWikiSummarySource)); }
+    }
+
+    /// <summary>是否有摘要来源可展示。</summary>
+    public bool HasWikiSummarySource => !string.IsNullOrWhiteSpace(_wikiSummarySource);
+
+    private string _wikiStatusText = string.Empty;
+
+    /// <summary>WIKI 分区空态说明：为什么这个文件没有元数据/摘要，以及怎么生成。</summary>
+    public string WikiStatusText
+    {
+        get => _wikiStatusText;
+        private set { if (SetProperty(ref _wikiStatusText, value)) OnPropertyChanged(nameof(HasWikiStatusText)); }
+    }
+
+    /// <summary>是否有空态说明需要展示。</summary>
+    public bool HasWikiStatusText => !string.IsNullOrWhiteSpace(_wikiStatusText);
+
+    private string _wikiFormatText = string.Empty;
+
+    /// <summary>catalog 记录的归一化格式（与文件扩展名不同：md → markdown、zip → archive）。</summary>
+    public string WikiFormatText
+    {
+        get => _wikiFormatText;
+        private set { if (SetProperty(ref _wikiFormatText, value)) OnPropertyChanged(nameof(HasWikiFormatText)); }
+    }
+
+    /// <summary>是否有格式标识可展示。</summary>
+    public bool HasWikiFormatText => !string.IsNullOrWhiteSpace(_wikiFormatText);
+
+    private string _wikiGeneratedText = string.Empty;
+
+    /// <summary>生成器与生成时间（语义层跑完后显示模型名）。</summary>
+    public string WikiGeneratedText
+    {
+        get => _wikiGeneratedText;
+        private set { if (SetProperty(ref _wikiGeneratedText, value)) OnPropertyChanged(nameof(HasWikiGeneratedText)); }
+    }
+
+    /// <summary>是否有生成信息可展示。</summary>
+    public bool HasWikiGeneratedText => !string.IsNullOrWhiteSpace(_wikiGeneratedText);
+
+    private bool _hasWikiTags;
+
+    /// <summary>是否有语义标签可展示。</summary>
+    public bool HasWikiTags { get => _hasWikiTags; private set => SetProperty(ref _hasWikiTags, value); }
+
+    private bool _hasWikiHighlights;
+
+    /// <summary>是否有类型要点可展示。</summary>
+    public bool HasWikiHighlights { get => _hasWikiHighlights; private set => SetProperty(ref _hasWikiHighlights, value); }
+
+    private bool _hasWikiFacts;
+
+    /// <summary>是否有数值事实可展示。</summary>
+    public bool HasWikiFacts { get => _hasWikiFacts; private set => SetProperty(ref _hasWikiFacts, value); }
+
+    private bool _hasWikiProperties;
+
+    /// <summary>是否有扩展属性可展示。</summary>
+    public bool HasWikiProperties { get => _hasWikiProperties; private set => SetProperty(ref _hasWikiProperties, value); }
 
     private bool _hasWikiMetadata;
 
-    /// <summary>当前选中文件是否已有 WIKI 元数据（决定「WIKI」扩展页是否显示）。</summary>
+    /// <summary>当前选中文件是否已有 catalog 记录（决定「WIKI 信息」分区显示内容还是空态）。</summary>
     public bool HasWikiMetadata
     {
         get => _hasWikiMetadata;
@@ -341,6 +433,34 @@ public sealed partial class MountTabViewModel : ObservableObject
     public bool HasImagePreview => PreviewImage is not null;
     public bool HasTextPreview => PreviewImage is null;
 
+    /// <summary>是否选中了文件（预览面板据此在「基本信息」里显示内容或空态提示）。</summary>
+    public bool HasSelectedFile => SelectedFile is not null;
+
+    /// <summary>预览面板文件头的一行元信息：类型 · 大小 · 修改时间。
+    /// 空片段直接跳过，避免文件夹（无大小）出现「文件夹 ·  · 2026-01-01」这种断档。
+    /// </summary>
+    public string SelectedFileMetaLine
+    {
+        get
+        {
+            if (SelectedFile is null) return string.Empty;
+            var parts = new List<string> { SelectedFile.Kind };
+            if (!string.IsNullOrWhiteSpace(SelectedFile.DisplaySize)) parts.Add(SelectedFile.DisplaySize);
+            if (SelectedFile.LastWriteTime != default) parts.Add($"修改 {SelectedFile.LastWriteTime:yyyy-MM-dd HH:mm}");
+            return string.Join(" · ", parts);
+        }
+    }
+
+    /// <summary>创建时间文本（无值时留空，UI 用 StringToVisibility 隐藏该行）。</summary>
+    public string SelectedFileCreatedText => SelectedFile?.CreationTime is { } time && time != default
+        ? time.ToString("yyyy-MM-dd HH:mm")
+        : string.Empty;
+
+    /// <summary>修改时间文本（无值时留空）。</summary>
+    public string SelectedFileModifiedText => SelectedFile?.LastWriteTime is { } time && time != default
+        ? time.ToString("yyyy-MM-dd HH:mm")
+        : string.Empty;
+
     /// <summary>多选文件集合（MainWindow 在 DataGrid.SelectionChanged 里同步；空 = 仅单选锚点）。</summary>
     public IReadOnlyList<FileEntry> SelectedFiles { get; set; } = [];
 
@@ -358,6 +478,10 @@ public sealed partial class MountTabViewModel : ObservableObject
         {
             if (SetProperty(ref _selectedFile, value))
             {
+                OnPropertyChanged(nameof(SelectedFileMetaLine));
+                OnPropertyChanged(nameof(SelectedFileCreatedText));
+                OnPropertyChanged(nameof(SelectedFileModifiedText));
+                OnPropertyChanged(nameof(HasSelectedFile));
                 OpenCommand.NotifyCanExecuteChanged();
                 CopyCommand.NotifyCanExecuteChanged();
                 CutCommand.NotifyCanExecuteChanged();
@@ -864,61 +988,161 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     /// <summary>
     /// 异步加载选中文件的 WIKI 元数据（catalog/{hash}.json）：语义摘要、类型要点、标签、
-    /// 结构化事实与生成信息，供预览面板「WIKI」扩展页展示。
+    /// 结构化事实与生成信息，供预览面板「WIKI 信息」分区展示。
     /// 哈希计算在后台线程；只有知识库（工作空间）标签页才有 catalog。
     /// </summary>
     private async void LoadWikiMetadataAsync()
     {
-        WikiFields.Clear();
-        HasWikiMetadata = false;
+        ClearWikiMetadata();
         var path = SelectedFile?.FullPath;
-        if (string.IsNullOrEmpty(path) || SourceKind != TabSourceKind.Workspace || _disposed) return;
-        if (!File.Exists(path) || SelectedFile?.IsDirectory == true) return;
+        if (string.IsNullOrEmpty(path) || _disposed) return;
+
+        if (SourceKind != TabSourceKind.Workspace)
+        {
+            WikiStatusText = "当前是本地/远程目录，没有知识索引。WIKI 元数据只在知识库（工作空间）中生成。";
+            return;
+        }
+        if (SelectedFile?.IsDirectory == true)
+        {
+            WikiStatusText = "文件夹不参与内容索引。选中具体文件可查看它的 WIKI 元数据。";
+            return;
+        }
+        if (!File.Exists(path))
+        {
+            WikiStatusText = "文件已不存在，无法读取 WIKI 元数据。";
+            return;
+        }
 
         var spaceRoot = RootPath;
-        var rows = await System.Threading.Tasks.Task.Run(() =>
-        {
-            try
-            {
-                var metadataPath = Path.Combine(spaceRoot, ".7z");
-                if (!Directory.Exists(metadataPath)) return new List<PluginFieldRow>();
-                byte[] hashBytes;
-                using (var stream = File.OpenRead(path))
-                    hashBytes = System.Security.Cryptography.SHA256.HashData(stream);
-                var hash = Convert.ToHexString(hashBytes);
-                var entry = new KBEA.Core.Knowledge.CatalogStore(metadataPath, spaceRoot).Load(hash);
-                if (entry is null) return new List<PluginFieldRow>();
-
-                var result = new List<PluginFieldRow>();
-                if (entry.Properties.TryGetValue("kb_summary", out var summary) && !string.IsNullOrWhiteSpace(summary))
-                    result.Add(new PluginFieldRow("语义摘要", summary));
-                if (entry.Properties.TryGetValue("type_highlights", out var highlights) && !string.IsNullOrWhiteSpace(highlights))
-                    result.Add(new PluginFieldRow("类型要点", highlights.Replace(" | ", "\n")));
-                var tags = entry.Tags.Where(t => !t.StartsWith("size/", StringComparison.Ordinal)).ToList();
-                if (tags.Count > 0) result.Add(new PluginFieldRow("标签", string.Join("  ", tags)));
-                foreach (var fact in entry.Facts.OrderBy(f => f.Key, StringComparer.Ordinal))
-                    result.Add(new PluginFieldRow($"事实 · {fact.Key}", fact.Value.ToString("0.##")));
-                foreach (var (key, value) in entry.Properties.OrderBy(p => p.Key, StringComparer.Ordinal))
-                {
-                    if (key is "kb_summary" or "type_highlights" or "content_fingerprint"
-                        || key.EndsWith("_at", StringComparison.Ordinal)) continue;
-                    result.Add(new PluginFieldRow(key, value));
-                }
-                if (entry.GeneratedAt != default)
-                    result.Add(new PluginFieldRow("生成信息", $"{entry.Generator} · {entry.GeneratedAt:yyyy-MM-dd HH:mm}"));
-                return result;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                or System.Security.Cryptography.CryptographicException)
-            {
-                return [];
-            }
-        });
+        var data = await System.Threading.Tasks.Task.Run(() => ReadWikiPanelData(path, spaceRoot));
 
         // 回填前校验：选中文件未变、标签未关闭
         if (_disposed || !string.Equals(SelectedFile?.FullPath, path, StringComparison.OrdinalIgnoreCase)) return;
-        foreach (var row in rows) WikiFields.Add(row);
-        HasWikiMetadata = rows.Count > 0;
+        ApplyWikiPanelData(data);
+    }
+
+    /// <summary>清空 WIKI 分区全部状态（选中文件变化时先清空，避免旧文件数据残留）。</summary>
+    private void ClearWikiMetadata()
+    {
+        WikiTags.Clear();
+        WikiHighlights.Clear();
+        WikiFacts.Clear();
+        WikiProperties.Clear();
+        WikiSummary = string.Empty;
+        WikiSummarySource = string.Empty;
+        WikiStatusText = string.Empty;
+        WikiFormatText = string.Empty;
+        WikiGeneratedText = string.Empty;
+        HasWikiTags = false;
+        HasWikiHighlights = false;
+        HasWikiFacts = false;
+        HasWikiProperties = false;
+        HasWikiMetadata = false;
+    }
+
+    /// <summary>后台读取并整理 catalog 记录；任何 IO/解析异常都降级为空态说明，不抛到 UI 线程。</summary>
+    private static WikiPanelData ReadWikiPanelData(string path, string spaceRoot)
+    {
+        try
+        {
+            var metadataPath = Path.Combine(spaceRoot, ".7z");
+            if (!Directory.Exists(metadataPath))
+                return WikiPanelData.Empty("该空间还没有知识索引。点击工具栏「知识WIKI」运行一次整理后，这里会显示摘要与元数据。");
+
+            byte[] hashBytes;
+            using (var stream = File.OpenRead(path))
+                hashBytes = System.Security.Cryptography.SHA256.HashData(stream);
+            var hash = Convert.ToHexString(hashBytes);
+
+            var entry = new KBEA.Core.Knowledge.CatalogStore(metadataPath, spaceRoot).Load(hash);
+            if (entry is null)
+                return WikiPanelData.Empty("该文件还没有被索引。在「知识WIKI」里运行基础层后会生成标签与事实。");
+
+            var summary = entry.Properties.TryGetValue("kb_summary", out var s) ? s.Trim() : string.Empty;
+            var status = string.IsNullOrEmpty(summary)
+                ? "已有索引记录，但还没有语义摘要。在「知识WIKI」里运行专题层（语义）并配置本地模型后生成。"
+                : string.Empty;
+
+            var tags = entry.Tags
+                .Where(t => !t.StartsWith("size/", StringComparison.Ordinal))
+                .OrderBy(t => t, StringComparer.Ordinal)
+                .Select(WikiTagChip.Parse)
+                .ToList();
+
+            var highlights = entry.Properties.TryGetValue("type_highlights", out var hl) && !string.IsNullOrWhiteSpace(hl)
+                ? hl.Split(" | ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                : [];
+
+            var facts = new List<PluginFieldRow>();
+            foreach (var fact in entry.Facts.OrderBy(f => f.Key, StringComparer.Ordinal))
+            {
+                // 插件内部计数（_tag_xxx=1）不是给人看的事实，直接过滤
+                if (fact.Key.StartsWith('_')) continue;
+                facts.Add(new PluginFieldRow(WikiFieldLabels.Resolve(fact.Key), fact.Value.ToString("0.##")));
+            }
+
+            var properties = new List<PluginFieldRow>();
+            foreach (var (key, value) in entry.Properties.OrderBy(p => p.Key, StringComparer.Ordinal))
+            {
+                if (key is "kb_summary" or "type_highlights" or "content_fingerprint" or "summary_source") continue;
+                if (key.EndsWith("_at", StringComparison.Ordinal)) continue;
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                properties.Add(new PluginFieldRow(WikiFieldLabels.Resolve(key), value));
+            }
+
+            var generated = entry.GeneratedAt != default
+                ? $"{entry.Generator} · {entry.GeneratedAt:yyyy-MM-dd HH:mm}"
+                : entry.Generator;
+
+            return new WikiPanelData(
+                HasRecord: true,
+                Summary: summary,
+                SummarySource: ResolveSummarySource(entry.Properties),
+                Format: entry.Format,
+                Generated: generated,
+                Status: status,
+                Tags: tags,
+                Highlights: highlights,
+                Facts: facts,
+                Properties: properties);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
+            or System.Security.Cryptography.CryptographicException)
+        {
+            return WikiPanelData.Empty("读取 WIKI 元数据失败，可稍后重试。");
+        }
+    }
+
+    /// <summary>把 summary_source 映射成人话；老记录没有该字段时按未知处理。</summary>
+    private static string ResolveSummarySource(IReadOnlyDictionary<string, string> properties)
+    {
+        if (!properties.TryGetValue("summary_source", out var source) || string.IsNullOrWhiteSpace(source))
+            return "来源未记录";
+        return source switch
+        {
+            "llm-body" => "依据正文生成",
+            "llm-filename" => "依据文件名与目录推断",
+            _ => source
+        };
+    }
+
+    /// <summary>把后台结果回填到各分区集合与标量属性。</summary>
+    private void ApplyWikiPanelData(WikiPanelData data)
+    {
+        HasWikiMetadata = data.HasRecord;
+        WikiSummary = data.Summary;
+        WikiSummarySource = data.SummarySource;
+        WikiFormatText = data.Format;
+        WikiGeneratedText = data.Generated;
+        WikiStatusText = data.Status;
+        foreach (var tag in data.Tags) WikiTags.Add(tag);
+        foreach (var highlight in data.Highlights) WikiHighlights.Add(highlight);
+        foreach (var fact in data.Facts) WikiFacts.Add(fact);
+        foreach (var property in data.Properties) WikiProperties.Add(property);
+        HasWikiTags = WikiTags.Count > 0;
+        HasWikiHighlights = WikiHighlights.Count > 0;
+        HasWikiFacts = WikiFacts.Count > 0;
+        HasWikiProperties = WikiProperties.Count > 0;
     }
 
     // === 文件操作 ===
@@ -1163,4 +1387,72 @@ public sealed record PluginFieldRow(string Name, string Value)
 {
     /// <summary>UIA/读屏等场景用「名称: 值」作为元素名。</summary>
     public override string ToString() => $"{Name}: {Value}";
+}
+
+/// <summary>
+/// 预览面板「WIKI 信息」分区的后台读取结果。
+/// 一次读盘产出全部分区数据，UI 线程只做回填，避免多次 IO 与状态不同步。
+/// </summary>
+public sealed record WikiPanelData(
+    bool HasRecord,
+    string Summary,
+    string SummarySource,
+    string Format,
+    string Generated,
+    string Status,
+    IReadOnlyList<WikiTagChip> Tags,
+    IReadOnlyList<string> Highlights,
+    IReadOnlyList<PluginFieldRow> Facts,
+    IReadOnlyList<PluginFieldRow> Properties)
+{
+    /// <summary>只有空态说明、没有记录时使用。</summary>
+    public static WikiPanelData Empty(string status) => new(
+        false, string.Empty, string.Empty, string.Empty, string.Empty, status, [], [], [], []);
+}
+
+/// <summary>
+/// 语义标签 chip：把 "format/markdown" 拆成命名空间与值，UI 上可以分别用次级色/正文色渲染，
+/// 避免一串 "a/b c/d" 挤在一起看不出层次。
+/// </summary>
+public sealed record WikiTagChip(string Namespace, string Value)
+{
+    /// <summary>拆解 "ns/value"；没有命名空间时整串作为值。</summary>
+    public static WikiTagChip Parse(string tag)
+    {
+        var separator = tag.IndexOf('/');
+        return separator <= 0 || separator == tag.Length - 1
+            ? new WikiTagChip(string.Empty, tag)
+            : new WikiTagChip(tag[..separator], tag[(separator + 1)..]);
+    }
+
+    /// <summary>UIA/读屏等场景用完整标签作为元素名。</summary>
+    public override string ToString() => string.IsNullOrEmpty(Namespace) ? Value : $"{Namespace}/{Value}";
+}
+
+/// <summary>
+/// catalog 事实/属性键的中文显示名。
+/// 未登记的键原样显示——插件可以贡献自定义键，不能因为没有中文名就藏起来。
+/// </summary>
+public static class WikiFieldLabels
+{
+    private static readonly Dictionary<string, string> Labels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["page_count"] = "页数",
+        ["word_count"] = "字数",
+        ["char_count"] = "字符数",
+        ["line_count"] = "行数",
+        ["paragraph_count"] = "段落数",
+        ["slide_count"] = "幻灯片数",
+        ["notes_count"] = "备注数",
+        ["sheet_count"] = "工作表数",
+        ["byte_size"] = "字节数",
+        ["encoding"] = "编码",
+        ["title"] = "标题",
+        ["title_hint"] = "标题线索",
+        ["author"] = "作者",
+        ["creator"] = "创建者"
+    };
+
+    /// <summary>取显示名；未登记时返回原始键。</summary>
+    public static string Resolve(string key) => Labels.TryGetValue(key, out var label) ? label : key;
 }
