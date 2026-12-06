@@ -76,6 +76,9 @@ public interface IShellContext
     /// <summary>侧栏团队共享树（加入的团队）。</summary>
     ObservableCollection<TeamShareTeamNode> JoinedTeamTree { get; }
 
+    /// <summary>未加入任何其他团队 → 显示提示文案。</summary>
+    bool JoinedTeamEmpty { get; set; }
+
     /// <summary>插件注册的工具栏分组。</summary>
     ObservableCollection<ToolbarGroupVm> PluginToolbarGroups { get; }
 

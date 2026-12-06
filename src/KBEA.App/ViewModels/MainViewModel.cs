@@ -1,9 +1,7 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -15,7 +13,6 @@ using KBEA.Core.Git;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Models;
 using KBEA.Core.Plugins;
-using KBEA.Core.Tags;
 using KBEA.Core.Versioning;
 using KBEA.Core.Services;
 using KBEA.Core.Storage;
@@ -58,6 +55,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     private readonly TagPanelController _tags;
     /// <summary>远程位置协作者：CRUD/缓存准备/挂接为空间/标签来源切换。</summary>
     private readonly RemoteLocationController _remote;
+    /// <summary>团队共享协作者：团队树/共享空间打开/团队命中合并与取回。</summary>
+    private readonly TeamShareController _teamShare;
 
     /// <param name="team">
     /// 团队共享门面；省略时由本类自建（生产路径）。测试传入以临时目录与临时身份构造的实例，
@@ -84,13 +83,15 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 本端只保留 UI 门面：团队操作写盘 → Worker watcher 感知后自动同步；listen-only mDNS 供诊断与加入。
         _ownsTeam = team is null;
         _team = team ?? new TeamShareClient(message => GlobalStatus = message);
-        _team.PeersChanged += OnTeamPresenceChanged;
-        _team.SharesChanged += OnTeamSharesChanged;
-        _team.SyncingChanged += OnTeamSyncingChanged;
+        // 事件经 lambda 转发：协作者实例在下面才创建（它需要 _team 本身）
+        _team.PeersChanged += () => _teamShare.OnPresenceChanged();
+        _team.SharesChanged += () => _teamShare.OnSharesChanged();
+        _team.SyncingChanged += syncing => _teamShare.OnSyncingChanged(syncing);
         // 协作者在命令构造之前创建：命令的 CanExecute 与执行体都转发给它们
         _git = new GitPanelController(this, _dialogs);
         _tags = new TagPanelController(this, _dialogs);
         _remote = new RemoteLocationController(this, _dialogs, _worker);
+        _teamShare = new TeamShareController(this, _dialogs, _team, _files, _ownsTeam);
         NewSpaceCommand = new AsyncRelayCommand(NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(NewDirectoryAsync);
         AssignCategoryCommand = new RelayCommand(AssignCategory, () => SelectedTab?.IsLocal == false && SelectedTab.SelectedFile is not null);
@@ -137,14 +138,14 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         ShowSpaceMetadataCommand = new RelayCommand<WorkspaceNodeViewModel>(ShowSpaceMetadata, node => node?.IsSpace == true && node.Space is not null);
         RunSpaceMetadataCommand = new RelayCommand<WorkspaceNodeViewModel>(RunSpaceMetadata, node => node?.IsSpace == true && node.Space is not null);
         SwitchTabRemoteCommand = new AsyncRelayCommand<RemoteLocationDefinition>(_remote.SwitchTabSourceToRemote);
-        ShowTeamManagerCommand = new RelayCommand(ShowTeamManager);
-        RefreshTeamCommand = new AsyncRelayCommand(RefreshTeamAsync);
-        OpenSharedItemCommand = new RelayCommand<SharedSpaceItem>(OpenSharedItem, item => item is not null);
-        OpenTeamShareNodeCommand = new RelayCommand<SharedSpaceItem>(OpenTeamShareNode, item => item is not null);
+        ShowTeamManagerCommand = new RelayCommand(_teamShare.ShowTeamManager);
+        RefreshTeamCommand = new AsyncRelayCommand(_teamShare.RefreshTeamAsync);
+        OpenSharedItemCommand = new RelayCommand<SharedSpaceItem>(_teamShare.OpenSharedItem, item => item is not null);
+        OpenTeamShareNodeCommand = new RelayCommand<SharedSpaceItem>(_teamShare.OpenTeamShareNode, item => item is not null);
         KnowledgeSearch.OpenRequested = OpenSearchHit;
         KnowledgeSearch.OpenFolderRequested = OpenSearchHitFolder;
         KnowledgeSearch.IconResolver = ResolveHitIcon;
-        KnowledgeSearch.PreviewLoader = path => LoadPreviewFor(path);
+        KnowledgeSearch.PreviewLoader = path => _teamShare.LoadPreviewFor(path);
         // IsSearchView/IsBrowserView 依赖 KnowledgeSearch.IsSearching（跨 ViewModel 计算属性），
         // 必须转发通知，否则 Reset() 退出检索视图时 UI 不会切换
         KnowledgeSearch.PropertyChanged += (_, e) =>
@@ -172,7 +173,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// <summary>侧栏团队共享树（加入的团队）。</summary>
     public ObservableCollection<TeamShareTeamNode> JoinedTeamTree { get; } = [];
     /// <summary>未加入任何其他团队 → 显示提示文案。</summary>
-    public bool JoinedTeamEmpty { get; private set; } = true;
+    public bool JoinedTeamEmpty { get; set; } = true;
     public ObservableCollection<MountTabViewModel> Tabs { get; } = [];
     /// <summary>标签栏展示集合：真实标签 + 末尾固定宽的“＋”占位标签。</summary>
     public ObservableCollection<MountTabViewModel> TabItems { get; } = [];
@@ -526,271 +527,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 启动不自动打开空间：侧栏默认停在「工作空间」，主面板显示欢迎页，内容由用户自己点。
         // （此前是自动打开第一个工作空间，用户反馈改为不预开。）
         UpdateFavorites();
-        StartTeamShare();
+        _teamShare.Start();
     }
 
-    // === 团队共享 ===
-
-    /// <summary>启动团队共享 UI 门面（listen-only mDNS 监听 + teams 目录 watcher；运行时在 Worker 进程）。</summary>
-    private void StartTeamShare()
-    {
-        var team = _team;
-        Task.Run(() =>
-        {
-            try
-            {
-                team.Start();
-            }
-            catch (Exception ex)
-            {
-                GlobalStatus = $"团队共享客户端启动失败：{ex.Message}";
-            }
-            Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
-        });
-    }
-
-    private void OnTeamPresenceChanged()
-    {
-        // mDNS 后台线程触发 → 调回 UI 线程刷新
-        Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
-    }
-
-    private void OnTeamSharesChanged()
-    {
-        Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
-    }
-
-    /// <summary>后台同步状态变化（侧栏显示 loading 动画）。</summary>
-    private void OnTeamSyncingChanged(bool syncing)
-    {
-        Application.Current?.Dispatcher.BeginInvoke(RefreshTeamUi);
-    }
-
-    /// <summary>重建侧栏团队共享树与状态行。</summary>
-    private void RefreshTeamUi()
-    {
-        SharedSpacesTree(_team.Peers.ToDictionary(p => p.MachineCode, p => p.Online));
-    }
-
-    /// <summary>侧栏团队共享树：团队 → 有共享空间的成员 → 该成员共享的空间（无共享的成员不显示）。</summary>
-    private void SharedSpacesTree(Dictionary<string, bool> peers)
-    {
-        var myCode = _team.Identity.MachineCode;
-        MyTeamTree.Clear();
-        JoinedTeamTree.Clear();
-        var syncing = _team.IsSyncing;
-        foreach (var team in _team.Teams)
-        {
-            var isMyTeam = team.IsOwner(myCode);
-            var members = new List<TeamShareMemberNode>();
-            var pending = false;
-            foreach (var member in team.Members)
-            {
-                var isMe = member.MachineCode == myCode;
-                var shares = isMe
-                    ? team.MyShares
-                    : _team.Store.ReadShares(team.Definition.TeamId, member.MachineCode);
-                // 对端成员：尚未同步到其共享声明/元数据 → 标记待同步
-                var peerSynced = _team.HasPeerSyncData(team.Definition.TeamId, member.MachineCode);
-                var memberPending = !isMe && shares.Count == 0 && !peerSynced;
-                if (memberPending) pending = true;
-                var online = isMe || peers.GetValueOrDefault(member.MachineCode);
-                // 成员节点始终展示（即使尚未共享空间）——否则 owner 侧看不到刚加入的成员
-                members.Add(new TeamShareMemberNode
-                {
-                    MachineCode = member.MachineCode,
-                    Nickname = member.Nickname,
-                    Online = online,
-                    IsSyncing = !isMe && syncing && !peerSynced,
-                    IsPending = memberPending,
-                    Shares = shares.Select(s => new SharedSpaceItem(new SharedEntry
-                    {
-                        TeamId = team.Definition.TeamId,
-                        TeamName = team.Definition.Name,
-                        OwnerMachineCode = member.MachineCode,
-                        OwnerNickname = member.Nickname,
-                        SpaceId = s.SpaceId,
-                        SpaceName = s.SpaceName,
-                        Level = s.Level,
-                        Online = online,
-                        IsMine = isMe
-                    }) { FromMyTeam = isMyTeam }).ToList()
-                });
-            }
-            var node = new TeamShareTeamNode
-            {
-                TeamId = team.Definition.TeamId,
-                Name = team.Definition.Name,
-                MemberSummary = members.Count == 0 ? "暂无共享" : $"{members.Count} 名成员共享中",
-                Members = members.OrderBy(n => n.Nickname).ToList(),
-                IsSyncing = syncing,
-                IsPending = pending
-            };
-            if (team.IsOwner(myCode)) MyTeamTree.Add(node);
-            else JoinedTeamTree.Add(node);
-        }
-        JoinedTeamEmpty = JoinedTeamTree.Count == 0;
-        OnPropertyChanged(nameof(JoinedTeamEmpty));
-    }
-
-    private void ShowTeamManager()
-    {
-        _dialogs.ShowTeamManager(_team, _configuration, () =>
-        {
-            RefreshTeamUi();
-            RebuildTree();
-        });
-    }
-
-    private async Task RefreshTeamAsync()
-    {
-        GlobalStatus = "已请求后台同步（Worker 将在几秒内执行）…";
-        await Task.Run(() => _team.RequestSync()).ConfigureAwait(true);
-        GlobalStatus = "后台服务将自动同步团队共享，完成后列表自动刷新";
-    }
-
-    /// <summary>从侧栏团队共享树打开空间/WebDAV 时置位：标签切换不把左侧栏拽去工作空间/本地分组，
-    /// 保持用户停留在团队共享面板（右侧照常切到对应空间浏览）。</summary>
-    private bool _suppressSidebarSync;
-
-    /// <summary>置位/复位「标签切换不拽走左侧栏」抑制开关（团队共享面板与本地网络位置入口用）。</summary>
-    public void SetSidebarSyncSuppressed(bool suppressed) => _suppressSidebarSync = suppressed;
-
-    /// <summary>侧栏团队树点击共享空间行：
-    /// 我创建的团队 → 直接打开对应本地空间（与工作空间浏览一致）；
-    /// 加入的团队 → 打开对端 WebDAV UNC 目录（\\ip@端口\空间名，凭据已由 cmdkey 自动写入，走 HTTP WebDAV），右侧即文件夹浏览视图。</summary>
-    private void OpenTeamShareNode(SharedSpaceItem? item)
-    {
-        if (item is null) return;
-        SetShareSelection(item);
-        ExitSearchIfActive(); // 点左边栏其他位置 → 自动取消检索结果
-        _suppressSidebarSync = true;
-        try
-        {
-            if (item.FromMyTeam)
-            {
-                var space = _configuration.Spaces.FirstOrDefault(s => s.Id == item.Entry.SpaceId);
-                if (space is null || string.IsNullOrWhiteSpace(space.Path) || !Directory.Exists(space.Path))
-                {
-                    GlobalStatus = "空间不存在或目录不可用";
-                    return;
-                }
-                OpenSpace(space);
-            }
-            else
-            {
-                var peer = _team.GetPeer(item.Entry.OwnerMachineCode);
-                if (peer is not { Online: true })
-                {
-                    GlobalStatus = $"对方（{item.Entry.OwnerNickname}）不在线，暂无法打开 WebDAV 目录";
-                    return;
-                }
-                OpenLocal($"\\\\{peer.Ip}@{peer.Port}\\{item.Entry.SpaceName}");
-            }
-        }
-        finally
-        {
-            _suppressSidebarSync = false;
-        }
-    }
-
-    /// <summary>侧栏共享行单选：点击行高亮，其余行取消。</summary>
-    private void SetShareSelection(SharedSpaceItem selected)
-    {
-        foreach (var team in MyTeamTree)
-            foreach (var member in team.Members)
-                foreach (var share in member.Shares)
-                    share.IsSelected = share == selected;
-        foreach (var team in JoinedTeamTree)
-            foreach (var member in team.Members)
-                foreach (var share in member.Shares)
-                    share.IsSelected = share == selected;
-    }
-
-    /// <summary>双击团队共享条目：直接取回并打开（不建立工作空间引用）。</summary>
-    private void OpenSharedItem(SharedSpaceItem? item)
-    {
-        if (item is null) return;
-        GlobalStatus = $"正在取回「{item.Entry.SpaceName}」…";
-        _ = Task.Run(async () =>
-        {
-            // 无引用浏览 = 取回空间根下的首个可见文件供快速打开；完整浏览请添加为工作空间
-            var space = _team.CreateTeamLinkSpace(item.Entry);
-            space.Id = Guid.NewGuid();
-            var (synced, online) = await _team.SyncTeamLinkAsync(space);
-            GlobalStatus = online ? $"已取回 {synced} 个文件；双击文件即可打开" : "来源离线，暂无法取回";
-        });
-    }
-
-    /// <summary>检索预览分发：团队命中 → 取回到内容缓存再预览；本地 → 原逻辑。</summary>
-    private (System.Windows.Media.Imaging.BitmapImage? Image, string Text) LoadPreviewFor(string path)
-    {
-        var teamRef = TeamHitRef.Decode(path);
-        if (teamRef is null) return PreviewHelper.Load(path, _files, Services.PluginBridge.TryPluginPreview);
-        var cached = ResolveTeamHitFile(teamRef, maximumBytes: 8 * 1024 * 1024);
-        if (cached is null) return (null, "来源当前离线，无法预览。等 owner 上线后重试。");
-        return PreviewHelper.Load(cached, _files, Services.PluginBridge.TryPluginPreview);
-    }
-
-    /// <summary>把团队命中文件取回内容缓存（LRU），返回本地缓存路径。</summary>
-    private string? ResolveTeamHitFile(TeamHitRef teamRef, long maximumBytes)
-    {
-        if (teamRef.Size > maximumBytes) return null;
-        var key = _team.Cache.Key(teamRef.OwnerMachineCode, teamRef.SpaceId, teamRef.Path, teamRef.Size, teamRef.Mtime);
-        var cached = _team.Cache.TryGet(key);
-        if (cached is not null) return cached;
-        var peer = _team.GetPeer(teamRef.OwnerMachineCode);
-        if (peer is not { Online: true }) return null;
-        var bytes = new TeamClient(_team.Identity).GetFileBytesAsync(peer, teamRef.SpaceId, teamRef.Path).GetAwaiter().GetResult();
-        if (bytes is null) return null;
-        return _team.Cache.Put(key, bytes);
-    }
-
-    /// <summary>合并团队共享元数据命中（追加在本地命中之后）。</summary>
-    private void MergeTeamHits(string query)
-    {
-        try
-        {
-            var teamHits = _team.SearchShared(query);
-            foreach (var (entry, source) in teamHits.Take(50))
-            {
-                var hit = new KnowledgeSearchService.SearchHit
-                {
-                    Hash = $"team:{entry.Hash}",
-                    RelativePath = entry.Path,
-                    FullPath = new TeamHitRef
-                    {
-                        OwnerMachineCode = source.OwnerMachineCode,
-                        OwnerNickname = source.OwnerNickname,
-                        SpaceId = source.SpaceId,
-                        SpaceName = source.SpaceName,
-                        TeamId = source.TeamId,
-                        Path = entry.Path,
-                        Size = entry.Size,
-                        Mtime = entry.Mtime,
-                        Level = source.Level
-                    }.Encode(),
-                    Format = string.IsNullOrWhiteSpace(Path.GetExtension(entry.Path)) ? "文件夹" : Path.GetExtension(entry.Path).TrimStart('.').ToUpperInvariant(),
-                    Size = entry.Size,
-                    Mtime = entry.Mtime > 0 ? DateTimeOffset.FromUnixTimeSeconds(entry.Mtime) : DateTimeOffset.MinValue,
-                    // 对端同步过来的真实标签（format/、temporal/、location/…）+ 团队来源标记
-                    Tags = [.. entry.Tags,
-                            $"type/来自 {source.OwnerNickname}·{source.SpaceName}",
-                            source.Online ? "team/共享" : "team/共享 · 离线副本"],
-                    Score = 0.1
-                };
-                var item = new SearchHitItem(hit);
-                item.BuildTags();
-                KnowledgeSearch.Hits.Add(item);
-            }
-            if (teamHits.Count > 0)
-                GlobalStatus = $"本地命中之外，团队共享另有 {teamHits.Count} 项（点击取回预览）。";
-        }
-        catch (Exception ex)
-        {
-            GlobalStatus = $"团队检索合并失败：{ex.Message}";
-        }
-    }
 
     private void RefreshLocalFolders()
     {
@@ -1018,7 +757,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         SaveConfiguration();
         RebuildTree();
         // 团队共享里同步删除该知识库（清理共享声明与已同步元数据，避免侧栏/搜索悬挂引用）
-        try { _team.RemoveSpaceShares(space.Id); }
+        try { _teamShare.RemoveSpaceShares(space.Id); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             GlobalStatus = $"已删除空间“{space.Name}”，但团队共享清理失败：{ex.Message}";
@@ -1121,7 +860,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             var service = new KnowledgeSearchService(metadataPath);
             var outcome = await Task.Run(() => service.Search(query));
             KnowledgeSearch.Apply(outcome);
-            MergeTeamHits(query);
+            _teamShare.MergeTeamHits(query);
             KnowledgeSearch.IsSearching = true;
             IsCatalogView = false;
             OnPropertyChanged(nameof(IsSearchView));
@@ -1159,6 +898,13 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// </summary>
     public Task OpenRemoteLocationFromLocalAsync(RemoteLocationDefinition? location) =>
         _remote.OpenRemoteLocationFromLocalAsync(location);
+
+    /// <summary>从侧栏团队共享树打开空间/WebDAV 时置位：标签切换不把左侧栏拽去工作空间/本地分组，
+    /// 保持用户停留在团队共享面板（右侧照常切到对应空间浏览）。</summary>
+    private bool _suppressSidebarSync;
+
+    /// <summary>置位/复位「标签切换不拽走左侧栏」抑制开关（团队共享面板与本地网络位置入口用）。</summary>
+    public void SetSidebarSyncSuppressed(bool suppressed) => _suppressSidebarSync = suppressed;
 
     /// <summary>把配置里的远程位置重灌进 <see cref="RemoteLocations"/> 展示集合。</summary>
     public void RefreshRemoteLocations()
@@ -1239,19 +985,11 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// <summary>打开检索命中的文件。</summary>
     private void OpenSearchHit(KnowledgeSearchService.SearchHit hit)
     {
-        // 团队共享命中：取回到内容缓存后用系统默认程序打开
+        // 团队共享命中：取回到内容缓存后用系统默认程序打开（取回逻辑归团队共享协作者）
         var teamRef = TeamHitRef.Decode(hit.FullPath);
         if (teamRef is not null)
         {
-            GlobalStatus = $"正在取回 {teamRef.Path}…";
-            _ = Task.Run(() =>
-            {
-                var cached = ResolveTeamHitFile(teamRef, maximumBytes: 64 * 1024 * 1024);
-                if (cached is null) { GlobalStatus = "取回失败：来源离线或权限不足。"; return; }
-                GlobalStatus = $"已取回 {Path.GetFileName(teamRef.Path)}，正在打开…";
-                Process.Start(new ProcessStartInfo(cached) { UseShellExecute = true });
-                GlobalStatus = $"已打开团队共享文件 {Path.GetFileName(teamRef.Path)}";
-            });
+            _teamShare.OpenTeamHit(teamRef);
             return;
         }
         var tab = SelectedTab;
@@ -1597,7 +1335,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         Services.PluginBridge.Instance = null;
         _monitor.Dispose();
         // 仅释放自己创建的团队客户端；外部注入的由调用方负责
-        if (_ownsTeam) _team.Dispose();
+        _teamShare.Dispose();
         // 关闭所有标签：停止它们回填后台扫描结果
         foreach (var tab in Tabs) tab.Dispose();
     }
