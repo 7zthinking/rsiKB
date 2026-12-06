@@ -36,6 +36,10 @@
              Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\src\KBEA.Plugin.Git\GitService.cs;..\..\src\KBEA.Plugin.Git\GitCli.cs"
              Link="Core\%(Filename)%(Extension)" />
+    <!-- P3：Wiki ingest 实现已迁入 kbea-plugin-wiki，同样以源码方式编入
+         （SemanticSummaryTests 直接测 CleanSummary / BuildSummaryPrompt）。 -->
+    <Compile Include="..\..\src\KBEA.Plugin.Wiki\KnowledgeIngestService.cs"
+             Link="Core\%(Filename)%(Extension)" />
     <!-- 品牌固化配置（App 层）：以源码方式编入以便单测 -->
     <Compile Include="..\..\src\KBEA.App\Branding\*.cs"
              Link="Branding\%(Filename)%(Extension)" />

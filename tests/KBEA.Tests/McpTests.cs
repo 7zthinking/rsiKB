@@ -36,6 +36,83 @@ public class LlmClientTests
         Assert.Equal("你好", LlmClient.ExtractContent(json));
         Assert.Equal(string.Empty, LlmClient.ExtractContent("""{"choices":[]}"""));
     }
+
+    /// <summary>只取 content，不取 reasoning_content——思考不该被当成正文回给用户。</summary>
+    [Fact]
+    public void ExtractContent_IgnoresReasoningContent()
+    {
+        const string json = """
+            {"choices":[{"message":{"role":"assistant","content":"正文摘要",
+             "reasoning_content":"思考过程不应作为正文"}}]}
+            """;
+        var content = LlmClient.ExtractContent(json);
+        Assert.Equal("正文摘要", content);
+        Assert.DoesNotContain("思考过程", content);
+    }
+
+    // ---------- Ollama 原生通路 ----------
+
+    /// <summary>
+    /// Ollama 端点必须被识别为原生通路。OpenAI 兼容端点会静默忽略 think:false，
+    /// 实测单次慢 30 倍（10.98s / 1108 eval tokens vs 0.37s / 18 eval tokens），
+    /// 一旦这个判断回退到 /v1 就会复发。
+    /// </summary>
+    [Theory]
+    [InlineData("http://localhost:11434")]
+    [InlineData("http://127.0.0.1:11434")]
+    [InlineData("http://localhost:11434/v1")]
+    [InlineData("http://localhost:11434/v1/chat/completions")]
+    [InlineData("http://host:11434/api/chat")]
+    public void IsOllama_TrueForOllamaEndpoints(string endpoint)
+        => Assert.True(LlmClient.IsOllama(endpoint));
+
+    [Theory]
+    [InlineData("https://api.openai.com/v1")]
+    [InlineData("https://api.deepseek.com/v1/chat/completions")]
+    [InlineData("http://localhost:8080/v1")]
+    public void IsOllama_FalseForCloudEndpoints(string endpoint)
+        => Assert.False(LlmClient.IsOllama(endpoint));
+
+    /// <summary>各种写法的 Ollama 端点都要归一化到原生 /api/chat，不能残留 /v1 后缀。</summary>
+    [Theory]
+    [InlineData("http://localhost:11434", "http://localhost:11434/api/chat")]
+    [InlineData("http://localhost:11434/", "http://localhost:11434/api/chat")]
+    [InlineData("http://localhost:11434/v1", "http://localhost:11434/api/chat")]
+    [InlineData("http://localhost:11434/v1/chat/completions", "http://localhost:11434/api/chat")]
+    [InlineData("http://localhost:11434/api/chat", "http://localhost:11434/api/chat")]
+    public void NormalizeOllamaEndpoint_StripsOpenAiSuffixes(string input, string expected)
+        => Assert.Equal(expected, LlmClient.NormalizeOllamaEndpoint(input));
+
+    /// <summary>原生响应：取 message.content，忽略 message.thinking。</summary>
+    [Fact]
+    public void ExtractOllamaContent_TakesContentIgnoresThinking()
+    {
+        const string json = """
+            {"model":"qwen3.5:4b","message":{"role":"assistant",
+             "content":"该案例说明黎川县以矿+地组合供应实现资源价值显化。",
+             "thinking":"用户想要摘要，我需要先分析文件结构……"},
+             "done":true,"eval_count":18}
+            """;
+        var content = LlmClient.ExtractOllamaContent(json);
+        Assert.Equal("该案例说明黎川县以矿+地组合供应实现资源价值显化。", content);
+        Assert.DoesNotContain("用户想要摘要", content);
+    }
+
+    /// <summary>只有 thinking 没有 content 时返回空串，调用方据此回落。</summary>
+    [Fact]
+    public void ExtractOllamaContent_EmptyWhenOnlyThinking()
+    {
+        const string json = """{"message":{"role":"assistant","content":"","thinking":"只有思考"},"done":true}""";
+        Assert.Equal(string.Empty, LlmClient.ExtractOllamaContent(json));
+    }
+
+    /// <summary>content 里混入 &lt;think&gt; 标签时仍要剥掉（双保险）。</summary>
+    [Fact]
+    public void ExtractOllamaContent_StripsInlineThinkTags()
+    {
+        const string json = """{"message":{"role":"assistant","content":"<think>先想一下</think>最终摘要正文。"},"done":true}""";
+        Assert.Equal("最终摘要正文。", LlmClient.ExtractOllamaContent(json));
+    }
 }
 
 /// <summary>MCP JSON-RPC 分发器：握手 / 工具列表 / 工具调用 / 错误 / 令牌校验（不经网络）。</summary>

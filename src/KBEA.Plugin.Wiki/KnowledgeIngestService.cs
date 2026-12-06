@@ -389,19 +389,35 @@ public sealed class KnowledgeIngestService : IWikiOperations
         // 幂等：内容未变且上一轮已生成过摘要，直接沿用
         if (entry.Properties.ContainsKey("kb_summary")) return entry;
 
+        // 读不到正文就不送 LLM：实测小模型会照着文件名与格式瞎编
+        // （PDF「江西省组合供应第一批案例」被总结成「首批汽车组合供应试点案例名单」）。
+        // 宁可留空让宿主回落机械摘要，也不要把幻觉写进知识库。
         var preview = TryReadTextPreview(filePath);
-        entry.Properties["__summary_input"] = preview is not null
-            ? $"正文开头：\n{preview}"
-            : "补充说明：该文件无可直接读取的正文，请依据上述结构化事实概括。";
+        if (preview is null) return null;
+
+        entry.Properties["__summary_input"] = $"正文开头：\n{preview}";
         return entry;
     }
 
-    /// <summary>并发生成 LLM 语义摘要（并发 4，适配本地 Ollama）；未配置端点或调用失败时保留机械摘要。</summary>
+    /// <summary>
+    /// 并发生成 LLM 语义摘要（并发 4，适配本地 Ollama）；未配置端点或调用失败时保留机械摘要。
+    /// </summary>
+    /// <remarks>
+    /// 曾因 SemaphoreSlim(4) 只 WaitAsync 不 Release 而永久阻塞：第 5 个文件起
+    /// 拿不到信号量，语义层在真实环境里从来跑不完（实测卡死 240s、0 条摘要）。
+    /// 修正后 15 个文件 4.0s 跑完。并发体在 Select 里已全部发起，
+    /// 这里同步等待 WhenAll 不会饿死续体。
+    /// </remarks>
     private static void GenerateSemanticSummaries(List<CatalogEntry> entries,
         IProgress<string>? progress, IProgress<LayerProgress>? layerProgress, CancellationToken ct)
     {
-        // 临时属性不入库：无论成败都先摘除
-        var pending = entries.Where(e => e.Properties.ContainsKey("__summary_input")).ToList();
+        // 临时属性不入库：先取出再摘除。
+        // 此前是「先按 ContainsKey 收集 pending、紧接着 Remove、lambda 里再读」——
+        // 读到的永远是空串，线上语义层即使跑起来也只送文件名给模型（实测 prompt 无正文）。
+        var pending = entries
+            .Where(e => e.Properties.TryGetValue("__summary_input", out var v) && !string.IsNullOrWhiteSpace(v))
+            .Select(e => (Entry: e, Input: e.Properties["__summary_input"]))
+            .ToList();
         foreach (var entry in entries)
             entry.Properties.Remove("__summary_input");
 
@@ -421,20 +437,23 @@ public sealed class KnowledgeIngestService : IWikiOperations
         layerProgress?.Report(new LayerProgress("语义摘要", 0, pending.Count));
         var done = 0;
         using var gate = new SemaphoreSlim(4);
-        var tasks = pending.Select(async entry =>
+        var tasks = pending.Select(async item =>
         {
+            // 信号量必须在这里获取、在 finally 里归还。
+            // 此前 WaitAsync 写在 try 内而 Release 完全缺失：并发 4 之后第 5 个文件
+            // 永久阻塞，语义层在真实环境里从来跑不完（实测卡死、0 条摘要）。
+            await gate.WaitAsync(ct);
             try
             {
-                await gate.WaitAsync(ct);
-                var input = entry.Properties.TryGetValue("__summary_input", out var value) ? value : string.Empty;
                 var summary = await LlmClient.ChatAsync(
                     settings.Endpoint, settings.Token, settings.Model,
-                    BuildSummaryPrompt(entry, input), maxTokens: 0, ct);
-                if (!string.IsNullOrWhiteSpace(summary))
+                    BuildSummaryPrompt(item.Entry, item.Input), maxTokens: SummaryMaxTokens, ct);
+                var cleaned = CleanSummary(summary);
+                if (!string.IsNullOrWhiteSpace(cleaned))
                 {
-                    entry.Properties["kb_summary"] = summary.Trim();
-                    entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
-                    entry.Generator = $"semantic+llm:{settings.Model}";
+                    item.Entry.Properties["kb_summary"] = cleaned;
+                    item.Entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
+                    item.Entry.Generator = $"semantic+llm:{settings.Model}";
                 }
             }
             catch (OperationCanceledException) { throw; }
@@ -444,6 +463,7 @@ public sealed class KnowledgeIngestService : IWikiOperations
             }
             finally
             {
+                gate.Release();
                 var count = Interlocked.Increment(ref done);
                 if (count % 10 == 0 || count == pending.Count)
                 {
@@ -452,43 +472,123 @@ public sealed class KnowledgeIngestService : IWikiOperations
                 }
             }
         }).ToArray();
-        Task.WaitAll(tasks, ct);
+        // 并发体已全部发起，这里同步等待即可（gate 正确归还后不会饿死）。
+        Task.WhenAll(tasks).GetAwaiter().GetResult();
 
         var generated = entries.Count(e => e.Properties.ContainsKey("kb_summary"));
         progress?.Report($"语义摘要完成：{generated}/{entries.Count} 个文件已生成");
         layerProgress?.Report(new LayerProgress("语义摘要完成", pending.Count, pending.Count));
     }
 
-    /// <summary>组装语义摘要 prompt：机械事实 + 类型要点 + 正文开头。</summary>
-    private static string BuildSummaryPrompt(CatalogEntry entry, string input)
+    /// <summary>
+    /// 组装语义摘要 prompt。
+    /// 面向本地裸 LLM（qwen3.5:4b 等小模型）设计：不给统计数字、不给格式信息，
+    /// 只给文件名与正文开头，并用编号规则把输出形态钉死。
+    /// 实测对比（同一模型同一批案例）：旧 prompt 144-237 字、84-124 eval tokens、
+    /// 开头全是「该文件介绍了…」；本版 35-47 字、22-27 eval tokens、直接给主体。
+    /// </summary>
+    /// <remarks>
+    /// 关键约束是「禁止复述统计信息」：旧 prompt 把 char_count/line_count 喂给模型，
+    /// 小模型会照抄进摘要，导致 describe 里充满无意义数字。类型要点（章节数等）
+    /// 同理不进 prompt——它是给人看的结构提示，不是语义线索。
+    /// </remarks>
+    internal static string BuildSummaryPrompt(CatalogEntry entry, string input)
     {
-        var facts = entry.Facts.Count > 0
-            ? string.Join("，", entry.Facts.Select(f => $"{f.Key}={f.Value:0.##}"))
-            : "无";
-        entry.Properties.TryGetValue("type_highlights", out var highlights);
         return $"""
-            你是知识库整理助手。请用 2-3 句中文概括下面这份文件的用途与内容要点。
-            要求：直接输出摘要正文，不要列表、不要标题、不要客套话。
+            你是知识库索引员。读完下面的文件，用一句中文说明它讲的是什么。
+
+            输出规则：
+            1. 只输出这一句话，不要标题、列表、代码块、引号。
+            2. 必须包含具体主体（地区/机构/项目/系统名称），不要写"该文件"、"本文档"。
+            3. 禁止复述文件格式、字数、行数、大小等统计信息。
+            4. 40 字以内。
+            5. 如果正文信息不足，就根据文件名推断，不要说"无法判断"。
+
             文件名：{Path.GetFileName(entry.PrimaryPath)}
-            格式：{entry.Format}
-            结构化事实：{facts}
-            类型要点：{(string.IsNullOrWhiteSpace(highlights) ? "无" : highlights)}
             {input}
             """;
     }
 
-    /// <summary>读取文本类文件的正文开头（≤4KB，最多 60 行）；非文本或读取失败返回 null。</summary>
-    private static string? TryReadTextPreview(string filePath)
+    /// <summary>
+    /// 语义摘要的生成上限（token）。此前传 0 表示不限，配合未生效的 think:false
+    /// 会让思考模型把预算烧光。40 字中文约 30-60 token，留到 160 足够容错。
+    /// </summary>
+    private const int SummaryMaxTokens = 160;
+
+    /// <summary>
+    /// 清洗模型输出：裸 LLM 未必严格遵守「只输出一句话」，这里兜住常见违规形态。
+    /// 去 Markdown 标记、去包裹引号、压成单行、截到首句。返回空串表示不可用（调用方保留机械摘要）。
+    /// </summary>
+    internal static string CleanSummary(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var text = raw.Trim();
+
+        // 去掉模型爱加的 Markdown 包裹与前缀标签
+        text = text.Replace("**", string.Empty).Replace("`", string.Empty);
+        foreach (var prefix in new[] { "摘要：", "摘要:", "总结：", "总结:", "一句话：", "答案：" })
+            if (text.StartsWith(prefix, StringComparison.Ordinal)) text = text[prefix.Length..].Trim();
+
+        // 压成单行：跳过标题与列表符号，取第一段正文
+        var firstLine = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault(line => !line.StartsWith('#') && !line.StartsWith('-') && !line.StartsWith('*'));
+        if (string.IsNullOrWhiteSpace(firstLine)) return string.Empty;
+        text = firstLine;
+
+        // 去掉整句包裹的引号
+        if (text.Length >= 2 && (text[0] == '"' || text[0] == '“' || text[0] == '「')
+            && (text[^1] == '"' || text[^1] == '”' || text[^1] == '」'))
+            text = text[1..^1].Trim();
+
+        // 只取首句（模型偶尔写两三句）
+        var sentenceEnd = text.IndexOfAny(new[] { '。', '；', ';' });
+        if (sentenceEnd > 0) text = text[..(sentenceEnd + 1)];
+
+        // 拒绝明显不是摘要的输出：模型没听话时宁可留空，由调用方回落机械摘要
+        if (text.Length < 6) return string.Empty;
+        if (FileCentricPrefixes.Any(p => text.StartsWith(p, StringComparison.Ordinal)))
+            return string.Empty;
+        if (text.Contains("无法判断", StringComparison.Ordinal) || text.Contains("信息不足", StringComparison.Ordinal))
+            return string.Empty;
+        // 尾缀空洞：整句只是把文件名换个说法交差，没有实际信息。
+        // 必须同时满足「短句」——长句即使以「案例介绍」收尾也有实质内容（如「…介绍该地区的治理实践与成果」）。
+        if (text.Length <= EmptyTailMaxLength
+            && EmptyTailSuffixes.Any(s => text.EndsWith(s, StringComparison.Ordinal)))
+            return string.Empty;
+
+        return text.Trim();
+    }
+
+    /// <summary>以「该文件/本文档」等开头的输出违反规则 2（必须给具体主体），判废。</summary>
+    private static readonly string[] FileCentricPrefixes =
+        ["该文件", "本文档", "该文档", "这个文件", "这份文件", "此文件", "该资料", "本文件"];
+
+    /// <summary>
+    /// 以「案例介绍/案例说明」等空洞尾缀收尾、且整句只是文件名改写的输出，判废。
+    /// 判据是「尾缀空洞 + 句子短」两个条件同时成立——单看尾缀会误伤
+    /// 「…介绍该地区的治理实践与成果」这类正常句（实测误杀 7 条里的 4 条）。
+    /// </summary>
+    private static readonly string[] EmptyTailSuffixes =
+        ["案例介绍", "案例说明", "案例解析", "文件介绍", "文件说明", "内容介绍", "内容说明"];
+
+    /// <summary>空洞尾缀判废的长度阈值：超过此长度说明句子有实质内容，不算文件名复述。</summary>
+    private const int EmptyTailMaxLength = 30;
+
+    /// <summary>
+    /// 读取文本类文件的正文开头（非文本或读取失败返回 null）。
+    /// 上限 2500 字符：实测这个量级能让 qwen3.5:4b 稳定产出含具体主体的摘要（11/11 合格）；
+    /// 此前按「4KB 字节 + 60 行」截断，长文档的语义信息被切掉，摘要质量明显下降。
+    /// </summary>
+    internal static string? TryReadTextPreview(string filePath)
     {
         if (!TextExtensions.Contains(Path.GetExtension(filePath))) return null;
         try
         {
             using var stream = File.OpenRead(filePath);
-            var buffer = new byte[4096];
+            var buffer = new byte[8192];
             var read = stream.Read(buffer, 0, buffer.Length);
             var text = System.Text.Encoding.UTF8.GetString(buffer, 0, read);
-            var lines = text.Replace("\r\n", "\n").Split('\n');
-            return string.Join('\n', lines.Take(60));
+            return text.Length > 2500 ? text[..2500] : text;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
