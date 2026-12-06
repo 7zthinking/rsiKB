@@ -4,7 +4,7 @@ using KBEA.Core.Plugins;
 namespace KBEA.Plugin.Wiki;
 
 /// <summary>
-/// 知识 WIKI 插件入口（P3，docs/plugin-architecture.md §5）：
+/// 知识 WIKI 插件入口（P3，docs/plugin-development-guide.md §5、§6）：
 /// Init 时把 Ingest 引擎实现注册进 WikiOperationsProvider（Worker 调度器经 IWikiOperations 解析），
 /// 并经 IToolbarContribution 把「知识WIKI」工具栏按钮挂上宿主命令（行为在宿主，入口归插件）。
 /// 插件缺失/被禁用时：Worker 元数据任务标记失败（提示插件未加载），工具栏不再出现知识WIKI 按钮。
@@ -25,12 +25,9 @@ public sealed class WikiPlugin : IPluginEntryPoint, IToolbarContribution
 
     public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
     {
-        var ui = _context?.WikiUi;
-        if (ui is null)
-        {
-            // Worker / 无 UI 宿主：不产出按钮
-            return [];
-        }
+        // Worker / 无 UI 宿主：不产出按钮（HasUi 为 false 时四个命令面全为 null）
+        if (_context?.HasUi != true) return [];
+        var ui = _context!.WikiUi!;
         // 插件只声明「约定图标 + 短文字 + 提示 + 命令」；图标风格与排布由宿主框架负责
         return
         [

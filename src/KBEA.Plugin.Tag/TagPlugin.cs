@@ -28,12 +28,9 @@ public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettin
 
     public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
     {
-        var ui = _context?.TagUi;
-        if (ui is null)
-        {
-            // Worker / 无 UI 宿主：不产出按钮
-            return [];
-        }
+        // Worker / 无 UI 宿主：不产出按钮（HasUi 为 false 时四个命令面全为 null）
+        if (_context?.HasUi != true) return [];
+        var ui = _context!.TagUi!;
         // 插件只声明「约定图标 + 短文字 + 提示 + 命令」；排布与降级由宿主负责
         return
         [

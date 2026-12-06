@@ -8,7 +8,7 @@ namespace KBEA.Core.Knowledge;
 /// <summary>
 /// Ingest 管线：发现 → 哈希 → 规则标签 + facts → 聚类 → describe 骨架 → 查询投影。
 /// 全部本地计算，无模型依赖；扫描结果写 catalog/{hash}.json（可进 git）。
-/// P3 起实现随 kbea-plugin-wiki 分发（docs/plugin-architecture.md §5）；
+/// P3 起实现随 kbea-plugin-wiki 分发（docs/plugin-development-guide.md §5、§6）；
 /// 命名空间保持 KBEA.Core.Knowledge：契约与报告类型同源，宿主侧只需经 IWikiOperations 解析。
 /// </summary>
 public sealed class KnowledgeIngestService : IWikiOperations

@@ -5,7 +5,7 @@ using KBEA.Core.Plugins;
 namespace KBEA.Plugin.Git;
 
 /// <summary>
-/// Git 插件入口（P2，docs/plugin-architecture.md §5）：
+/// Git 插件入口（P2，docs/plugin-development-guide.md §5、§6）：
 /// Init 时把 GitService 实现注册进 GitOperationsProvider（宿主各消费点经 IGitOperations 解析），
 /// 并经 IToolbarContribution 把 5 个 Git 工具栏按钮挂上宿主命令集（行为在宿主，入口归插件）。
 /// 插件缺失/被禁用时：宿主 Git 操作优雅降级，工具栏不再出现 Git 按钮。
@@ -26,12 +26,9 @@ public sealed class GitPlugin : IPluginEntryPoint, IToolbarContribution
 
     public IReadOnlyList<ToolbarGroupVm> GetToolbarGroups()
     {
-        var ui = _context?.GitUi;
-        if (ui is null)
-        {
-            // Worker / 无 UI 宿主：不产出按钮
-            return [];
-        }
+        // Worker / 无 UI 宿主：不产出按钮（HasUi 为 false 时四个命令面全为 null）
+        if (_context?.HasUi != true) return [];
+        var ui = _context!.GitUi!;
         // 插件只声明「约定图标 + 短文字 + 提示 + 命令」；
         // 图标的线性风格、排布与放不下时的降级全部由宿主框架负责。
         return

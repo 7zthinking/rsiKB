@@ -8,7 +8,7 @@ using KBEA.Core.Plugins;
 namespace KBEA.App.Controls;
 
 /// <summary>
-/// 工具栏分组控件（框架级，docs/plugin-architecture.md §4、§7 P7）：
+/// 工具栏分组控件（框架级，docs/plugin-development-guide.md §4.1）：
 /// 一组按钮横向排一行。显示档位由宿主按可用宽度决定：
 /// <see cref="ToolbarGroupLayout.Full"/>（图标+短文字）→
 /// <see cref="ToolbarGroupLayout.IconsOnly"/>（仅图标）→
