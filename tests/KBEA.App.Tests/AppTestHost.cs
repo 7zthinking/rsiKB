@@ -141,6 +141,10 @@ internal sealed class FakeDialogService : IDialogService
     public List<(string Root, string RelativePath)> ConflictDiffCalls { get; } = [];
     /// <summary>记录忽略清单面板的打开请求（仓库根 + 显示名）。</summary>
     public List<(string Root, string DisplayName)> GitIgnoreCalls { get; } = [];
+    /// <summary>记录标签面板的打开请求（空间路径 + 相对路径 + 显示名）。</summary>
+    public List<(string SpacePath, string RelativePath, string DisplayName)> TagPanelCalls { get; } = [];
+    /// <summary>记录标签词表管理窗口的打开请求（空间路径 + 空间名）。</summary>
+    public List<(string SpacePath, string SpaceName)> TagManagerCalls { get; } = [];
 
     public void SetDirectories(List<DirectoryDefinition> directories) { }
 
@@ -178,6 +182,20 @@ internal sealed class FakeDialogService : IDialogService
     public void ShowGitIgnore(IGitOperations git, string repositoryPath, string displayName)
     {
         GitIgnoreCalls.Add((repositoryPath, displayName));
+    }
+
+    /// <summary>标签面板替身：TagPanelResult 决定是否视为「用户确认保存」。</summary>
+    public bool TagPanelResult { get; set; }
+
+    public bool ShowTagPanel(ITagOperations ops, string spacePath, string relativePath, string displayName)
+    {
+        TagPanelCalls.Add((spacePath, relativePath, displayName));
+        return TagPanelResult;
+    }
+
+    public void ShowTagManager(ITagOperations ops, string spacePath, string spaceName)
+    {
+        TagManagerCalls.Add((spacePath, spaceName));
     }
 
     public IGitProgress BeginGitOperation(string title, string subtitle) => new FakeGitProgress();

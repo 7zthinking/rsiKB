@@ -54,6 +54,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     private PluginHostService? _pluginHost;
     /// <summary>Git 面板协作者：仓库关联/拉取/上传/忽略/比对/历史。不持有选中态，全部经本类枢纽读取。</summary>
     private readonly GitPanelController _git;
+    /// <summary>标签面板协作者：标签编辑/颜色标记/词表管理。视图构造已收口到 Views 与 IDialogService。</summary>
+    private readonly TagPanelController _tags;
 
     /// <param name="team">
     /// 团队共享门面；省略时由本类自建（生产路径）。测试传入以临时目录与临时身份构造的实例，
@@ -85,6 +87,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _team.SyncingChanged += OnTeamSyncingChanged;
         // 协作者在命令构造之前创建：命令的 CanExecute 与执行体都转发给它们
         _git = new GitPanelController(this, _dialogs);
+        _tags = new TagPanelController(this, _dialogs);
         NewSpaceCommand = new AsyncRelayCommand(NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(NewDirectoryAsync);
         AssignCategoryCommand = new RelayCommand(AssignCategory, () => SelectedTab?.IsLocal == false && SelectedTab.SelectedFile is not null);
@@ -118,9 +121,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         ToggleThemeCommand = new RelayCommand(ToggleTheme);
         KnowledgeSearchCommand = new AsyncRelayCommand(RunKnowledgeSearchAsync, () => SelectedTab is not null && !IsBusy);
         ShowMetadataConfigCommand = new RelayCommand(ShowMetadataConfig);
-        OpenTagPanelCommand = new RelayCommand(ShowTagPanel, () => SelectedTab?.SelectedFile is not null);
-        OpenTagManagerCommand = new RelayCommand(ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
-        SetTagColorCommand = new RelayCommand<object?>(PickTagColor, _ => SelectedTab?.SelectedFile is not null);
+        OpenTagPanelCommand = new RelayCommand(_tags.ShowTagPanel, () => SelectedTab?.SelectedFile is not null);
+        OpenTagManagerCommand = new RelayCommand(_tags.ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
+        SetTagColorCommand = new RelayCommand<object?>(_tags.PickTagColor, _ => SelectedTab?.SelectedFile is not null);
         AddIgnoreCommand = new RelayCommand(_git.AddIgnore, () => SelectedTab?.SelectedFile is not null);
         ToggleIgnoreCommand = new RelayCommand(_git.ToggleIgnore, () => SelectedTab?.SelectedFile is not null);
         OpenIgnoreConfigCommand = new RelayCommand(_git.OpenIgnoreConfig, () => SelectedTab is not null);
@@ -1167,208 +1170,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         ShowMetadataPanel(node.Space);
     }
 
-    /// <summary>为当前选中的文件/文件夹打开标签编辑面板。</summary>
-    private void ShowTagPanel()
-    {
-        var tab = SelectedTab;
-        var file = tab?.SelectedFile;
-        var space = tab?.WorkspaceSpace;
-        if (tab is null || file is null || space is null)
-        {
-            _dialogs.Info("请先在知识库中选中一个文件或文件夹。");
-            return;
-        }
-        var ops = TagOperationsProvider.Instance;
-        if (ops is null)
-        {
-            _dialogs.Info("标签插件未加载，无法编辑标签。");
-            return;
-        }
-        var relative = RelativePathIn(space.Path, file.FullPath);
-        var window = new Views.TagPanelWindow(ops, space.Path, relative, file.Name)
-        {
-            Owner = Application.Current.MainWindow
-        };
-        if (window.ShowDialog() == true)
-            tab.RefreshTags();
-    }
-
-    /// <summary>
-    /// 颜色标记选择器：在工具栏按钮下弹出一个横向色板（7 色 + 空色）。
-    /// 按钮面本身随选中文件显示当前颜色（无则空圆点），由 <see cref="UpdateTagColorMarker"/> 驱动。
-    /// </summary>
-    private void PickTagColor(object? parameter)
-    {
-        var tab = SelectedTab;
-        var file = tab?.SelectedFile;
-        var space = tab?.WorkspaceSpace;
-        if (tab is null || file is null || space is null) return;
-        var ops = TagOperationsProvider.Instance;
-        if (ops is null)
-        {
-            _dialogs.Info("标签插件未加载，无法设置颜色标记。");
-            return;
-        }
-
-        var vocabulary = ops.GetVocabulary(space.Path);
-        var panel = new StackPanel { Orientation = Orientation.Horizontal };
-        var popup = new Popup
-        {
-            AllowsTransparency = true,
-            StaysOpen = false,
-            Placement = PlacementMode.Bottom,
-            PlacementTarget = parameter as UIElement
-        };
-        if (popup.PlacementTarget is null) popup.Placement = PlacementMode.MousePoint;
-
-        void AddSwatch(string key, string colorHex, string label, bool isEmpty)
-        {
-            var swatch = new System.Windows.Shapes.Ellipse
-            {
-                Width = 14,
-                Height = 14,
-                // 只有「空色」需要描边（否则看不见）；有颜色的圆圈不加描边
-                StrokeThickness = isEmpty ? 1.5 : 0,
-                Stroke = new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A)),
-                Fill = isEmpty
-                    ? Brushes.Transparent
-                    : new SolidColorBrush((Color)ColorConverter.ConvertFromString(colorHex))
-            };
-            if (!isEmpty) swatch.Fill.Freeze();
-            var pick = new Button
-            {
-                Content = swatch,
-                Style = Application.Current.TryFindResource("ToolbarButton") as Style,
-                Padding = new Thickness(6, 4, 6, 4),
-                ToolTip = label
-            };
-            System.Windows.Automation.AutomationProperties.SetName(pick, label);
-            pick.Click += (_, _) =>
-            {
-                popup.IsOpen = false;
-                ApplyTagColor(key);
-            };
-            panel.Children.Add(pick);
-        }
-
-        foreach (var color in vocabulary.Colors)
-            AddSwatch(color.Key, color.Color, $"颜色标记：{color.Name}", isEmpty: false);
-        AddSwatch(string.Empty, string.Empty, "清除颜色标记", isEmpty: true);
-
-        popup.Child = new Border
-        {
-            Background = Application.Current.TryFindResource("CardBackground") as Brush,
-            BorderBrush = Application.Current.TryFindResource("BorderBrush") as Brush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(6),
-            Child = panel
-        };
-        popup.IsOpen = true;
-    }
-
-    /// <summary>把颜色标记写入当前选中文件（保留已有标签；空 key 表示清除）。</summary>
-    private void ApplyTagColor(string key)
-    {
-        var tab = SelectedTab;
-        var file = tab?.SelectedFile;
-        var space = tab?.WorkspaceSpace;
-        var ops = TagOperationsProvider.Instance;
-        if (tab is null || file is null || space is null || ops is null) return;
-        try
-        {
-            var relative = RelativePathIn(space.Path, file.FullPath);
-            var entry = ops.GetTags(space.Path, relative) ?? new PathTagEntry();
-            entry.Color = key;
-            ops.SetTags(space.Path, relative, entry);
-            tab.RefreshTags();
-            UpdateTagColorMarker();
-            GlobalStatus = key.Length > 0
-                ? $"{tab.Title}：已为「{file.Name}」设置颜色标记。"
-                : $"{tab.Title}：已清除「{file.Name}」的颜色标记。";
-        }
-        catch (Exception ex)
-        {
-            _dialogs.Info($"设置颜色标记失败：{ex.Message}");
-        }
-    }
-
-    /// <summary>颜色按钮面跟随当前选中文件的颜色标记（无则空圆点）。</summary>
-    private void UpdateTagColorMarker()
-    {
-        var color = SelectedTab?.SelectedFile?.TagColor;
-        Controls.TagColorMarker.Instance.Update(string.IsNullOrWhiteSpace(color) ? null : color);
-    }
-
-    /// <summary>打开标签词表管理（分类与标签项维护）。</summary>
-    private void ShowTagManager()
-    {
-        var space = SelectedTab?.WorkspaceSpace;
-        if (space is null)
-        {
-            _dialogs.Info("请先打开一个知识库。");
-            return;
-        }
-        var ops = TagOperationsProvider.Instance;
-        if (ops is null)
-        {
-            _dialogs.Info("标签插件未加载，无法管理标签。");
-            return;
-        }
-        var window = new Views.TagManagerWindow(ops, space.Path)
-        {
-            Owner = Application.Current.MainWindow
-        };
-        window.ShowDialog();
-    }
-
-    /// <summary>
-    /// 构建「标签管理」页内容（供插件挂到设置窗口）。
-    /// 词表按知识库存放，因此由宿主按当前知识库解析——插件只负责把这一页挂上。
-    /// </summary>
-    public object BuildTagManagementContent()
-    {
-        var space = SelectedTab?.WorkspaceSpace;
-        var ops = TagOperationsProvider.Instance;
-        if (ops is null)
-            return new TextBlock
-            {
-                Text = "标签插件未加载，无法管理标签。",
-                Foreground = (System.Windows.Media.Brush)Application.Current.TryFindResource("SecondaryTextBrush")
-            };
-        if (space is null)
-            return new TextBlock
-            {
-                Text = "标签词表按知识库存放。请先在主界面打开一个知识库，再回到此页管理标签分类。",
-                TextWrapping = System.Windows.TextWrapping.Wrap,
-                Foreground = (System.Windows.Media.Brush)Application.Current.TryFindResource("SecondaryTextBrush")
-            };
-        var panel = new StackPanel();
-        panel.Children.Add(new TextBlock
-        {
-            Text = $"当前知识库：{space.Name}",
-            FontSize = 12,
-            Margin = new System.Windows.Thickness(0, 0, 0, 10),
-            Foreground = (System.Windows.Media.Brush)Application.Current.TryFindResource("SecondaryTextBrush")
-        });
-        panel.Children.Add(new Views.TagManagerPanel(ops, space.Path));
-        return panel;
-    }
-
-    /// <summary>把绝对路径换算成空间内的相对路径（标签按相对路径存）。</summary>
-    private static string RelativePathIn(string spacePath, string fullPath)
-    {
-        if (string.IsNullOrWhiteSpace(spacePath)) return fullPath;
-        try
-        {
-            var relative = Path.GetRelativePath(spacePath, fullPath);
-            return relative.StartsWith("..", StringComparison.Ordinal) ? fullPath : relative;
-        }
-        catch (Exception ex) when (ex is ArgumentException or PathTooLongException)
-        {
-            return fullPath;
-        }
-    }
+    /// <summary>构建「标签管理」页内容（供插件挂到设置窗口）；转发给标签协作者。</summary>
+    public object BuildTagManagementContent() => _tags.BuildTagManagementContent();
 
     /// <summary>显示元数据面板；focusSpace 为空时显示全部知识库。</summary>
     private void ShowMetadataPanel(SpaceDefinition? focusSpace)
@@ -1497,7 +1300,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         tab.SelectionChanged += (_, _) => RefreshCommands();
         tab.GitStatusChanged += (_, _) => { if (SelectedTab == tab) RefreshCommands(); };
         // 标签/颜色标记回填完成 → 颜色按钮面跟随当前选中文件
-        tab.TagsChanged += (_, _) => { if (SelectedTab == tab) UpdateTagColorMarker(); };        tab.PropertyChanged += (_, e) =>
+        tab.TagsChanged += (_, _) => { if (SelectedTab == tab) _tags.UpdateTagColorMarker(); };        tab.PropertyChanged += (_, e) =>
         {
             if (SelectedTab != tab) return;
             // 标签来源变化（空间↔本地↔远程）→ 左侧栏跟着切到对应类别。
@@ -1936,7 +1739,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         RefreshCommand.NotifyCanExecuteChanged();
         AddFavoriteCommand.NotifyCanExecuteChanged();
         // 颜色按钮面跟随当前选中文件（同色时 Update 内部早退，热路径开销可忽略）
-        UpdateTagColorMarker();
+        _tags.UpdateTagColorMarker();
         // 忽略按钮状态跟随当前选中项（已忽略则高亮）
         SelectedTab?.UpdateIgnoreState();
     }
