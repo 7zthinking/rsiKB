@@ -47,12 +47,15 @@ Step 'Resolving code-signing certificate'
 if (-not $Thumbprint) { $Thumbprint = $env:KBEA_SIGN_THUMBPRINT }
 if (-not $Thumbprint) {
     # Project self-signed cert: CN contains 7zThinking, has private key, code-signing EKU.
+    # Match the EKU by OID (1.3.6.1.5.5.7.3.3): FriendlyName is localized on this machine
+    # (zh-CN shows a Chinese name), so an English -like match silently finds nothing.
+    # Note: the Oid object exposes the dotted value through ObjectId (string), not .Value.
     $cert = Get-ChildItem Cert:\CurrentUser\My -ErrorAction SilentlyContinue |
         Where-Object {
             $_.HasPrivateKey -and $_.Subject -like '*7zThinking*' -and
-            ($_.EnhancedKeyUsageList | Where-Object { $_.FriendlyName -like '*Code Signing*' })
+            ($_.EnhancedKeyUsageList | Where-Object { "$($_.ObjectId)$($_.Value)" -match '1\.3\.6\.1\.5\.5\.7\.3\.3' })
         } | Select-Object -First 1
-    if ($cert) { $Thumbprint = $cert.Thumbprint; Write-Host "    auto-detected: $Thumbprint" }
+    if ($cert) { $Thumbprint = $cert.Thumbprint; Write-Host "    auto-detected: $Thumbprint ($($cert.Subject))" }
 }
 if (-not $Thumbprint) { $Thumbprint = Read-Host -Prompt 'Code-signing certificate thumbprint' }
 if ([string]::IsNullOrWhiteSpace($Thumbprint)) { Write-Host '[ERROR] no thumbprint' -ForegroundColor Red; exit 1 }
