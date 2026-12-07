@@ -784,7 +784,169 @@ public sealed record AboutCardInfo
     /// 契约层保持零 WPF 依赖，插件侧用 lambda 即可提供动作。
     /// </summary>
     public Action? Action { get; init; }
+
+    // ==================== L1 扩展（v0.6，全部可选，默认值保证既有插件零改动） ====================
+
+    /// <summary>
+    /// 卡片稳定标识，配置层（branding/about.yaml、%APPDATA%\KBEA\about.json）按此覆写顺序与分组。
+    /// 留空则宿主回退为 <c>plugin.&lt;manifestId&gt;</c>。
+    /// 宿主内置卡片占用 <c>host.*</c>（主卡片 <c>host.main</c>）与 <c>dep.*</c>（开源依赖）前缀。
+    /// </summary>
+    public string? CardId { get; init; }
+
+    /// <summary>
+    /// 自由字符串分组 id；非空时优先于 <see cref="Placement"/>（Placement 内部映射到内置三个分组）。
+    /// 用字符串而非枚举：插件自建分组时宿主不需要改枚举、不需要发新版本。
+    /// </summary>
+    public string? SectionId { get; init; }
+
+    /// <summary>分组标题（仅当 SectionId 是插件自建分组、且配置层未给标题时使用）。</summary>
+    public string? SectionTitle { get; init; }
+
+    /// <summary>卡片标题前的约定图标；<see cref="ToolbarIcon.None"/> 时不显示。</summary>
+    public ToolbarIcon Icon { get; init; } = ToolbarIcon.None;
+
+    /// <summary>
+    /// 卡片图标图片：<strong>插件目录下相对路径</strong>（png/ico）。
+    /// <see cref="Icon"/> 非 None 时本项忽略；宿主拒绝绝对路径、<c>..</c> 逃逸与 http(s) 地址。
+    /// </summary>
+    public string? IconImagePath { get; init; }
+
+    /// <summary>标题行徽标（最多显示 3 个，多余忽略）。</summary>
+    public IReadOnlyList<AboutBadge> Badges { get; init; } = [];
+
+    /// <summary>卡片链接列表（显示在描述之后；与 <see cref="LinkUrl"/> 并存时本项优先）。</summary>
+    public IReadOnlyList<AboutLink> Links { get; init; } = [];
+
+    /// <summary>
+    /// 卡片动作按钮列表（显示在卡片底部）。
+    /// 为空时宿主退化用 <see cref="ActionLabel"/> + <see cref="Action"/>（保持既有插件行为）。
+    /// </summary>
+    public IReadOnlyList<AboutAction> Actions { get; init; } = [];
+
+    /// <summary>
+    /// GitHub 仓库 slug（<c>owner/repo</c>）：宿主渲染统一样式的 ★ 按钮，
+    /// 异步显示 star 数（无认证公开接口，失败静默退化为不带数字），点击用系统浏览器打开仓库页。
+    /// </summary>
+    public string? StarRepo { get; init; }
+
+    // ==================== L2 扩展：自定义内容元素树 ====================
+
+    /// <summary>
+    /// 自定义内容元素树：非空时<strong>替换</strong>默认的「标题 / 版本 / 描述 / 链接 / 动作」模板，
+    /// 但仍套宿主卡片外壳（背景、圆角、内边距、主题色由宿主统一控制）。
+    /// 宿主侧渲染带护栏：元素总数 ≤ 40、单文本 ≤ 2000 字符、图片只接受插件目录内相对路径且限尺寸、
+    /// 按钮与链接必须有非空文字、回调异常被隔离。
+    /// </summary>
+    public IReadOnlyList<AboutElement>? Content { get; init; }
 }
+
+/// <summary>卡片徽标色调（映射宿主主题资源，不接受自由色值，保证深浅主题自动跟随）。</summary>
+public enum AboutTone
+{
+    /// <summary>中性（次要文字色）。</summary>
+    Neutral = 0,
+
+    /// <summary>信息（强调色）。</summary>
+    Info = 1,
+
+    /// <summary>成功。</summary>
+    Success = 2,
+
+    /// <summary>警告。</summary>
+    Warning = 3,
+}
+
+/// <summary>卡片按钮样式档位（宿主统一提供，插件只选档）。</summary>
+public enum AboutButtonStyle
+{
+    /// <summary>次要按钮（默认）。</summary>
+    Secondary = 0,
+
+    /// <summary>主按钮（强调色填充）。</summary>
+    Primary = 1,
+
+    /// <summary>文字按钮（无边框）。</summary>
+    Ghost = 2,
+}
+
+/// <summary>卡片文本字号档位。</summary>
+public enum AboutTextSize
+{
+    /// <summary>辅助说明（最小）。</summary>
+    Caption = 0,
+
+    /// <summary>正文（默认）。</summary>
+    Body = 1,
+
+    /// <summary>小标题。</summary>
+    Subtitle = 2,
+
+    /// <summary>标题。</summary>
+    Title = 3,
+}
+
+/// <summary>卡片标题行徽标。</summary>
+public sealed record AboutBadge(string Text, AboutTone Tone = AboutTone.Neutral);
+
+/// <summary>卡片链接。</summary>
+public sealed record AboutLink(string Label, string Url, ToolbarIcon Icon = ToolbarIcon.None);
+
+/// <summary>卡片动作按钮：文字 + 回调（UI 线程调用）+ 样式档位。</summary>
+public sealed record AboutAction(
+    string Label,
+    Action Invoke,
+    AboutButtonStyle Style = AboutButtonStyle.Secondary,
+    ToolbarIcon Icon = ToolbarIcon.None);
+
+/// <summary>
+/// 「关于我们」卡片自定义内容元素（L2）：插件用受限元素树描述布局，宿主负责渲染与主题。
+/// <para>
+/// 刻意<strong>不</strong>提供直接交 WPF 控件的入口：关于页承载版权、开源出处与发行方身份，
+/// 任意 UI 注入会让劣质插件在此冒充官方；同时可保持 KBEA.Core 零 WPF 依赖。
+/// </para>
+/// </summary>
+public abstract record AboutElement;
+
+/// <summary>文本元素。</summary>
+public sealed record AboutText(
+    string Value,
+    AboutTextSize Size = AboutTextSize.Body,
+    bool IsSecondary = false) : AboutElement;
+
+/// <summary>链接元素（点击用系统浏览器打开）。</summary>
+public sealed record AboutLinkElement(
+    string Label,
+    string Url,
+    ToolbarIcon Icon = ToolbarIcon.None) : AboutElement;
+
+/// <summary>按钮元素（回调在 UI 线程调用，异常被宿主隔离）。</summary>
+public sealed record AboutButtonElement(
+    string Label,
+    Action Invoke,
+    AboutButtonStyle Style = AboutButtonStyle.Secondary,
+    ToolbarIcon Icon = ToolbarIcon.None) : AboutElement;
+
+/// <summary>图片元素：<c>RelativePath</c> 为插件目录下相对路径（png/ico），宽高上限 256px。</summary>
+public sealed record AboutImage(
+    string RelativePath,
+    double Width = 32,
+    double Height = 32) : AboutElement;
+
+/// <summary>徽标元素。</summary>
+public sealed record AboutBadgeElement(string Text, AboutTone Tone = AboutTone.Neutral) : AboutElement;
+
+/// <summary>横排容器（仅在卡片内部横排，不跨卡片）。</summary>
+public sealed record AboutRow(IReadOnlyList<AboutElement> Children, double Spacing = 8) : AboutElement;
+
+/// <summary>竖排容器。</summary>
+public sealed record AboutColumn(IReadOnlyList<AboutElement> Children, double Spacing = 6) : AboutElement;
+
+/// <summary>空白占位。</summary>
+public sealed record AboutSpacer(double Height = 8) : AboutElement;
+
+/// <summary>分隔线。</summary>
+public sealed record AboutDivider : AboutElement;
 
 /// <summary>
 /// 「关于我们」卡片贡献：宿主在设置 → 关于我们 页「插件提供」分组下追加插件卡片。

@@ -25,6 +25,16 @@ public static class PluginBridge
     /// <summary>插件清单与加载状态（P5：设置窗口「插件管理」页）。</summary>
     public static IReadOnlyList<PluginStatusVm> GetPluginStatuses() => Instance?.GetPluginStatuses() ?? [];
 
-    /// <summary>插件「关于我们」卡片集合（SettingsWindow 打开时用）。</summary>
-    public static IReadOnlyList<AboutCardInfo> GetAboutCards() => Instance?.GetAboutCards() ?? [];
+    /// <summary>插件「关于我们」卡片集合（SettingsWindow 打开时用；带插件 id 与目录上下文）。</summary>
+    public static IReadOnlyList<HostedAboutCard> GetAboutCards() => Instance?.GetAboutCards() ?? [];
 }
+
+/// <summary>
+/// 宿主侧的关于卡片：插件产出的 <see cref="AboutCardInfo"/> + 来源上下文。
+/// 契约层刻意不感知路径——卡片 id 回退（<c>plugin.&lt;manifestId&gt;</c>）与
+/// 图标/图片相对路径解析都由宿主用这份上下文补齐。
+/// </summary>
+/// <param name="Card">插件声明的卡片。</param>
+/// <param name="PluginId">来源插件 id。</param>
+/// <param name="PluginDirectory">来源插件目录（清单所在目录）；解析图片相对路径用。</param>
+public sealed record HostedAboutCard(AboutCardInfo Card, string PluginId, string? PluginDirectory);

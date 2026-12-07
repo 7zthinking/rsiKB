@@ -37,6 +37,15 @@ public partial class AboutPanel : UserControl
     {
         InitializeComponent();
         Root.Content = BuildAboutPanel();
+        // 图标与配色在构建时固化，主题切换后整体重建
+        ThemeService.ThemeChanged += OnThemeChanged;
+        Unloaded += (_, _) => ThemeService.ThemeChanged -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(new Action(OnThemeChanged)); return; }
+        Root.Content = BuildAboutPanel();
     }
 
     private FrameworkElement BuildAboutPanel()
@@ -51,7 +60,37 @@ public partial class AboutPanel : UserControl
             Margin = new Thickness(0, 0, 0, 14)
         });
 
-        // ===== 主卡片：rsiKB =====
+        // 管线：收集候选 → 护栏收敛 → 布局（发行方 + 用户配置）→ 逐张渲染。
+        // 主卡片与依赖卡不再是特例，和插件卡走同一条路。
+        var warnings = new List<string>();
+        var (publisher, user) = AboutLayoutLoader.Load();
+        var plans = AboutLayout.Plan(BuildCandidates(warnings), publisher, user, warnings);
+        foreach (var warning in warnings) Services.DiagLog.Write($"关于页：{warning}");
+
+        foreach (var section in plans)
+        {
+            if (!string.IsNullOrWhiteSpace(section.Title))
+                panel.Children.Add(new TextBlock
+                {
+                    Text = section.Title,
+                    FontSize = 14,
+                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(0, 8, 0, 8)
+                });
+
+            foreach (var card in section.Cards)
+            {
+                var isMain = card.CardId.Equals(AboutLayout.MainCardId, StringComparison.OrdinalIgnoreCase);
+                panel.Children.Add(AboutCardRenderer.Render(card, isMain ? BuildUpdateFooter() : null));
+            }
+        }
+
+        return panel;
+    }
+
+    /// <summary>主卡片页脚：检查更新按钮 + 状态摘要（宿主可信内容，不走插件护栏）。</summary>
+    private FrameworkElement BuildUpdateFooter()
+    {
         var updateBtn = new Button
         {
             Content = "检查更新",
@@ -73,98 +112,66 @@ public partial class AboutPanel : UserControl
             Visibility = string.IsNullOrEmpty(GetUpdateStatusSummary()) ? Visibility.Collapsed : Visibility.Visible
         };
         footer.Children.Add(_updateStatusText);
-
-        panel.Children.Add(SettingsUi.MakeCard(
-            // 主卡片固定展示原版产品名与简介：它是开源出处与版权信息，
-            // 发行方用 branding 换品牌后也不应被覆盖（branding 只影响窗口标题等位置）。
-            // 发行方自己的品牌信息走置顶卡片（AboutCardPlacement.First）。
-            $"{BrandingOptions.DefaultProductName} · {BrandingOptions.DefaultEdition}",
-            AppVersion.Display,
-            "一个以 Git / rsync 为底座的知识工作台，把本地目录、远程仓库和归档节点串成一张可追溯、可对比的知识图谱。开源核心可独立使用，插件接入后提供智能助手与报表能力。",
-            "https://github.com/7zthinking/rsiKB",
-            footer));
-
-        // ===== 插件卡片按 Placement 分组：置顶（First）/ 并入开源依赖（Dependencies）/ 插件提供（默认）=====
-        // 各组内按 SortOrder 稳定排序：小者在前，同值保持相对顺序（内置依赖卡全为 0，按声明顺序）。
-        var pluginCards = PluginBridge.GetAboutCards();
-        var firstCards = pluginCards
-            .Where(c => c.Placement == AboutCardPlacement.First)
-            .OrderBy(c => c.SortOrder)
-            .ToList();
-        var dependencyCards = BuildDependencyCards()
-            .Concat(pluginCards.Where(c => c.Placement == AboutCardPlacement.Dependencies))
-            .OrderBy(c => c.SortOrder)
-            .ToList();
-        var pluginGroupCards = pluginCards
-            .Where(c => c.Placement == AboutCardPlacement.Plugin)
-            .OrderBy(c => c.SortOrder)
-            .ToList();
-
-        // ===== 置顶卡片：排在品牌主卡片之前 =====
-        foreach (var card in firstCards)
-            panel.Children.Add(BuildPluginCard(card));
-
-        // ===== 开源依赖 =====
-        panel.Children.Add(new TextBlock
-        {
-            Text = "开源依赖",
-            FontSize = 14,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 8, 0, 8)
-        });
-        foreach (var dep in dependencyCards)
-            panel.Children.Add(BuildPluginCard(dep));
-
-        // ===== 插件提供 =====
-        if (pluginGroupCards.Count > 0)
-        {
-            panel.Children.Add(new TextBlock
-            {
-                Text = "插件提供",
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 8, 0, 8)
-            });
-            foreach (var card in pluginGroupCards)
-                panel.Children.Add(BuildPluginCard(card));
-        }
-
-        return panel;
+        return footer;
     }
 
     /// <summary>
-    /// 渲染一张卡片：声明了 <see cref="AboutCardInfo.ActionLabel"/> + <see cref="AboutCardInfo.Action"/>
-    /// 时在卡片底部加一个动作按钮（样式由宿主统一控制，插件只给文字与回调）。
+    /// 收集候选卡片：宿主主卡片 + 内置开源依赖 + 各插件卡片。
+    /// 插件声明保留前缀 id（<c>host.*</c> / <c>dep.*</c>）会被剥掉——否则可以冒充主卡片或挤进依赖分组。
     /// </summary>
-    private static FrameworkElement BuildPluginCard(AboutCardInfo card)
+    private static List<AboutCardCandidate> BuildCandidates(IList<string> warnings)
     {
-        if (string.IsNullOrWhiteSpace(card.ActionLabel) || card.Action is null)
-            return SettingsUi.MakeCard(card.Title, card.Version, card.Description, card.LinkUrl);
+        var raw = new List<AboutCardCandidate>();
 
-        var action = card.Action;
-        var button = new Button
-        {
-            Content = card.ActionLabel,
-            Style = (Style)Application.Current.TryFindResource("PrimaryButton")
-                    ?? (Style)Application.Current.TryFindResource("ToolbarButton"),
-            MinWidth = 96,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 10, 0, 0)
-        };
-        button.Click += (_, _) =>
-        {
-            try { action(); }
-            catch (Exception ex) { Services.DiagLog.Exception($"关于卡片动作「{card.ActionLabel}」执行失败", ex); }
-        };
+        // 主卡片固定展示原版产品名与简介：它是开源出处与版权信息，
+        // 发行方用 branding 换品牌后也不应被覆盖（branding 只影响窗口标题等位置）。
+        // 发行方自己的品牌信息走置顶卡片（AboutCardPlacement.First）。
+        raw.Add(new AboutCardCandidate(
+            new AboutCardInfo
+            {
+                CardId = AboutLayout.MainCardId,
+                Title = $"{BrandingOptions.DefaultProductName} · {BrandingOptions.DefaultEdition}",
+                Version = AppVersion.Display,
+                Description = "一个以 Git / rsync 为底座的知识工作台，把本地目录、远程仓库和归档节点串成一张可追溯、可对比的知识图谱。开源核心可独立使用，插件接入后提供智能助手与报表能力。",
+                LinkUrl = "https://github.com/7zthinking/rsiKB",
+                // star 固定指向原版仓库：二次分发也保留开源出处，branding 不覆盖
+                StarRepo = "7zthinking/rsiKB",
+            },
+            AboutLayout.MainCardId));
 
-        return SettingsUi.MakeCard(card.Title, card.Version, card.Description, card.LinkUrl, button);
+        foreach (var dependency in BuildDependencyCards())
+            raw.Add(new AboutCardCandidate(dependency, dependency.CardId ?? "dep.unknown"));
+
+        foreach (var hosted in PluginBridge.GetAboutCards())
+        {
+            var card = hosted.Card;
+            if (AboutLayout.IsReservedCardId(card.CardId))
+            {
+                warnings.Add($"插件 {hosted.PluginId} 声明了保留前缀卡片 id「{card.CardId}」，已忽略该 id。");
+                card = card with { CardId = null };
+            }
+            raw.Add(new AboutCardCandidate(card, $"plugin.{hosted.PluginId}", hosted.PluginDirectory));
+        }
+
+        // 护栏必须在布局之前跑：非法 id / 分组 id 不会进入配置匹配，图片与元素树也先收敛
+        var sanitized = new List<AboutCardCandidate>();
+        foreach (var candidate in raw)
+        {
+            var result = AboutContentGuard.SanitizeCard(candidate.Card, candidate.PluginDirectory);
+            foreach (var warning in result.Warnings)
+                warnings.Add($"卡片「{result.Card.Title}」：{warning}");
+            sanitized.Add(new AboutCardCandidate(result.Card, candidate.FallbackId, candidate.PluginDirectory));
+        }
+        return sanitized;
     }
 
     /// <summary>核心开源依赖清单（与 THIRD-PARTY-NOTICES.md 对应，运行时依赖）。</summary>
+    /// <remarks>每张卡带稳定 CardId（<c>dep.*</c>），发行方/用户可在 about.yaml|json 里单独调序或隐藏。</remarks>
     private static IReadOnlyList<AboutCardInfo> BuildDependencyCards() =>
     [
         new()
         {
+            CardId = "dep.dotnet",
             Title = ".NET 8 / WPF",
             Version = "8.0",
             Description = "应用运行时与 UI 框架，绿色版自包含分发。",
@@ -172,6 +179,7 @@ public partial class AboutPanel : UserControl
         },
         new()
         {
+            CardId = "dep.mvvm",
             Title = "CommunityToolkit.Mvvm",
             Version = "8.4.0",
             Description = "MVVM 框架：可观察属性、命令与消息机制。",
@@ -179,6 +187,7 @@ public partial class AboutPanel : UserControl
         },
         new()
         {
+            CardId = "dep.sqlite",
             Title = "Microsoft.Data.Sqlite",
             Version = "8.0.11",
             Description = "本地元数据与任务存储（SQLite）。",
@@ -186,6 +195,7 @@ public partial class AboutPanel : UserControl
         },
         new()
         {
+            CardId = "dep.diffplex",
             Title = "DiffPlex",
             Version = "1.7.2",
             Description = "文本差异对比（版本历史与冲突比较）。",
@@ -193,6 +203,7 @@ public partial class AboutPanel : UserControl
         },
         new()
         {
+            CardId = "dep.libgit2sharp",
             Title = "LibGit2Sharp",
             Version = "0.31.0",
             Description = "Git 操作核心（保存推送、拉取、历史），随 Git 插件分发。",
@@ -200,6 +211,7 @@ public partial class AboutPanel : UserControl
         },
         new()
         {
+            CardId = "dep.mdns",
             Title = "Makaretu.Dns.Multicast",
             Version = "0.27.0",
             Description = "mDNS 组播发现，用于团队/组织设备发现。",
@@ -207,13 +219,15 @@ public partial class AboutPanel : UserControl
         },
         new()
         {
+            CardId = "dep.yamldotnet",
             Title = "YamlDotNet",
             Version = "13.7.1",
-            Description = "branding 固化配置（logo/标题/主题色）解析。",
+            Description = "branding 固化配置（logo/标题/主题色）与关于页布局配置解析。",
             LinkUrl = "https://github.com/aaubry/YamlDotNet"
         },
         new()
         {
+            CardId = "dep.di",
             Title = "Microsoft.Extensions.DependencyInjection",
             Version = "8.0.1",
             Description = "宿主服务依赖注入容器。",

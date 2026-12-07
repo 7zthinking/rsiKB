@@ -45,6 +45,12 @@
     <!-- 品牌固化配置（App 层）：以源码方式编入以便单测 -->
     <Compile Include="..\..\src\KBEA.App\Branding\*.cs"
              Link="Branding\%(Filename)%(Extension)" />
+    <!-- 关于页布局与内容护栏（App 层纯逻辑，无 WPF 依赖）：以源码方式编入以便单测 -->
+    <Compile Include="..\..\src\KBEA.App\Views\Settings\AboutLayout.cs;..\..\src\KBEA.App\Views\Settings\AboutLayoutLoader.cs;..\..\src\KBEA.App\Views\Settings\AboutContentGuard.cs"
+             Link="About\%(Filename)%(Extension)" />
+    <!-- GitHub star 计数（App 层，纯 BCL 依赖）：解析与缓存逻辑单测 -->
+    <Compile Include="..\..\src\KBEA.App\Services\GitHubStarService.cs"
+             Link="About\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

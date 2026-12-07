@@ -24,7 +24,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     private readonly List<ISettingsContribution> _settingsContributors = [];
     private readonly List<IMetadataFieldContribution> _fieldContributors = [];
     private readonly List<IPreviewContribution> _previewContributors = [];
-    private readonly List<IAboutContribution> _aboutContributors = [];
+    private readonly List<(IAboutContribution Contributor, string PluginId, string? PluginDirectory)> _aboutContributors = [];
     private readonly List<IRemoteLocationContribution> _remoteLocationContributors = [];
     private readonly Dictionary<string, string> _pluginStatuses = new(StringComparer.OrdinalIgnoreCase);
 
@@ -102,8 +102,10 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             if (manifest.HasCapability("preview") && plugin.Instance is IPreviewContribution preview)
                 _previewContributors.Add(preview);
             // 「关于我们」卡片贡献（能力 + 接口双匹配）
+            // 带上插件 id 与目录：卡片 id 回退、图标/图片相对路径解析都要用
             if (manifest.HasCapability("about") && plugin.Instance is IAboutContribution about)
-                _aboutContributors.Add(about);
+                _aboutContributors.Add((about, manifest.Id,
+                    string.IsNullOrWhiteSpace(manifest.SourcePath) ? null : Path.GetDirectoryName(manifest.SourcePath)));
             // 远程位置贡献：插件把自己的服务地址注入侧栏「网络位置」，点击交还插件（能力 + 接口双匹配）
             if (manifest.HasCapability("remotelocations") && plugin.Instance is IRemoteLocationContribution remoteLocations)
                 _remoteLocationContributors.Add(remoteLocations);
@@ -163,15 +165,15 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     }
 
     /// <summary>收集各插件的「关于我们」卡片（SettingsWindow 打开时调用，UI 线程；单个插件失败不影响其余）。</summary>
-    public IReadOnlyList<AboutCardInfo> GetAboutCards()
+    public IReadOnlyList<HostedAboutCard> GetAboutCards()
     {
-        var cards = new List<AboutCardInfo>();
-        foreach (var contributor in _aboutContributors)
+        var cards = new List<HostedAboutCard>();
+        foreach (var (contributor, pluginId, pluginDirectory) in _aboutContributors)
         {
             try
             {
                 var card = contributor.GetAboutCard();
-                if (card is not null) cards.Add(card);
+                if (card is not null) cards.Add(new HostedAboutCard(card, pluginId, pluginDirectory));
             }
             catch (Exception ex) { DiagLog.Exception($"插件 {contributor.GetType().Name} 构建关于卡片失败", ex); }
         }

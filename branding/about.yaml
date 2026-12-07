@@ -1,0 +1,48 @@
+# KBEA「关于我们」页布局配置（发行方）
+#
+# 作用：调整关于页的分组顺序 / 标题 / 显隐，以及单张卡片的归属分组与组内顺序。
+# 位置：exe 同级 branding/about.yaml（或 about.yml）。
+# 用户级覆盖：%APPDATA%\KBEA\about.json（字段级合并，用户优先于本文件）。
+# 本文件缺失、写坏或全部注释掉时，关于页完全走内置默认布局。
+#
+# ---- 卡片 id ----
+#   host.main            宿主主卡片（开源出处与版权信息；可调序、可换分组，**不可隐藏**）
+#   dep.dotnet / dep.mvvm / dep.sqlite / dep.diffplex /
+#   dep.libgit2sharp / dep.mdns / dep.yamldotnet / dep.di    内置开源依赖卡（可隐藏）
+#   plugin.<manifestId>  插件卡（插件未声明 CardId 时的回退 id；插件也可自报 CardId）
+#
+# ---- 内置分组 id ----
+#   first   置顶（插件 Placement=First）        默认顺序 0    默认无标题
+#   main    宿主主卡片                          默认顺序 10   默认无标题
+#   deps    开源依赖                            默认顺序 20   默认标题「开源依赖」
+#   plugins 插件提供                            默认顺序 30   默认标题「插件提供」
+#   插件自建分组                                默认顺序 25   标题取插件声明的 SectionTitle
+#
+# ---- 字段留空 = 不表态 ----
+# sections / cards 里未写的字段一律沿用下层（用户 → 本文件 → 插件声明 → 内置默认）。
+
+# sections:
+#   - id: main
+#     order: 0            # 把主卡片提到最前
+#   - id: deps
+#     title: 核心依赖      # 改标题
+#     order: 10
+#   - id: plugins
+#     order: 20
+#   - id: partner          # 给插件自建分组定顺序与标题
+#     title: 合作伙伴
+#     order: 15
+#     hidden: false
+
+# cards:
+#   host.main:
+#     section: main
+#     order: 0
+#   plugin.gd-wikikb:
+#     section: main        # 把某插件卡提到主卡片下面
+#     order: 5
+#   dep.mdns:
+#     hidden: true         # 隐藏单张依赖卡（host.main 隐藏无效，会被强制保留）
+#   dep.libgit2sharp:
+#     section: plugins
+#     order: 99
