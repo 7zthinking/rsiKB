@@ -40,6 +40,15 @@ public partial class MainWindow : Window
         SizeChanged += OnWindowSizeChanged;
         MainTabs.SizeChanged += (_, _) => UpdateTabWidths();
         ViewModel.Tabs.CollectionChanged += (_, _) => UpdateTabWidths();
+        // 刷新后恢复 DataGrid 多选（行对象被整体替换，勾选状态只能由视图层重新施加）
+        foreach (var tab in ViewModel.Tabs) tab.SelectionRestoreRequested += Tab_SelectionRestoreRequested;
+        ViewModel.Tabs.CollectionChanged += (_, e) =>
+        {
+            if (e.OldItems is not null)
+                foreach (MountTabViewModel tab in e.OldItems) tab.SelectionRestoreRequested -= Tab_SelectionRestoreRequested;
+            if (e.NewItems is not null)
+                foreach (MountTabViewModel tab in e.NewItems) tab.SelectionRestoreRequested += Tab_SelectionRestoreRequested;
+        };
         Loaded += (_, _) => UpdateTabWidths();
         ViewModel.PropertyChanged += ViewModel_PropertyChanged;
         // 主题切换 → 图标颜色在构建时固化，统一重建（chrome 图标 + 工具栏组）
@@ -770,6 +779,47 @@ public partial class MainWindow : Window
     }
 
     private void FilesSelectAll_Click(object sender, RoutedEventArgs e) => FilesDataGrid.SelectAll();
+
+    /// <summary>
+    /// 刷新（自动/后台）后把 DataGrid 的勾选状态补回来。
+    ///
+    /// VM 已通过 SelectedItem 绑定恢复单选锚点，本方法只补齐其余多选项：
+    /// 只做「追加缺失项」而不 Clear——清空会把锚点一并清掉并把 SelectedFile 推成 null。
+    /// 追加后再核对锚点，若被 DataGrid 改写则把锚点设回（此时宁可只保留锚点，也不让预览跑到别的文件上）。
+    /// </summary>
+    private void Tab_SelectionRestoreRequested(object? sender, SelectionRestoreRequest request)
+    {
+        if (sender is not MountTabViewModel tab || !ReferenceEquals(ViewModel.SelectedTab, tab)) return;
+        // 行对象刚被整体替换，容器尚未重新生成：延迟到布局之后再施加选中
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!ReferenceEquals(ViewModel.SelectedTab, tab)) return;
+            var wanted = new HashSet<string>(request.Paths, StringComparer.OrdinalIgnoreCase);
+            var entries = tab.Files.Where(f => wanted.Contains(f.FullPath)).ToList();
+            if (entries.Count == 0) return;
+
+            var selected = FilesDataGrid.SelectedItems.OfType<FileEntry>()
+                .Select(f => f.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in entries)
+                if (!selected.Contains(entry.FullPath)) FilesDataGrid.SelectedItems.Add(entry);
+
+            // 锚点被改写时设回去（DataGrid.SelectedItem 的赋值会清掉其他选中项，
+            // 因此设完再把被清掉的补一次；只补一轮，不递归重试）
+            if (request.AnchorPath is { } anchor &&
+                !string.Equals(tab.SelectedFile?.FullPath, anchor, StringComparison.OrdinalIgnoreCase))
+            {
+                var anchorEntry = entries.FirstOrDefault(f => f.FullPath.Equals(anchor, StringComparison.OrdinalIgnoreCase));
+                if (anchorEntry is not null)
+                {
+                    tab.SelectedFile = anchorEntry;
+                    var now = FilesDataGrid.SelectedItems.OfType<FileEntry>()
+                        .Select(f => f.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    foreach (var entry in entries)
+                        if (!now.Contains(entry.FullPath)) FilesDataGrid.SelectedItems.Add(entry);
+                }
+            }
+        }), System.Windows.Threading.DispatcherPriority.Background);
+    }
 
     /// <summary>
     /// 右键菜单打开时填充「新建」子菜单：读取 Windows 注册表里的 ShellNew 项，

@@ -247,6 +247,37 @@ public sealed class TagTests
     }
 
     [Fact]
+    public void TagPathKey_NormalizesSeparatorsWithoutStrippingLeadingDotSegments()
+    {
+        // 分隔符统一 + 去前导 ./ 与 /
+        Assert.Equal("docs/a.md", TagPathKey.Normalize("docs\\a.md"));
+        Assert.Equal("docs/a.md", TagPathKey.Normalize(".\\docs\\a.md"));
+        Assert.Equal("docs/a.md", TagPathKey.Normalize("./docs/a.md"));
+        Assert.Equal("docs/a.md", TagPathKey.Normalize("/docs/a.md"));
+
+        // 不能把以点开头的真实目录名吃掉：.gitea/a.txt 不能变成 gitea/a.txt（会与真实 gitea/ 撞键）
+        Assert.Equal(".gitea/a.txt", TagPathKey.Normalize(".gitea\\a.txt"));
+        Assert.Equal(".7z-notes/a.txt", TagPathKey.Normalize(".7z-notes/a.txt"));
+    }
+
+    [Fact]
+    public void TagFileStore_BatchKeysMatchHostRelativePathsInSubdirectories()
+    {
+        using var directory = new TestDirectory();
+        var space = directory.SubDirectory("space");
+        var store = new TagFileStore(space);
+        store.SetTags(space, "nrap-web/dist/data/a.xlsx", new PathTagEntry { Tags = ["类型/数据"] });
+
+        // 宿主用 Path.GetRelativePath 的原始结果（Windows 下是反斜杠）去查批量字典：
+        // 归一化后必须命中，否则表现为「标签只在第一级目录生效」。
+        var hostRelative = Path.GetRelativePath(space, Path.Combine(space, "nrap-web", "dist", "data", "a.xlsx"));
+        var batch = store.GetTagsBatch(space, [hostRelative]);
+
+        Assert.True(batch.TryGetValue(TagPathKey.Normalize(hostRelative), out var entry));
+        Assert.Equal(["类型/数据"], entry.Tags);
+    }
+
+    [Fact]
     public void GitIgnore_ReadsGitignoreFileRules()
     {
         using var directory = new TestDirectory();

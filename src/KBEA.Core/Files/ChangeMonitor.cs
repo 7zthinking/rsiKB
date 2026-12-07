@@ -39,10 +39,29 @@ public sealed class ChangeMonitor : IDisposable
 
     private void Signal(string root, string changedPath)
     {
-        if (changedPath.Contains($"{Path.DirectorySeparatorChar}.git{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) ||
-            changedPath.Contains($"{Path.DirectorySeparatorChar}.7z{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)) return;
+        if (IsInternalPath(changedPath)) return;
         var timer = _debounce.GetOrAdd(root, _ => new Timer(_ => RaiseChanged(root), null, Timeout.Infinite, Timeout.Infinite));
         timer.Change(TimeSpan.FromMilliseconds(1500), Timeout.InfiniteTimeSpan);
+    }
+
+    private static readonly char[] PathSeparators = [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
+
+    /// <summary>
+    /// 路径上任一段等于 <c>.git</c> 或 <c>.7z</c> 即视为内部数据，不触发刷新。
+    ///
+    /// 必须按路径段判断而不是 <c>Contains("\.7z\")</c>：后者要求分隔符跟在后面，
+    /// 而 <c>&lt;空间&gt;\.7z</c> 这个目录自身（MetadataStore 每次 Initialize 都会重设隐藏属性，
+    /// FileSystemWatcher 会在目录自身上报 Changed）不满足该条件，于是漏出来触发整表刷新。
+    /// </summary>
+    public static bool IsInternalPath(string path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        foreach (var segment in path.Split(PathSeparators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment.Equals(".git", StringComparison.OrdinalIgnoreCase) ||
+                segment.Equals(".7z", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
     }
 
     private void RaiseChanged(string root)

@@ -40,7 +40,10 @@ public sealed class MetadataStore
     {
         Directory.CreateDirectory(_mountPath);
         var metadataDirectory = Directory.CreateDirectory(MetadataPath);
-        if (OperatingSystem.IsWindows()) metadataDirectory.Attributes |= FileAttributes.Hidden;
+        // 只在属性确实缺失时才设置 Hidden：无条件重设会让 FileSystemWatcher 在 .7z 目录自身
+        // 上报 Changed，进而触发整表刷新、清掉用户当前选中项。
+        if (OperatingSystem.IsWindows() && (metadataDirectory.Attributes & FileAttributes.Hidden) == 0)
+            metadataDirectory.Attributes |= FileAttributes.Hidden;
         foreach (var directory in new[] { "catalog", "describe", "derived" })
             Directory.CreateDirectory(Path.Combine(MetadataPath, directory));
         EnsureGitIgnore(_mountPath);

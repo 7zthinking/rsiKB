@@ -520,6 +520,12 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     /// <summary>文件列表的标签/颜色标记回填完成（宿主刷新颜色按钮面等跟随）。</summary>
     public event EventHandler? TagsChanged;
+
+    /// <summary>
+    /// 刷新后需要视图层恢复多选：行对象已被整体替换，DataGrid 的 SelectedItems 随之丢失，
+    /// VM 层只能恢复数据（SelectedFile/SelectedFiles），勾选状态必须由视图重新施加。
+    /// </summary>
+    public event EventHandler<SelectionRestoreRequest>? SelectionRestoreRequested;
     public GitStatusInfo GitStatus
     {
         get => _gitStatus;
@@ -684,6 +690,7 @@ public sealed partial class MountTabViewModel : ObservableObject
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         SelectedFile = null;
+        SelectedFiles = [];
     }
 
     public void Refresh()
@@ -695,7 +702,8 @@ public sealed partial class MountTabViewModel : ObservableObject
         if (!Directory.Exists(CurrentPath)) return;
 
         // 文件列表立即显示；Git 状态涉及索引扫描，大仓库可能耗时较久，放到后台补齐
-        LoadFiles(_files.GetEntries(CurrentPath, RootPath));
+        // 后台/自动刷新必须保留用户当前选中（曾因监视器误触发导致选中被清）
+        LoadFiles(_files.GetEntries(CurrentPath, RootPath), preserveSelection: true);
         _ = RefreshGitStatusAsync();
     }
 
@@ -754,8 +762,8 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void ApplyGitStates(IReadOnlyDictionary<string, string> fileStates, IReadOnlyDictionary<string, string> ignoredStates)
     {
         if (Files.Count == 0) return;
-        // 行对象替换会让 DataGrid 的选中项悬空：记住选中路径，替换后重新指到新对象
-        var selectedPath = SelectedFile?.FullPath;
+        // 行对象替换会让 DataGrid 的选中项悬空：先记下选中，替换后按路径恢复（含多选）
+        var snapshot = SnapshotSelection();
         for (var i = 0; i < Files.Count; i++)
         {
             var entry = Files[i];
@@ -767,11 +775,8 @@ public sealed partial class MountTabViewModel : ObservableObject
                 : string.Empty;
             if (!entry.GitState.Equals(state, StringComparison.Ordinal)) Files[i] = entry with { GitState = state };
         }
-        if (selectedPath is not null)
-        {
-            var restored = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
-            if (restored is not null && !ReferenceEquals(SelectedFile, restored)) SelectedFile = restored;
-        }
+        if (snapshot.Paths.Count > 0 || snapshot.Anchor is not null)
+            RestoreSelection(snapshot.Paths, snapshot.Anchor);
     }
 
     /// <summary>刷新「忽略」按钮的状态（当前选中项是否已被忽略）。</summary>
@@ -790,16 +795,61 @@ public sealed partial class MountTabViewModel : ObservableObject
         SelectedFile = Files.FirstOrDefault(x => x.FullPath.Equals(fullPath, StringComparison.OrdinalIgnoreCase));
     }
 
-    private void LoadFiles(IEnumerable<FileEntry> entries)
+    /// <summary>
+    /// 行对象被整体替换后按 FullPath 恢复选中（数据层 + 请视图层补回多选勾选）。
+    /// 三个会替换行对象的入口（LoadFiles / ApplyTags / ApplyGitStates）都必须走这里，
+    /// 否则多选会在任一后台回填（标签、Git 状态）之后被清掉。
+    /// </summary>
+    private void RestoreSelection(IReadOnlyList<string> selectedPaths, string? anchorPath)
     {
-        Files.Clear();
-        foreach (var entry in entries) Files.Add(entry);
-        ApplyTags();
-        SelectedFile = null;
+        var restored = Files
+            .Where(f => selectedPaths.Contains(f.FullPath, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        // 多选列表可能为空（选中是程序设置的），回退到单选锚点
+        if (restored.Count == 0 && anchorPath is not null)
+            restored = Files.Where(f => f.FullPath.Equals(anchorPath, StringComparison.OrdinalIgnoreCase)).ToList();
+
+        SelectedFile = restored.FirstOrDefault(f => f.FullPath.Equals(anchorPath, StringComparison.OrdinalIgnoreCase))
+                       ?? restored.FirstOrDefault();
+        SelectedFiles = restored;
+        // DataGrid 的勾选状态在行对象被替换后已丢失，VM 层恢复不了，交给视图层重新施加
+        if (restored.Count > 0)
+            SelectionRestoreRequested?.Invoke(this, new SelectionRestoreRequest(
+                restored.Select(f => f.FullPath).ToList(), SelectedFile?.FullPath));
     }
 
-    /// <summary>把标签插件提供的标签/颜色标记合并进文件列表（无插件或非知识库空间则跳过）。</summary>
-    private void ApplyTags()
+    /// <summary>替换行对象前先记下当前选中（多选路径 + 单选锚点）。</summary>
+    private (List<string> Paths, string? Anchor) SnapshotSelection() =>
+        (SelectedFiles.Select(f => f.FullPath).ToList(), SelectedFile?.FullPath);
+
+    /// <summary>
+    /// 载入文件列表。
+    /// preserveSelection=true 时按 FullPath 恢复单选/多选（供 Refresh 用：后台刷新不该清掉用户选中）；
+    /// 换目录（Navigate）与切换搜索结果仍清空选中。
+    /// </summary>
+    private void LoadFiles(IEnumerable<FileEntry> entries, bool preserveSelection = false)
+    {
+        var snapshot = preserveSelection ? SnapshotSelection() : (Paths: new List<string>(), Anchor: (string?)null);
+
+        Files.Clear();
+        foreach (var entry in entries) Files.Add(entry);
+        // 选中恢复统一由本方法负责，避免 ApplyTags 再触发一次视图层补选
+        ApplyTags(restoreSelection: false);
+
+        if (!preserveSelection)
+        {
+            SelectedFile = null;
+            SelectedFiles = [];
+            return;
+        }
+        RestoreSelection(snapshot.Paths, snapshot.Anchor);
+    }
+
+    /// <summary>
+    /// 把标签插件提供的标签/颜色标记合并进文件列表（无插件或非知识库空间则跳过）。
+    /// restoreSelection=false 时不碰选中（由 LoadFiles 统一负责），避免换目录时把旧选中复活。
+    /// </summary>
+    private void ApplyTags(bool restoreSelection = true)
     {
         var ops = KBEA.Core.Tags.TagOperationsProvider.Instance;
         var space = WorkspaceSpace;
@@ -810,12 +860,13 @@ public sealed partial class MountTabViewModel : ObservableObject
             var vocabulary = ops.GetVocabulary(space.Path);
             var paths = Files.Select(f => RelativeInSpace(space.Path, f.FullPath)).ToList();
             var tags = ops.GetTagsBatch(space.Path, paths);
-            // 行对象替换会让 DataGrid 的选中项悬空：记住选中路径，替换后重新指到新对象
-            var selectedPath = SelectedFile?.FullPath;
+            // 行对象替换会让 DataGrid 的选中项悬空：先记下选中，替换后按路径恢复
+            var snapshot = restoreSelection ? SnapshotSelection() : (Paths: new List<string>(), Anchor: (string?)null);
             for (var i = 0; i < Files.Count; i++)
             {
                 var entry = Files[i];
-                var relative = RelativeInSpace(space.Path, entry.FullPath);
+                // 必须与 TagFileStore 用同一套键规则（分隔符归一化），否则子目录标签永远查不到
+                var relative = KBEA.Core.Tags.TagPathKey.Normalize(RelativeInSpace(space.Path, entry.FullPath));
                 if (!tags.TryGetValue(relative, out var tag)) continue;
                 var color = string.Empty;
                 var colorName = string.Empty;
@@ -836,8 +887,7 @@ public sealed partial class MountTabViewModel : ObservableObject
                     TagTooltip = tooltip
                 };
             }
-            if (selectedPath is not null && !ReferenceEquals(SelectedFile, Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase))))
-                SelectedFile = Files.FirstOrDefault(f => f.FullPath.Equals(selectedPath, StringComparison.OrdinalIgnoreCase));
+            if (restoreSelection) RestoreSelection(snapshot.Paths, snapshot.Anchor);
             TagsChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
@@ -1388,6 +1438,12 @@ public sealed record PluginFieldRow(string Name, string Value)
     /// <summary>UIA/读屏等场景用「名称: 值」作为元素名。</summary>
     public override string ToString() => $"{Name}: {Value}";
 }
+
+/// <summary>
+/// 刷新后请视图层恢复 DataGrid 选中态的请求。
+/// Paths 为需要重新勾选的全部 FullPath；AnchorPath 为单选锚点（预览/命令以它为准）。
+/// </summary>
+public sealed record SelectionRestoreRequest(IReadOnlyList<string> Paths, string? AnchorPath);
 
 /// <summary>
 /// 预览面板「WIKI 信息」分区的后台读取结果。

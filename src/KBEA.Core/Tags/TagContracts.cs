@@ -309,10 +309,6 @@ public sealed class TagFileStore : ITagOperations
         File.Move(tmp, path, overwrite: true);
     }
 
-    /// <summary>路径归一化：统一分隔符、去前导 ./。</summary>
-    private static string Normalize(string path)
-    {
-        var normalized = path.Replace('\\', '/').TrimStart('.', '/');
-        return normalized.Length == 0 ? path : normalized;
-    }
+    /// <summary>路径归一化：统一分隔符、去前导 ./（与宿主读取侧共用同一规则）。</summary>
+    private static string Normalize(string path) => TagPathKey.Normalize(path);
 }

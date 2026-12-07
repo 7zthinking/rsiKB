@@ -7,6 +7,24 @@ namespace KBEA.Tests;
 public sealed class FileAndPluginTests
 {
     [Fact]
+    public void ChangeMonitor_TreatsMetadataDirectoryItselfAsInternal()
+    {
+        var root = Path.Combine("C:", "spaces", "AssetMarket");
+        // 目录自身：MetadataStore 重设隐藏属性会在目录自身上报 Changed，必须被过滤
+        Assert.True(ChangeMonitor.IsInternalPath(Path.Combine(root, ".7z")));
+        Assert.True(ChangeMonitor.IsInternalPath(Path.Combine(root, ".7z", "meta.db")));
+        Assert.True(ChangeMonitor.IsInternalPath(Path.Combine(root, ".git")));
+        Assert.True(ChangeMonitor.IsInternalPath(Path.Combine(root, ".git", "index")));
+        Assert.True(ChangeMonitor.IsInternalPath(Path.Combine(root, "docs", ".7z", "x.json")));
+        // 真实资料文件不受影响
+        Assert.False(ChangeMonitor.IsInternalPath(Path.Combine(root, "docs", "a.md")));
+        Assert.False(ChangeMonitor.IsInternalPath(root));
+        // 只是名字里带 .7z / .git 的普通目录不该被误判
+        Assert.False(ChangeMonitor.IsInternalPath(Path.Combine(root, "a.7z", "b.md")));
+        Assert.False(ChangeMonitor.IsInternalPath(Path.Combine(root, "my.gitignore")));
+    }
+
+    [Fact]
     public void Browser_HidesMetadataAndReadsTextPreview()
     {
         using var directory = new TestDirectory();
