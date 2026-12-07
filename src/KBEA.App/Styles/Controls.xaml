@@ -13,14 +13,19 @@
     <!-- 键盘焦点框：原先 11 处 FocusVisualStyle="{x:Null}" 让键盘用户完全看不到焦点在哪。
          用 DynamicResource 而非 StaticResource——ThemeService 换主题是直接替换
          Application.Current.Resources[key]，StaticResource 会把颜色焊死在首次解析值上。
-         Margin="-2" 让 2px 描边画在控件外侧，不挤压控件自身内容。 -->
+         Margin="-2" 让 2px 描边画在控件外侧，不挤压控件自身内容。
+
+         焦点「机制」保留（各控件仍挂这个 FocusVisualStyle，键盘焦点流转、UIA 焦点状态、
+         快捷键行为都不受影响），但不再绘制描边：鼠标点击任意元素后出现的圆角矩形
+         看起来像临时态残留，视觉噪音大于价值。
+         需要恢复可见焦点框时：把 Stroke 改回 {DynamicResource FocusBrush}、
+         StrokeThickness 改回 2 即可。 -->
     <Style x:Key="KbeaFocusVisual">
         <Setter Property="Control.Template">
             <Setter.Value>
                 <ControlTemplate>
                     <Rectangle Margin="-2"
-                               Stroke="{DynamicResource FocusBrush}"
-                               StrokeThickness="2"
+                               StrokeThickness="0"
                                RadiusX="6"
                                RadiusY="6"
                                SnapsToDevicePixels="True" />
