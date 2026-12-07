@@ -111,6 +111,27 @@ Write-Host "`n[2/7] Publishing Light (multi-file self-contained)..." -Foreground
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "  => $LightDir ($((Get-ChildItem $LightDir -Recurse -File).Count) files)" -ForegroundColor Green
 
+# ---- 语言包裁剪：只保留中英文，其余卫星程序集按需再打包 ----
+# 卫星程序集（<culture>/<asm>.resources.dll）只影响 UI 文案，缺失时运行时自动回退到中性语言（英文）。
+# 多语言目录每个 17 个文件，全留会让 Light 产物和签名文件数虚高约 40%。
+# 需要更多语言时在 $KeepCultures 里加一项即可（目录名与 .NET culture 名一致）。
+$KeepCultures = @('zh-Hans', 'zh-Hant')
+$Pruned = @()
+foreach ($CultureDir in Get-ChildItem $LightDir -Directory -ErrorAction SilentlyContinue) {
+    if ($KeepCultures -contains $CultureDir.Name) { continue }
+    # 只裁剪「纯卫星程序集目录」：目录里全是 *.resources.dll 才删，避免误伤 plugins/runtimes/Assets
+    $Satellites = Get-ChildItem $CultureDir.FullName -Filter *.dll -File -ErrorAction SilentlyContinue
+    if (-not $Satellites) { continue }
+    if ($Satellites | Where-Object { $_.Name -notlike '*.resources.dll' }) { continue }
+    Remove-Item $CultureDir.FullName -Recurse -Force
+    $Pruned += $CultureDir.Name
+}
+if ($Pruned.Count -gt 0) {
+    Write-Host "  => 裁剪语言包: $($Pruned -join ', ')（保留 $($KeepCultures -join ', ')）" -ForegroundColor Yellow
+} else {
+    Write-Host "  => 语言包无需裁剪（保留 $($KeepCultures -join ', ')）" -ForegroundColor DarkGray
+}
+
 # ---- Worker: 后台元数据服务（独立进程，单文件 self-contained）----
 Write-Host "`n[3/7] Publishing Worker (single-file self-contained)..." -ForegroundColor Cyan
 & $Dotnet publish $WorkerProj `

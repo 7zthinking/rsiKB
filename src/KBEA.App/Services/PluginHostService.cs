@@ -25,6 +25,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     private readonly List<IMetadataFieldContribution> _fieldContributors = [];
     private readonly List<IPreviewContribution> _previewContributors = [];
     private readonly List<IAboutContribution> _aboutContributors = [];
+    private readonly List<IRemoteLocationContribution> _remoteLocationContributors = [];
     private readonly Dictionary<string, string> _pluginStatuses = new(StringComparer.OrdinalIgnoreCase);
 
     public PluginHostService(MainViewModel main)
@@ -103,6 +104,9 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             // 「关于我们」卡片贡献（能力 + 接口双匹配）
             if (manifest.HasCapability("about") && plugin.Instance is IAboutContribution about)
                 _aboutContributors.Add(about);
+            // 远程位置贡献：插件把自己的服务地址注入侧栏「网络位置」，点击交还插件（能力 + 接口双匹配）
+            if (manifest.HasCapability("remotelocations") && plugin.Instance is IRemoteLocationContribution remoteLocations)
+                _remoteLocationContributors.Add(remoteLocations);
         }
     }
 
@@ -172,6 +176,47 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             catch (Exception ex) { DiagLog.Exception($"插件 {contributor.GetType().Name} 构建关于卡片失败", ex); }
         }
         return cards;
+    }
+
+    /// <summary>
+    /// 收集各插件贡献的远程位置（刷新侧栏时调用，UI 线程；单个插件失败不影响其余）。
+    /// 按 Token 去重，先到先得；Address 仅作展示。
+    /// </summary>
+    public IReadOnlyList<RemoteLocationItem> GetContributedRemoteLocations()
+    {
+        var items = new List<RemoteLocationItem>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var contributor in _remoteLocationContributors)
+        {
+            try
+            {
+                foreach (var item in contributor.GetRemoteLocations())
+                {
+                    if (item is null || string.IsNullOrWhiteSpace(item.Token)) continue;
+                    if (!seen.Add(item.Token)) continue;
+                    items.Add(item);
+                }
+            }
+            catch (Exception ex) { DiagLog.Exception($"插件 {contributor.GetType().Name} 读取远程位置失败", ex); }
+        }
+        return items;
+    }
+
+    /// <summary>用户点击了插件贡献的远程位置：按 Token 找到贡献方并交还它处理（UI 线程）。</summary>
+    public void OpenContributedRemoteLocation(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return;
+        foreach (var contributor in _remoteLocationContributors)
+        {
+            try
+            {
+                // 只交给「确实声明了该 token」的插件，避免误触发无关插件
+                if (!contributor.GetRemoteLocations().Any(x => x is not null && x.Token == token)) continue;
+                contributor.OnRemoteLocationOpened(token);
+                return;
+            }
+            catch (Exception ex) { DiagLog.Exception($"插件 {contributor.GetType().Name} 打开远程位置失败", ex); }
+        }
     }
 
     /// <summary>预览链第一棒：按扩展名找第一个接手的插件（未命中返回 null，宿主走内置渲染）。</summary>
@@ -310,6 +355,9 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
 
         public void SetGlobalStatus(string message) =>
             Dispatch(() => _owner._main.GlobalStatus = message);
+
+        public void RefreshRemoteLocations() =>
+            Dispatch(() => _owner._main.RefreshRemoteLocations());
 
         private static void Dispatch(Action action)
         {

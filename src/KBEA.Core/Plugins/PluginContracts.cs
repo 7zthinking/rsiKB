@@ -660,6 +660,13 @@ public sealed record ToolbarGroupVm
     /// 知识整理类插件（WIKI/标签）设为 true——本地与远程位置没有 catalog 与词表，按钮无意义。
     /// </summary>
     public bool WorkspaceOnly { get; init; }
+
+    /// <summary>
+    /// 空间不足降级时优先保留文字的组：牺牲顺序排在最后（先降级其他组，不够才动它）。
+    /// 默认 false（按「从后往前」的既有顺序降级）。图标语义不够直观的组（如「新建项目」「项目配置」）
+    /// 设为 true，窄窗口下最后才被降级。
+    /// </summary>
+    public bool PreferText { get; init; }
 }
 
 public interface IUiSurface
@@ -669,6 +676,12 @@ public interface IUiSurface
     void RemoveToolbarGroup(ToolbarGroupVm group);
 
     void SetGlobalStatus(string message);
+
+    /// <summary>
+    /// 请求宿主刷新侧栏「网络位置」分组（插件的远程位置列表变更后调用）。
+    /// 默认空实现：既有插件与 Worker 端不需要重新编译即可继续工作。
+    /// </summary>
+    void RefreshRemoteLocations() { }
 }
 
 /// <summary>工具栏贡献（P1）。插件声明分组与按钮内容；排布与收起由宿主框架负责。</summary>
@@ -761,6 +774,16 @@ public sealed record AboutCardInfo
     /// <summary>组内排序权重（小者在前）。内置依赖卡片全部为 0 并保持声明顺序；
     /// 插件卡填 0 会排在内置依赖之前，想插在某张卡后面就填更大的值。OrderBy 为稳定排序，同值不改变相对顺序。</summary>
     public int SortOrder { get; init; }
+
+    /// <summary>卡片底部可选动作按钮的文字（null 或空则不显示按钮）。</summary>
+    public string? ActionLabel { get; init; }
+
+    /// <summary>
+    /// 动作回调（UI 线程调用）。
+    /// 用 <see cref="Action"/> 委托而非 <c>ICommand</c>：KBEA.Core 不依赖 WindowsBase，
+    /// 契约层保持零 WPF 依赖，插件侧用 lambda 即可提供动作。
+    /// </summary>
+    public Action? Action { get; init; }
 }
 
 /// <summary>
@@ -770,4 +793,43 @@ public sealed record AboutCardInfo
 public interface IAboutContribution
 {
     AboutCardInfo? GetAboutCard();
+}
+
+/// <summary>
+/// 插件贡献的远程位置项：显示在左侧栏「本地目录 → 网络位置」分组。
+/// 贡献项<strong>不落盘</strong>——宿主只负责展示与点击转发，凭证与连接信息归插件自己管理。
+/// </summary>
+public sealed record RemoteLocationItem
+{
+    /// <summary>显示名称。</summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// 协议/类型标签（展示用，如 "rsync" / "S3" / "WebDAV" / "SFTP"）。
+    /// 刻意用自由字符串而非枚举：后续插件接入新协议时宿主不需要改枚举、不需要发新版本。
+    /// </summary>
+    public required string KindLabel { get; init; }
+
+    /// <summary>地址（仅展示，悬停提示用；可空）。</summary>
+    public string Address { get; init; } = string.Empty;
+
+    /// <summary>宿主按此去重；点击时原样回传给插件，作为插件侧的定位标识。</summary>
+    public required string Token { get; init; }
+
+    /// <summary>可选图标（复用约定图标集）；null 时宿主按类型标签渲染文字徽标。</summary>
+    public ToolbarIcon? Icon { get; init; }
+}
+
+/// <summary>
+/// 远程位置贡献：插件把自己的远程服务地址注入侧栏「网络位置」分组，
+/// 用户点击后<strong>交还插件</strong>打开自己的浏览窗口——不走宿主的克隆/缓存流程。
+/// GetRemoteLocations 在宿主刷新侧栏时（UI 线程）调用；返回空列表表示本次不展示。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"remotelocations"</c>（与 <c>aboutcard</c> 同机制）。
+/// </summary>
+public interface IRemoteLocationContribution
+{
+    IReadOnlyList<RemoteLocationItem> GetRemoteLocations();
+
+    /// <summary>用户点击了某个贡献项（UI 线程）；token 为对应项的 Token。</summary>
+    void OnRemoteLocationOpened(string token);
 }

@@ -55,7 +55,8 @@ public partial class MainWindow : Window
         Services.ThemeService.ThemeChanged += RefreshToolbarIcons;
         // 工具栏组：内置组（收藏/编目）+ 插件组，统一由框架渲染与收起
         EnsureBuiltinToolbarGroup();
-        ViewModel.PluginToolbarGroups.CollectionChanged += (_, _) => Dispatcher.BeginInvoke(new Action(UpdateToolbarOverflow));
+        ViewModel.PluginToolbarGroups.CollectionChanged += (_, _) =>
+            Dispatcher.BeginInvoke(new Action(UpdateToolbarOverflow), System.Windows.Threading.DispatcherPriority.Loaded);
         Loaded += (_, _) =>
         {
             EnsureBuiltinToolbarGroup();
@@ -336,6 +337,20 @@ public partial class MainWindow : Window
         var groups = CollectToolbarGroups();
         if (groups.Count == 0) return;
 
+        // 插件组经 ItemsControl 渲染：CollectionChanged 触发本方法时新项的容器（ContentPresenter）
+        // 可能尚未生成（布局发生在 Render/Loaded 优先级，晚于 Normal），CollectToolbarGroups 只能拿到
+        // 部分组 → 规划器以为总宽没超限、全部返回 Full 档 → 实际渲染超出可视区，最右组被裁切且不再降级。
+        // 容器齐了再规划；重试有上限，超限后按现有组规划（宁可少算一组，也不能不排）。
+        var expected = (BuiltinToolbarGroup.Content is ToolbarGroupControl ? 1 : 0)
+                       + PluginToolbarGroupsHost.Items.Count;
+        if (groups.Count < expected && _toolbarReplanRetries < ToolbarReplanMaxRetries)
+        {
+            _toolbarReplanRetries++;
+            Dispatcher.BeginInvoke(new Action(UpdateToolbarOverflow), System.Windows.Threading.DispatcherPriority.Loaded);
+            return;
+        }
+        _toolbarReplanRetries = 0;
+
         // 先全部按「图标+文字」展开并强制完成布局，拿到各档位的真实宽度
         foreach (var group in groups)
         {
@@ -396,6 +411,12 @@ public partial class MainWindow : Window
         var needsOverflow = plan.Layouts.Any(l => l == ToolbarGroupLayout.Overflow);
         ToolbarOverflowButton.Visibility = needsOverflow ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    /// <summary>工具栏重规划的重试次数上限（等 ItemsControl 容器生成）。</summary>
+    private const int ToolbarReplanMaxRetries = 5;
+
+    /// <summary>当前已重试次数；容器齐了或重试耗尽后归零。</summary>
+    private int _toolbarReplanRetries;
 
     /// <summary>收集工具栏上的所有组：内置组（收藏/编目）+ 各插件组。</summary>
     private List<ToolbarGroupControl> CollectToolbarGroups()
@@ -675,6 +696,18 @@ public partial class MainWindow : Window
             _ = ViewModel.OpenRemoteLocationFromLocalAsync(location);
         else
             ViewModel.OpenRemoteLocationCommand.Execute(location);
+    }
+
+    /// <summary>
+    /// 点击插件贡献的远程位置：交给贡献插件自己打开浏览窗口，宿主不执行克隆/缓存。
+    /// 选中后立刻清空，避免条目停留在「已选中」高亮态（插件窗口关闭后无对应状态可回显）。
+    /// </summary>
+    private void ContributedRemoteList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingSidebarSelection) return;
+        if (sender is not ListBox { SelectedItem: KBEA.Core.Plugins.RemoteLocationItem item }) return;
+        ViewModel.OpenContributedRemoteLocation(item);
+        if (sender is ListBox list) list.SelectedItem = null;
     }
 
     /// <summary>点击团队共享条目 = 打开（取回内容；完整浏览用「＋我的」建立引用空间）。</summary>

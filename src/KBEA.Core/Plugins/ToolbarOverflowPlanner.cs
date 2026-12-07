@@ -47,7 +47,11 @@ public static class ToolbarOverflowPlanner
     }
 
     /// <summary>单个组的宽度信息（由宿主按实际测量填入）。</summary>
-    public readonly record struct GroupWidths(double FullWidth, double IconsOnlyWidth, double CollapsedWidth, int ButtonCount);
+    /// <param name="PreferText">
+    /// 空间不足时优先保留文字的组：降级顺序排在最后（先牺牲其他组，不够才动它）。默认 false。
+    /// </param>
+    public readonly record struct GroupWidths(
+        double FullWidth, double IconsOnlyWidth, double CollapsedWidth, int ButtonCount, bool PreferText = false);
 
     /// <summary>
     /// 计算各组显示档位。
@@ -78,11 +82,15 @@ public static class ToolbarOverflowPlanner
         if (Total(layouts, groups) <= availableWidth)
             return new Plan(layouts);
 
+        // 牺牲顺序：先从后往前牺牲非 PreferText 组，不够再牺牲 PreferText 组。
+        var order = SacrificeOrder(groups);
+
         // 档位 2：从后往前收起（每组保留首按钮 + 下拉）
         var room = availableWidth - overflowButtonWidth - 2;
         var total = Total(layouts, groups);
-        for (var i = count - 1; i >= 0 && total > room; i--)
+        foreach (var i in order)
         {
+            if (total <= room) break;
             if (groups[i].CollapsedWidth >= groups[i].IconsOnlyWidth) continue; // 收起并不更窄
             if (groups[i].ButtonCount <= 1) continue;                          // 单按钮组没有下拉可收
             layouts[i] = ToolbarGroupLayout.Collapsed;
@@ -90,14 +98,37 @@ public static class ToolbarOverflowPlanner
         }
         if (total <= room) return new Plan(layouts);
 
-        // 档位 3：末尾的组整体进「更多」面板；最前一组始终保留在工具栏上
-        for (var i = count - 1; i >= 1 && total > room; i--)
+        // 档位 3：整组进「更多」面板；最前一组始终保留在工具栏上
+        foreach (var i in order)
         {
+            if (total <= room) break;
+            if (i == 0) continue;
             total -= WidthOf(layouts[i], groups[i]);
             layouts[i] = ToolbarGroupLayout.Overflow;
         }
 
         return new Plan(layouts);
+    }
+
+    /// <summary>
+    /// 降级时的牺牲顺序：非 PreferText 组从后往前排前面，PreferText 组从后往前排后面。
+    /// 这样「文字语义更重要」的组（如项目管理类按钮）最后才被降级。
+    /// </summary>
+    private static int[] SacrificeOrder(IReadOnlyList<GroupWidths> groups)
+    {
+        var normal = new List<int>();
+        var prefer = new List<int>();
+        for (var i = 0; i < groups.Count; i++)
+        {
+            if (groups[i].PreferText) prefer.Add(i);
+            else normal.Add(i);
+        }
+        normal.Reverse();
+        prefer.Reverse();
+        var order = new int[normal.Count + prefer.Count];
+        normal.CopyTo(order);
+        prefer.CopyTo(order, normal.Count);
+        return order;
     }
 
     /// <summary>按当前档位累加所有组的宽度。</summary>

@@ -261,6 +261,23 @@
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
+                                <!-- 插件贡献的远程位置：不落盘，点击交还插件（KindLabel 为自由字符串，新协议无需宿主改枚举） -->
+                                <ListBox x:Name="ContributedRemoteList" ItemsSource="{Binding ContributedRemoteLocations}" Visibility="{Binding IsChecked, ElementName=RemoteGroup, Converter={StaticResource BoolToVisibility}}" SelectionChanged="ContributedRemoteList_SelectionChanged">
+                                    <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Padding" Value="23,5" /></Style></ListBox.ItemContainerStyle>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel ToolTip="{Binding Address}">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="5,1" Margin="7,0,0,0">
+                                                        <TextBlock Text="{Binding KindLabel}" FontSize="10" Foreground="{DynamicResource AccentBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Address}" MaxWidth="205" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>

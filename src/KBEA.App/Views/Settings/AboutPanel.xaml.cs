@@ -75,11 +75,12 @@ public partial class AboutPanel : UserControl
         footer.Children.Add(_updateStatusText);
 
         panel.Children.Add(SettingsUi.MakeCard(
-            BrandingLoader.Current.WindowTitle,
+            // 主卡片固定展示原版产品名与简介：它是开源出处与版权信息，
+            // 发行方用 branding 换品牌后也不应被覆盖（branding 只影响窗口标题等位置）。
+            // 发行方自己的品牌信息走置顶卡片（AboutCardPlacement.First）。
+            $"{BrandingOptions.DefaultProductName} · {BrandingOptions.DefaultEdition}",
             AppVersion.Display,
-            string.IsNullOrWhiteSpace(BrandingLoader.Current.Tagline)
-                ? "一个以 Git / rsync 为底座的知识工作台，把本地目录、远程仓库和归档节点串成一张可追溯、可对比的知识图谱。开源核心可独立使用，插件接入后提供智能助手与报表能力。"
-                : BrandingLoader.Current.Tagline,
+            "一个以 Git / rsync 为底座的知识工作台，把本地目录、远程仓库和归档节点串成一张可追溯、可对比的知识图谱。开源核心可独立使用，插件接入后提供智能助手与报表能力。",
             "https://github.com/7zthinking/rsiKB",
             footer));
 
@@ -101,7 +102,7 @@ public partial class AboutPanel : UserControl
 
         // ===== 置顶卡片：排在品牌主卡片之前 =====
         foreach (var card in firstCards)
-            panel.Children.Add(SettingsUi.MakeCard(card.Title, card.Version, card.Description, card.LinkUrl));
+            panel.Children.Add(BuildPluginCard(card));
 
         // ===== 开源依赖 =====
         panel.Children.Add(new TextBlock
@@ -112,7 +113,7 @@ public partial class AboutPanel : UserControl
             Margin = new Thickness(0, 8, 0, 8)
         });
         foreach (var dep in dependencyCards)
-            panel.Children.Add(SettingsUi.MakeCard(dep.Title, dep.Version, dep.Description, dep.LinkUrl));
+            panel.Children.Add(BuildPluginCard(dep));
 
         // ===== 插件提供 =====
         if (pluginGroupCards.Count > 0)
@@ -125,10 +126,38 @@ public partial class AboutPanel : UserControl
                 Margin = new Thickness(0, 8, 0, 8)
             });
             foreach (var card in pluginGroupCards)
-                panel.Children.Add(SettingsUi.MakeCard(card.Title, card.Version, card.Description, card.LinkUrl));
+                panel.Children.Add(BuildPluginCard(card));
         }
 
         return panel;
+    }
+
+    /// <summary>
+    /// 渲染一张卡片：声明了 <see cref="AboutCardInfo.ActionLabel"/> + <see cref="AboutCardInfo.Action"/>
+    /// 时在卡片底部加一个动作按钮（样式由宿主统一控制，插件只给文字与回调）。
+    /// </summary>
+    private static FrameworkElement BuildPluginCard(AboutCardInfo card)
+    {
+        if (string.IsNullOrWhiteSpace(card.ActionLabel) || card.Action is null)
+            return SettingsUi.MakeCard(card.Title, card.Version, card.Description, card.LinkUrl);
+
+        var action = card.Action;
+        var button = new Button
+        {
+            Content = card.ActionLabel,
+            Style = (Style)Application.Current.TryFindResource("PrimaryButton")
+                    ?? (Style)Application.Current.TryFindResource("ToolbarButton"),
+            MinWidth = 96,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        button.Click += (_, _) =>
+        {
+            try { action(); }
+            catch (Exception ex) { Services.DiagLog.Exception($"关于卡片动作「{card.ActionLabel}」执行失败", ex); }
+        };
+
+        return SettingsUi.MakeCard(card.Title, card.Version, card.Description, card.LinkUrl, button);
     }
 
     /// <summary>核心开源依赖清单（与 THIRD-PARTY-NOTICES.md 对应，运行时依赖）。</summary>

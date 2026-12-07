@@ -44,10 +44,11 @@ public sealed class ToolbarGroupControl : ContentControl
             if (DataContext is ToolbarGroupVm vm)
             {
                 Title = vm.Title;
+                PreferText = vm.PreferText;
                 SetButtons(vm.Buttons);
             }
         };
-        if (DataContext is ToolbarGroupVm initial) { Title = initial.Title; SetButtons(initial.Buttons); }
+        if (DataContext is ToolbarGroupVm initial) { Title = initial.Title; PreferText = initial.PreferText; SetButtons(initial.Buttons); }
 
         _popup.Child = new Border
         {
@@ -70,6 +71,9 @@ public sealed class ToolbarGroupControl : ContentControl
 
     /// <summary>分组标题（悬停提示与无障碍名称用）。</summary>
     public string Title { get; set; } = string.Empty;
+
+    /// <summary>空间不足降级时优先保留文字（来自 <see cref="ToolbarGroupVm.PreferText"/>）。</summary>
+    public bool PreferText { get; set; }
 
     /// <summary>分组内按钮（按声明顺序）。</summary>
     public IReadOnlyList<ToolbarButtonVm> Buttons => _buttonsVm;
@@ -328,7 +332,7 @@ public sealed class ToolbarGroupControl : ContentControl
         ApplyState();
         UpdateLayout();
 
-        return new ToolbarOverflowPlanner.GroupWidths(full, icons, CollapsedWidth, _buttonsVm.Count);
+        return new ToolbarOverflowPlanner.GroupWidths(full, icons, CollapsedWidth, _buttonsVm.Count, PreferText);
     }
 
     /// <summary>取容器期望宽度（优先 DesiredSize，回退 ActualWidth）。</summary>

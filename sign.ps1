@@ -1,10 +1,12 @@
 ﻿# ============================================================
 #  KBEA batch code signer — INCREMENTAL
 #  Three tiers to avoid re-signing unchanged files:
-#    1. Already has a valid signature  -> skip
-#    2. Content matches signed cache   -> copy cached signed file back (no signtool)
+#    1. Already has a valid signature  -> skip (and backfill the cache if missing)
+#    2. Content key matches cache     -> copy cached signed file back (no signtool)
 #    3. New/changed content            -> signtool sign + store into cache
-#  Cache key = SHA-256 of file CONTENT, stored under artifacts\.sign-cache\.
+#  Cache key = SHA-256 of the PE with the Authenticode signature normalized away
+#  (cert table truncated, CheckSum + security data directory zeroed), so a signed
+#  file and its unsigned original share one key -> the cache survives publish.
 #  Timestamped via DigiCert RFC3161 (fallback servers below).
 #  Run any time the artifacts are rebuilt.
 # ============================================================
@@ -84,12 +86,48 @@ Write-Host "Signer   : thumbprint $THUMB"
 Write-Host "TS hosts : $($TS_SERVERS -join ', ')"
 Write-Host ""
 
-function Get-ContentHash {
+function Get-ContentKey {
+    <#
+      签名无关的内容键：对 PE 做归一化后取 SHA-256。
+      签名只是往 PE 尾部追加证书表并改写 CheckSum / 安全数据目录项，
+      把这三处归一化（截断到 certOff、CheckSum 置零、安全目录项置零）后，
+      「未签名文件」与「它的已签名版本」得到同一个键 —— 缓存才能跨 publish 命中，
+      已签名文件也才能回填进缓存（否则永远算不出签名前的哈希）。
+      无法安全归一化（非 PE / 证书表不在文件末尾）时返回 $null，调用方按不可缓存处理。
+    #>
     param([string]$Path)
     try {
+        $b = [System.IO.File]::ReadAllBytes($Path)
+        if ($b.Length -lt 0x40) { return $null }
+        $pe = [BitConverter]::ToInt32($b, 0x3C)
+        if ($pe -le 0 -or $pe + 24 -ge $b.Length) { return $null }
+        $opt = $pe + 24
+        $magic = [BitConverter]::ToUInt16($b, $opt)
+        if ($magic -ne 0x10b -and $magic -ne 0x20b) { return $null }
+        $ddStart   = if ($magic -eq 0x20b) { $opt + 112 } else { $opt + 96 }
+        $cksumOff  = $opt + 64
+        $secDirOff = $ddStart + 32
+        if ($secDirOff + 8 -gt $b.Length) { return $null }
+
+        $certOff  = [BitConverter]::ToInt32($b, $secDirOff)
+        $certSize = [BitConverter]::ToInt32($b, $secDirOff + 4)
+        if ($certSize -gt 0) {
+            # 证书表必须正好在文件末尾，否则截断会丢数据（单文件 bundle 在证书表之前，安全）
+            if ($certOff -le 0 -or $certOff + $certSize -ne $b.Length) { return $null }
+            $end = $certOff
+        } else {
+            $end = $b.Length
+        }
+
+        $buf = New-Object byte[] $end
+        [Array]::Copy($b, $buf, $end)
+        for ($i = 0; $i -lt 4; $i++) { $buf[$cksumOff + $i] = 0 }
+        for ($i = 0; $i -lt 8; $i++) { $buf[$secDirOff + $i] = 0 }
+
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        $bytes = $sha.ComputeHash([System.IO.File]::ReadAllBytes($Path))
-        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+        try {
+            return ([BitConverter]::ToString($sha.ComputeHash($buf)) -replace '-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
     } catch { return $null }
 }
 
@@ -146,6 +184,7 @@ $files = Get-ChildItem $ARTIFACTS -Recurse -Include *.exe,*.dll |
 $count = $files.Count
 $skipSigned = 0
 $cacheHit   = 0
+$backfilled = 0
 $ok         = 0
 $fail       = 0
 $failedFiles = @()
@@ -156,16 +195,20 @@ for ($i = 0; $i -lt $count; $i++) {
     $f = $files[$i]
     $rel = $f.FullName.Replace("$ARTIFACTS\", '')
 
-    # Tier 1: already signed (e.g. sign ran before without a rebuild)
-    if (Test-SignatureValid $f.FullName) {
+    $key = Get-ContentKey $f.FullName
+    $cachedPath = if ($key) { Join-Path $CACHE_DIR ($key + $f.Extension) } else { $null }
+    $alreadySigned = Test-SignatureValid $f.FullName
+
+    # Tier 1: 已签名 → 跳过；但缓存里没有对应条目时回填（否则下次 publish 覆盖成未签名后必然全量重签）
+    if ($alreadySigned) {
+        if ($cachedPath -and -not (Test-Path $cachedPath)) {
+            try { Copy-Item $f.FullName $cachedPath -Force; $backfilled++ } catch { }
+        }
         $skipSigned++
         continue
     }
 
-    $hash = Get-ContentHash $f.FullName
-    $cachedPath = if ($hash) { Join-Path $CACHE_DIR ($hash + $f.Extension) } else { $null }
-
-    # Tier 2: content identical to a previously signed file -> copy signed copy back
+    # Tier 2: 内容键命中缓存（缓存里存的永远是已签名副本）→ 直接回填，不碰 signtool
     if ($cachedPath -and (Test-Path $cachedPath) -and (Test-SignatureValid $cachedPath)) {
         try {
             Copy-Item $cachedPath $f.FullName -Force
@@ -176,7 +219,7 @@ for ($i = 0; $i -lt $count; $i++) {
         }
     }
 
-    # Tier 3: actually sign with signtool, then cache the signed result
+    # Tier 3: 真正签名，签完按内容键入缓存
     if (Sign-One $f.FullName) {
         if ($cachedPath) {
             try { Copy-Item $f.FullName $cachedPath -Force } catch { }
@@ -206,6 +249,7 @@ Write-Host "=== Done ($([math]::Round($sw.Elapsed.TotalSeconds, 1)) s) ===" -For
 Write-Host "Files        : $count"
 Write-Host "Skipped(signed): $skipSigned"
 Write-Host "Cache hit    : $cacheHit"
+Write-Host "Cache backfill : $backfilled"
 Write-Host "Newly signed : $ok"
 Write-Host "Failed       : $fail"
 

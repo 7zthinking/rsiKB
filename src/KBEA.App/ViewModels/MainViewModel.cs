@@ -171,6 +171,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public ObservableCollection<LocalFolderViewModel> QuickFolders { get; } = [];
     public ObservableCollection<LocalFolderViewModel> RecentFolders { get; } = [];
     public ObservableCollection<RemoteLocationDefinition> RemoteLocations { get; } = [];
+    /// <summary>插件贡献的远程位置（不落盘；点击交还插件自己处理）。</summary>
+    public ObservableCollection<RemoteLocationItem> ContributedRemoteLocations { get; } = [];
     /// <summary>侧栏团队共享树（我创建的团队）：团队 → 有共享的成员（含本机） → 空间。</summary>
     public ObservableCollection<TeamShareTeamNode> MyTeamTree { get; } = [];
     /// <summary>侧栏团队共享树（加入的团队）。</summary>
@@ -519,6 +521,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _pluginHost = new PluginHostService(this);
         _pluginHost.Load();
         Services.PluginBridge.Instance = _pluginHost;
+        // 插件加载完成后补灌一次远程位置：贡献项要等插件注册完才拿得到
+        RefreshRemoteLocations();
         OnPropertyChanged(nameof(PluginSummary));
         // git 插件可能在标签初始化之后才注册完成 → 补一次 Git 状态刷新（避免首启标签漏掉 Git 标记）
         _ = SelectedTab?.RefreshGitStatusAsync();
@@ -662,6 +666,18 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         RemoteLocations.Clear();
         foreach (var location in _configuration.RemoteLocations) RemoteLocations.Add(location);
+
+        // 插件贡献项：宿主启动早期 _pluginHost 尚未创建，此时没有贡献方可问
+        ContributedRemoteLocations.Clear();
+        if (_pluginHost is null) return;
+        foreach (var item in _pluginHost.GetContributedRemoteLocations()) ContributedRemoteLocations.Add(item);
+    }
+
+    /// <summary>用户点击插件贡献的远程位置：交给贡献插件自己打开（不走宿主克隆/缓存流程）。</summary>
+    public void OpenContributedRemoteLocation(RemoteLocationItem? item)
+    {
+        if (item is null) return;
+        _pluginHost?.OpenContributedRemoteLocation(item.Token);
     }
 
     /// <summary>构建「标签管理」页内容（供插件挂到设置窗口）；转发给标签协作者。</summary>
