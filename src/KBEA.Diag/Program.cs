@@ -5,7 +5,39 @@ using Microsoft.Data.Sqlite;
 
 // 诊断工具：排查 .7z 访问与任务失败
 // 用法：KBEA.Diag spaces [空间路径...]  |  KBEA.Diag jobs [任务库路径]  |  KBEA.Diag logo <源png> <输出目录>
+//       KBEA.Diag recluster <空间路径>   （只重算版本簇 + 重建检索投影，不重扫文件、不动语义摘要）
 var mode = args.Length > 0 ? args[0].ToLowerInvariant() : "spaces";
+
+if (mode == "recluster")
+{
+    // 聚类键或折叠规则变更后，需要在既有 catalog 上重算派生数据：
+    // cluster_id / version/* 标签 / related 都是纯派生，重算不会丢语义摘要与人工描述。
+    foreach (var target in args.Skip(1))
+    {
+        Console.WriteLine($"== 重算版本簇: {target}");
+        try
+        {
+            var metadataPath = Path.Combine(target, ".7z");
+            var store = new CatalogStore(metadataPath, target);
+            var entries = store.LoadAll().ToList();
+            foreach (var entry in entries)
+            {
+                entry.ClusterId = null;
+                entry.Tags.RemoveAll(t => t.StartsWith("version/", StringComparison.Ordinal));
+            }
+            var clusters = new VersionClusterer().Cluster(entries,
+                e => e.Properties.TryGetValue("content_fingerprint", out var v) ? v : null);
+            foreach (var entry in entries) store.Save(entry);
+            new KnowledgeSearchService(metadataPath).RebuildIndex();
+            Console.WriteLine($"   OK   条目 {entries.Count}，版本簇 {clusters}，检索投影已重建");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"   FAIL {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+    return;
+}
 
 if (mode == "logo")
 {

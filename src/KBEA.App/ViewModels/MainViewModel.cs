@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -148,7 +149,15 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         KnowledgeSearch.OpenRequested = OpenSearchHit;
         KnowledgeSearch.OpenFolderRequested = OpenSearchHitFolder;
         KnowledgeSearch.IconResolver = ResolveHitIcon;
-        KnowledgeSearch.PreviewLoader = path => _teamShare.LoadPreviewFor(path);
+        // SearchHit.FullPath 存的是空间内相对路径（团队命中才是 kbea-team:// 编码），
+        // 直接丢给预览会 File.Exists 失败 → 预览区只剩占位文案。本地命中必须先拼空间根。
+        KnowledgeSearch.PreviewLoader = path =>
+        {
+            if (TeamHitRef.Decode(path) is not null) return _teamShare.LoadPreviewFor(path);
+            var space = SelectedTab?.WorkspaceSpace;
+            if (space is null || string.IsNullOrWhiteSpace(space.Path)) return (null, "预览不可用。");
+            return _teamShare.LoadPreviewFor(Path.Combine(space.Path, path));
+        };
         // IsSearchView/IsBrowserView 依赖 KnowledgeSearch.IsSearching（跨 ViewModel 计算属性），
         // 必须转发通知，否则 Reset() 退出检索视图时 UI 不会切换
         KnowledgeSearch.PropertyChanged += (_, e) =>
@@ -749,7 +758,11 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         GlobalStatus = $"已定位到 {target}";
     }
 
-    /// <summary>打开检索命中的文件。</summary>
+    /// <summary>打开检索命中的文件：文件用系统默认程序打开，目录才导航进入。</summary>
+    /// <remarks>
+    /// 早期这里调 SelectCatalogFile（= 导航到所在目录 + 选中），和「所在文件夹」完全一样，
+    /// 用户点「打开」却只是跳到文件夹。定位到文件夹是「所在文件夹」按钮的职责。
+    /// </remarks>
     private void OpenSearchHit(KnowledgeSearchService.SearchHit hit)
     {
         // 团队共享命中：取回到内容缓存后用系统默认程序打开（取回逻辑归团队共享协作者）
@@ -763,8 +776,28 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         var space = tab?.WorkspaceSpace;
         if (tab is null || space is null) return;
         var fullPath = Path.Combine(space.Path, hit.RelativePath);
-        if (!File.Exists(fullPath) && !Directory.Exists(fullPath)) return;
-        tab.SelectCatalogFile(fullPath);
+        if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
+        {
+            GlobalStatus = "文件已不存在（可能已被移动或删除）。";
+            return;
+        }
+        if (Directory.Exists(fullPath))
+        {
+            // 命中本身是目录：没有可打开的内容，只能导航进入
+            tab.Navigate(fullPath);
+        }
+        else
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(fullPath) { UseShellExecute = true });
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or UnauthorizedAccessException)
+            {
+                GlobalStatus = $"无法打开文件：{ex.Message}";
+                return;
+            }
+        }
         KnowledgeSearch.IsSearching = false;
         OnPropertyChanged(nameof(IsSearchView));
         OnPropertyChanged(nameof(IsBrowserView));

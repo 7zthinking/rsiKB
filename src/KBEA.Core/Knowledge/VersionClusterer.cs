@@ -40,14 +40,17 @@ public sealed class VersionClusterer
     {
         if (entries.Count == 0) return 0;
 
-        // 第一步：按"归一化文件名 + 文档族"分组
+        // 第一步：按"归一化文件名 + 文档族 + 所在目录"分组
+        // 目录必须参与分组：不同目录下的同名文件是不同实体（例如「揭阳市\全市\04_全市_….html」
+        // 与「韶关市\全市\04_全市_….html」），不是版本关系。早期只按文件名分组会把它们并成一簇，
+        // 检索折叠时按 mtime 选代表，于是命中揭阳却展示韶关的文件。
         var groups = new Dictionary<string, List<CatalogEntry>>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
             if (entry.Paths.Count == 0) continue;
             var name = Path.GetFileName(entry.PrimaryPath);
             if (string.IsNullOrWhiteSpace(name)) continue;
-            var key = BuildGroupKey(name, entry.Format);
+            var key = BuildGroupKey(name, entry.Format, Path.GetDirectoryName(entry.PrimaryPath));
             if (key.Length == 0) continue;
             if (!groups.TryGetValue(key, out var list))
             {
@@ -91,14 +94,26 @@ public sealed class VersionClusterer
         return clusterCount;
     }
 
-    /// <summary>生成归一化分组键：归一文件名 + 文档族。</summary>
-    public static string BuildGroupKey(string fileName, string format)
+    /// <summary>
+    /// 生成归一化分组键：归一文件名 + 文档族 + 所在目录。
+    /// 目录缺省时退化为旧行为（只有文件名 + 文档族），保证既有调用方不受影响。
+    /// </summary>
+    public static string BuildGroupKey(string fileName, string format, string? directory = null)
     {
         var family = DocumentFamily.TryGetValue(format, out var f) ? f : format;
         var stem = Path.GetFileNameWithoutExtension(fileName);
         var normalized = NormalizeName(stem);
         if (normalized.Length == 0) return string.Empty;
-        return $"{family}::{normalized}";
+        var folder = NormalizeDirectory(directory);
+        return folder.Length == 0 ? $"{family}::{normalized}" : $"{family}::{normalized}@{folder}";
+    }
+
+    /// <summary>目录归一化：统一分隔符、去首尾空白，供分组键与簇 id 使用。</summary>
+    public static string NormalizeDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory)) return string.Empty;
+        var text = directory.Replace('\\', '/').Trim().Trim('/');
+        return text;
     }
 
     /// <summary>文件名归一化：剥离版本噪声、数字后缀、空白与标点。</summary>
@@ -126,7 +141,10 @@ public sealed class VersionClusterer
         return builder.ToString().Trim().ToLowerInvariant();
     }
 
-    /// <summary>计算簇 id：取最早成员的归一化名 + 最早日期月，保证同簇稳定。</summary>
+    /// <summary>
+    /// 计算簇 id：取最早成员的归一化名 + 最早日期月 + 目录签名，保证同簇稳定且跨目录不撞 id。
+    /// 目录签名用稳定哈希（不同目录的同名同月簇会得到不同 id）。
+    /// </summary>
     private static string BuildClusterId(List<CatalogEntry> group)
     {
         var earliest = group.OrderBy(e => e.Mtime).First();
@@ -134,7 +152,24 @@ public sealed class VersionClusterer
         if (name.Length == 0) name = "cluster";
         if (name.Length > 32) name = name[..32];
         var stamp = earliest.Mtime.ToString("yyyyMM", CultureInfo.InvariantCulture);
-        return $"c-{stamp}-{name}";
+        var folder = NormalizeDirectory(Path.GetDirectoryName(earliest.PrimaryPath));
+        var signature = folder.Length == 0 ? string.Empty : "-" + StableFolderHash(folder);
+        return $"c-{stamp}-{name}{signature}";
+    }
+
+    /// <summary>目录的稳定短哈希（FNV-1a 32 位，8 位十六进制）。</summary>
+    private static string StableFolderHash(string folder)
+    {
+        unchecked
+        {
+            uint hash = 2166136261;
+            foreach (var c in folder)
+            {
+                hash ^= c;
+                hash *= 16777619;
+            }
+            return hash.ToString("x8", CultureInfo.InvariantCulture);
+        }
     }
 
     /// <summary>簇内容指纹中心（SimHash 多数投票）。</summary>

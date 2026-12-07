@@ -844,9 +844,9 @@
                                                     <Trigger Property="IsMouseOver" Value="True">
                                                         <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
                                                     </Trigger>
+                                                    <!-- 选中只换背景，不加描边：点击后的边框是纯视觉噪音（右侧详情已表明选中项） -->
                                                     <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
                                                         <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
-                                                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
