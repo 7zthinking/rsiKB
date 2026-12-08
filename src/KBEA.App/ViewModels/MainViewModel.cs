@@ -417,6 +417,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         KnowledgeSearch.Apply(outcome);
         KnowledgeSearch.IsSearching = true;
+        // 助手检索同样是「检索结果」位置：地址栏切到 search:// 并入历史，后退才能回到之前的目录
+        SelectedTab?.EnterSearchLocation(Assistant.LastQuery ?? string.Empty, SelectedTab?.WorkspaceSpace?.Name);
         IsCatalogView = false;
         OnPropertyChanged(nameof(IsSearchView));
         OnPropertyChanged(nameof(IsBrowserView));
@@ -612,7 +614,10 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public void RebuildTree() => _tree.RebuildTree();
 
     /// <summary>在当前空间执行语义检索：规则解析分面 → 过滤 → 稀疏排序 → 版本簇展开。</summary>
-    private async Task RunKnowledgeSearchAsync()
+    private async Task RunKnowledgeSearchAsync() => await RunKnowledgeSearchAsync(recordHistory: true);
+
+    /// <summary>执行语义检索；<paramref name="recordHistory"/> 为 false 表示历史恢复重放（位置已由标签入栈）。</summary>
+    private async Task RunKnowledgeSearchAsync(bool recordHistory)
     {
         var tab = SelectedTab;
         if (tab is null) return;
@@ -651,7 +656,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             _teamShare.MergeTeamHits(query);
             KnowledgeSearch.IsSearching = true;
             // 地址栏切到 search:// 协议并入历史（后退可回到检索结果）
-            tab.EnterSearchLocation(query, space.Name);
+            tab.EnterSearchLocation(query, space.Name, recordHistory);
             IsCatalogView = false;
             OnPropertyChanged(nameof(IsSearchView));
             OnPropertyChanged(nameof(IsBrowserView));
@@ -758,6 +763,21 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     }
 
     /// <summary>
+    /// 标签请求收起检索结果视图（历史/地址栏回到浏览位置）。
+    /// 只清视图，不动历史栈——历史已由标签维护，这里再调 ExitSearchLocation 会重复入栈。
+    /// </summary>
+    private void OnSearchViewExitRequested(object? sender, EventArgs e)
+    {
+        if (sender is MountTabViewModel tab && !ReferenceEquals(SelectedTab, tab)) return;
+        if (!KnowledgeSearch.IsSearching) return;
+        KnowledgeSearch.Reset();
+        OnPropertyChanged(nameof(IsSearchView));
+        OnPropertyChanged(nameof(IsBrowserView));
+        OnPropertyChanged(nameof(IsBrowserChromeVisible));
+        GlobalStatus = "已返回文件夹浏览。";
+    }
+
+    /// <summary>
     /// 处理标签自身无法解析的位置：检索结果（重新检索）、跨空间知识库（切空间）、团队空间（提示）。
     /// 历史栈在标签侧，这里只负责把位置变成实际视图。
     /// </summary>
@@ -769,7 +789,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         {
             case KBEA.Core.Models.NavLocationKind.Search:
                 KnowledgeSearch.Query = location.Path;
-                await RunKnowledgeSearchAsync();
+                await RunKnowledgeSearchAsync(recordHistory: false);
                 break;
 
             case KBEA.Core.Models.NavLocationKind.KnowledgeBase:
@@ -899,6 +919,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         tab.GitStatusChanged += (_, _) => { if (SelectedTab == tab) RefreshCommands(); };
         // 地址栏/历史里的跨类型位置（检索结果、跨空间、团队空间）由宿主处理
         tab.HostNavigationRequested += OnHostNavigationRequested;
+        // 历史/地址栏回到浏览位置 → 收起检索结果面板（否则地址变了、视图还盖着检索结果）
+        tab.SearchViewExitRequested += OnSearchViewExitRequested;
         // 标签/颜色标记回填完成 → 颜色按钮面跟随当前选中文件
         tab.TagsChanged += (_, _) => { if (SelectedTab == tab) _tags.UpdateTagColorMarker(); };        tab.PropertyChanged += (_, e) =>
         {

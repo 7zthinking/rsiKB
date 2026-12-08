@@ -49,8 +49,14 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
         _ => scheme,
     };
 
-    /// <summary>地址栏左侧 chip 文本：协议 + 中文标签。</summary>
-    public string ChipText => $"{Scheme}:// {LabelOf(Scheme)}";
+    /// <summary>
+    /// 地址栏左侧 chip 文本：只放说明文字（「知识库」「本地文件」…），不带协议名。
+    /// 协议在点击进入编辑态时由 <see cref="ToAddress"/> 还原到地址文本里。
+    /// </summary>
+    public string ChipText => LabelOf(Scheme);
+
+    /// <summary>协议前缀长度（<c>scheme://</c>）：进入编辑态时默认选中它后面的部分。</summary>
+    public int SchemePrefixLength => Scheme.Length + 3;
 
     /// <summary>地址栏右侧可编辑文本（协议已由 chip 承载，这里只放内容）。</summary>
     public string EditableText => Kind switch

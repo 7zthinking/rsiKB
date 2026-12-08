@@ -77,13 +77,23 @@ public class NavLocationTests
     }
 
     [Fact]
-    public void ChipText_TranslatesSchemeIntoLabel()
+    public void ChipText_ShowsLabelOnlyWithoutSchemeName()
     {
-        Assert.Equal("kbea:// 知识库", NavLocation.KnowledgeBase("s", "p").ChipText);
-        Assert.Equal("file:// 本地文件", NavLocation.LocalFile(@"C:\").ChipText);
-        Assert.Equal("search:// 检索结果", NavLocation.Search("q", null).ChipText);
-        Assert.Equal("team:// 团队空间", NavLocation.Team("t", "s").ChipText);
-        Assert.Equal("catalog:// 编目", NavLocation.Catalog("d").ChipText);
+        // 显示态只放说明文字，协议名在进入编辑态时才回到地址文本里
+        Assert.Equal("知识库", NavLocation.KnowledgeBase("s", "p").ChipText);
+        Assert.Equal("本地文件", NavLocation.LocalFile(@"C:\").ChipText);
+        Assert.Equal("检索结果", NavLocation.Search("q", null).ChipText);
+        Assert.Equal("团队空间", NavLocation.Team("t", "s").ChipText);
+        Assert.Equal("编目", NavLocation.Catalog("d").ChipText);
+    }
+
+    [Fact]
+    public void SchemePrefixLength_CoversSchemeAndSeparator()
+    {
+        // 编辑态默认选中协议后面的部分：起点就是 scheme:// 之后
+        Assert.Equal("kbea://".Length, NavLocation.KnowledgeBase("s", "p").SchemePrefixLength);
+        Assert.Equal("file://".Length, NavLocation.LocalFile(@"C:\").SchemePrefixLength);
+        Assert.Equal("search://".Length, NavLocation.Search("q", null).SchemePrefixLength);
     }
 
     [Fact]

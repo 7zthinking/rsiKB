@@ -188,6 +188,9 @@ public sealed partial class AssistantViewModel : ObservableObject
     /// <summary>对话记录：只保留一条会话（不做多会话）。</summary>
     public ObservableCollection<AssistantMessage> Messages { get; } = [];
 
+    /// <summary>最近一次提问（宿主把助手命中落成 search:// 地址时用）。</summary>
+    public string? LastQuery { get; private set; }
+
     public bool HasMessages => Messages.Count > 0;
 
     public RelayCommand OpenSearchCommand { get; }
@@ -223,6 +226,7 @@ public sealed partial class AssistantViewModel : ObservableObject
 
         Messages.Add(new AssistantMessage("user", question));
         OnPropertyChanged(nameof(HasMessages));
+        LastQuery = question;
         InputText = string.Empty;
         IsBusy = true;
         StatusText = "正在检索知识库…";

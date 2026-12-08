@@ -436,8 +436,9 @@
                                 <Image x:Name="IconRefresh" Source="{toolbar:ToolbarIconSource Image=Refresh}" Width="16" Height="16" />
                             </Button>
                         </StackPanel>
-                        <!-- 地址栏：左侧把协议转译成标签（kbea:// / file:/// / search:// / team:// / catalog://），
-                             右侧是可编辑内容；浏览态与检索结果态共用同一个控件，历史因此可以跨类型前进/后退 -->
+                        <!-- 地址栏：显示态 = 左侧协议说明小标签（只放说明文字，不带协议名）+ 右侧路径；
+                             点击进入编辑态后小标签隐藏，地址展开成带协议的完整地址（默认选中协议后面的部分）。
+                             浏览态与检索结果态共用同一个控件，历史因此可以跨类型前进/后退 -->
                         <Border Grid.Column="1" Height="30" Margin="4,0" VerticalAlignment="Center"
                                 Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1" CornerRadius="6">
@@ -446,16 +447,20 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Border Grid.Column="0" Margin="4,3,0,3" Padding="7,0" CornerRadius="4"
+                                <Border Grid.Column="0" Margin="4,3,0,3" Padding="7,0" CornerRadius="4" Cursor="Hand"
                                         Background="{DynamicResource HoverBrush}" VerticalAlignment="Center"
-                                        ToolTip="{Binding SelectedTab.AddressSchemeTooltip}">
+                                        MouseLeftButtonUp="AddressChip_Click"
+                                        ToolTip="{Binding SelectedTab.AddressSchemeTooltip}"
+                                        Visibility="{Binding SelectedTab.IsAddressNotEditing, Converter={StaticResource BoolToVisibility}}">
                                     <TextBlock Text="{Binding SelectedTab.AddressSchemeLabel}" FontSize="11"
                                                Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBox Grid.Column="1" Text="{Binding SelectedTab.AddressText, UpdateSourceTrigger=PropertyChanged}"
-                                         KeyDown="Address_KeyDown" Margin="6,0,4,0" VerticalAlignment="Center"
+                                <TextBox x:Name="AddressBox" Grid.Column="1" Text="{Binding SelectedTab.AddressText, UpdateSourceTrigger=PropertyChanged}"
+                                         KeyDown="Address_KeyDown" GotKeyboardFocus="Address_GotFocus" LostKeyboardFocus="Address_LostFocus"
+                                         PreviewMouseLeftButtonDown="Address_PreviewMouseDown"
+                                         Margin="6,0,4,0" VerticalAlignment="Center"
                                          BorderThickness="0" Background="Transparent" Padding="0"
-                                         ToolTip="可输入路径或协议地址（kbea://空间名/路径、file:///C:/目录、search://查询），回车跳转" />
+                                         ToolTip="点击展开完整协议地址；不带协议时按本地路径处理。回车跳转（kbea://空间名/路径、file:///C:/目录、search://查询）" />
                             </Grid>
                         </Border>
                         <Grid Grid.Column="2" Height="30" Margin="4,0" VerticalAlignment="Center">
@@ -1054,7 +1059,9 @@
                         </Border>
 
                         <!-- 圆钮：点击展开知识库搜索对话气泡（静默提醒随即暂停） -->
-                        <controls:Thumb x:Name="AssistantButton" DragDelta="AssistantThumb_DragDelta" ToolTip="知识助手：点击搜索知识库（可拖动）">
+                        <controls:Thumb x:Name="AssistantButton" DragDelta="AssistantThumb_DragDelta"
+                                        AutomationProperties.Name="知识助手"
+                                        ToolTip="知识助手：点击打开知识库搜索（可拖动）">
                             <controls:Thumb.Template>
                                 <ControlTemplate TargetType="controls:Thumb">
                                     <Border Width="54" Height="54" CornerRadius="27" Background="{DynamicResource AccentBrush}" Cursor="Hand">
@@ -1071,11 +1078,12 @@
                                     BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                                 <Grid>
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="✦ 知识库搜索" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                        <Button HorizontalAlignment="Right" Content="×" Margin="8,0,0,0" Background="Transparent" BorderThickness="0"
+                                        <Button Grid.Column="1" Content="×" Padding="6,0" Background="Transparent" BorderThickness="0"
                                                 Command="{Binding Assistant.CloseCommand}" AutomationProperties.Name="关闭助手" />
-                                    </StackPanel>
+                                    </Grid>
 
                                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                         <StackPanel>

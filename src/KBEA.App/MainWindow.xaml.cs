@@ -34,8 +34,10 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
-        // 圆钮点击：展开知识库搜索对话气泡（静默提醒随即暂停）；收起由 Popup.Closed → Assistant.Close() 处理
-        AssistantHost.MouseLeftButtonUp += (_, _) => viewModel.Assistant.OpenSearch();
+        // 圆钮点击 = 展开知识库搜索对话气泡（静默提醒随即暂停）；收起由 Popup.Closed → Assistant.Close() 处理。
+        // Thumb 按下时会自己捕获鼠标并把事件标记为已处理，所以必须用 AddHandler(handledEventsToo: true) 才收得到抬起事件。
+        AssistantButton.AddHandler(UIElement.MouseLeftButtonDownEvent, new MouseButtonEventHandler(AssistantThumb_MouseDown), true);
+        AssistantButton.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler(AssistantThumb_MouseUp), true);
         WindowChromeService.Attach(this);
         // 最小宽度 = 屏幕 1/3
         MinWidth = SystemParameters.PrimaryScreenWidth / 3.0;
@@ -842,9 +844,62 @@ public partial class MainWindow : Window
 
     private void Address_KeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape)
+        {
+            // 取消编辑：地址栏收回到显示态
+            ViewModel.SelectedTab?.EndAddressEdit();
+            Keyboard.ClearFocus();
+            e.Handled = true;
+            return;
+        }
         if (e.Key != Key.Enter) return;
         ViewModel.SelectedTab?.NavigateAddressCommand.Execute(null);
         e.Handled = true;
+    }
+
+    /// <summary>点击地址栏（未编辑时）：展开完整协议地址，并默认选中协议后面的部分。</summary>
+    private void Address_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        var tab = ViewModel.SelectedTab;
+        if (tab is null || tab.IsAddressEditing) return;
+        e.Handled = true;
+        box.Focus();
+        EnterAddressEdit(box, tab);
+    }
+
+    /// <summary>键盘聚焦（Tab 键等）：同样进入编辑态。</summary>
+    private void Address_GotFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        var tab = ViewModel.SelectedTab;
+        if (tab is null || tab.IsAddressEditing) return;
+        EnterAddressEdit(box, tab);
+    }
+
+    /// <summary>失焦：协议名收回小标签，地址栏只留路径。</summary>
+    private void Address_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
+        => ViewModel.SelectedTab?.EndAddressEdit();
+
+    /// <summary>点协议小标签 = 进入编辑态（与点地址文本同效）。</summary>
+    private void AddressChip_Click(object sender, MouseButtonEventArgs e)
+    {
+        var tab = ViewModel.SelectedTab;
+        if (tab is null) return;
+        e.Handled = true;
+        AddressBox.Focus();
+        EnterAddressEdit(AddressBox, tab);
+    }
+
+    private static void EnterAddressEdit(TextBox box, MountTabViewModel tab)
+    {
+        tab.BeginAddressEdit();
+        // 文本经绑定回写后再选区：协议前缀之后全选，方便直接改路径
+        box.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var start = Math.Min(tab.AddressEditSelectionStart, box.Text.Length);
+            box.Select(start, box.Text.Length - start);
+        }), System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void KnowledgeSearch_KeyDown(object sender, KeyEventArgs e)
@@ -864,6 +919,25 @@ public partial class MainWindow : Window
     {
         if (e.OriginalSource is DependencyObject source && FindParent<DataGridRow>(source) is not null)
             ViewModel.OpenCatalogResultCommand.Execute(null);
+    }
+
+    private Point _assistantDownPoint;
+    private bool _assistantOpenAtDown;
+
+    private void AssistantThumb_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        _assistantDownPoint = e.GetPosition(this);
+        _assistantOpenAtDown = ViewModel.Assistant.IsOpen;
+    }
+
+    /// <summary>圆钮抬起：位移很小才算点击（拖动只移动位置）；已展开时再点一次 = 收起。</summary>
+    private void AssistantThumb_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        var delta = e.GetPosition(this) - _assistantDownPoint;
+        if (Math.Abs(delta.X) > 4 || Math.Abs(delta.Y) > 4) return;
+        e.Handled = true;
+        if (_assistantOpenAtDown) ViewModel.Assistant.Close();
+        else ViewModel.Assistant.OpenSearch();
     }
 
     private void AssistantThumb_DragDelta(object sender, DragDeltaEventArgs e)
