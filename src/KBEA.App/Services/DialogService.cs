@@ -42,7 +42,7 @@ public sealed class DialogService : IDialogService
 
     public bool ShowSettings(AppConfiguration configuration)
     {
-        var dialog = new SettingsWindow(configuration, PluginBridge.GetSettingsPages(), () => PluginBridge.Instance?.SavePluginSettings()) { Owner = Application.Current.MainWindow };
+        var dialog = new SettingsWindow(configuration, PluginBridge.GetSettingsPages(), () => PluginBridge.Instance?.SavePluginSettings(), PluginBridge.GetLlmFeatures(), PluginBridge.Assistant) { Owner = Application.Current.MainWindow };
         return dialog.ShowDialog() == true;
     }
 

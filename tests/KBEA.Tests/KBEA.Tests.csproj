@@ -51,6 +51,15 @@
     <!-- GitHub star 计数（App 层，纯 BCL 依赖）：解析与缓存逻辑单测 -->
     <Compile Include="..\..\src\KBEA.App\Services\GitHubStarService.cs"
              Link="About\%(Filename)%(Extension)" />
+    <!-- DiagLog：GitHubStarService 的兜底 catch 会写诊断日志，纯 BCL（File/Environment），一并编入 -->
+    <Compile Include="..\..\src\KBEA.App\Services\DiagLog.cs"
+             Link="About\%(Filename)%(Extension)" />
+    <!-- 助手搜索服务（App 层纯逻辑，跨库统一检索） -->
+    <Compile Include="..\..\src\KBEA.App\Services\AssistantSearchService.cs"
+             Link="Assistant\%(Filename)%(Extension)" />
+    <!-- 预览面板段落：护栏 / 布局 / 配置加载（App 层纯逻辑，无 WPF 依赖） -->
+    <Compile Include="..\..\src\KBEA.App\Views\Preview\PreviewContentGuard.cs;..\..\src\KBEA.App\Views\Preview\PreviewLayout.cs;..\..\src\KBEA.App\Views\Preview\PreviewLayoutLoader.cs"
+             Link="Preview\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -28,12 +28,14 @@ public partial class MainWindow : Window
     private bool _autoSidebarCollapsed;
     private bool _syncingSidebarSelection;
     private TreeViewItem? _selectedLocalTreeItem;
+    private Views.Preview.PreviewLayoutOptions? _previewLayout;
 
     public MainWindow(MainViewModel viewModel)
     {
         InitializeComponent();
         DataContext = viewModel;
-        AssistantHost.MouseLeftButtonUp += (_, _) => viewModel.IsAssistantOpen = !viewModel.IsAssistantOpen;
+        // 圆钮点击：展开知识库搜索对话气泡（静默提醒随即暂停）；收起由 Popup.Closed → Assistant.Close() 处理
+        AssistantHost.MouseLeftButtonUp += (_, _) => viewModel.Assistant.OpenSearch();
         WindowChromeService.Attach(this);
         // 最小宽度 = 屏幕 1/3
         MinWidth = SystemParameters.PrimaryScreenWidth / 3.0;
@@ -41,13 +43,13 @@ public partial class MainWindow : Window
         MainTabs.SizeChanged += (_, _) => UpdateTabWidths();
         ViewModel.Tabs.CollectionChanged += (_, _) => UpdateTabWidths();
         // 刷新后恢复 DataGrid 多选（行对象被整体替换，勾选状态只能由视图层重新施加）
-        foreach (var tab in ViewModel.Tabs) tab.SelectionRestoreRequested += Tab_SelectionRestoreRequested;
+        foreach (var tab in ViewModel.Tabs) SubscribeTab(tab);
         ViewModel.Tabs.CollectionChanged += (_, e) =>
         {
             if (e.OldItems is not null)
-                foreach (MountTabViewModel tab in e.OldItems) tab.SelectionRestoreRequested -= Tab_SelectionRestoreRequested;
+                foreach (MountTabViewModel tab in e.OldItems) UnsubscribeTab(tab);
             if (e.NewItems is not null)
-                foreach (MountTabViewModel tab in e.NewItems) tab.SelectionRestoreRequested += Tab_SelectionRestoreRequested;
+                foreach (MountTabViewModel tab in e.NewItems) SubscribeTab(tab);
         };
         Loaded += (_, _) => UpdateTabWidths();
         ViewModel.PropertyChanged += ViewModel_PropertyChanged;
@@ -98,6 +100,82 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// 预览面板段落区重建：内置段落（XAML 里的四块）+ 插件段落（渲染器生成）统一过
+    /// <see cref="Views.Preview.PreviewLayout"/> 排序与隐藏，基本信息固定第一。
+    /// 用户顺序配置来自 %APPDATA%\KBEA\preview.json。
+    /// </summary>
+    private void RebuildPreviewSections(object? sender, EventArgs e)
+    {
+        if (sender is not MountTabViewModel tab || !ReferenceEquals(ViewModel.SelectedTab, tab)) return;
+        if (PreviewSectionHost is null) return;
+
+        // 先清掉上一次插入的插件段落（内置段落是 XAML 常驻子元素，不能动）
+        foreach (var child in PreviewSectionHost.Children.OfType<FrameworkElement>()
+                     .Where(Views.Preview.PreviewSectionPanel.GetIsPluginSection).ToList())
+            PreviewSectionHost.Children.Remove(child);
+
+        var candidates = new List<Views.Preview.PreviewSectionCandidate>
+        {
+            BuiltIn(Views.Preview.PreviewLayout.BasicSectionId, "基本信息"),
+            BuiltIn(Views.Preview.PreviewLayout.WikiSectionId, "WIKI 信息"),
+            BuiltIn(Views.Preview.PreviewLayout.FieldsSectionId, "插件字段"),
+            BuiltIn(Views.Preview.PreviewLayout.ContentSectionId, "预览"),
+        };
+        candidates.AddRange(tab.PluginPreviewSections);
+
+        var warnings = new List<string>();
+        var plan = Views.Preview.PreviewLayout.Plan(candidates, _previewLayout ??= Views.Preview.PreviewLayoutLoader.Load(), warnings);
+        foreach (var warning in warnings) Services.DiagLog.Write($"预览段落布局：{warning}");
+
+        var builtInById = PreviewSectionHost.Children.OfType<FrameworkElement>()
+            .Where(child => !Views.Preview.PreviewSectionPanel.GetIsPluginSection(child))
+            .GroupBy(Views.Preview.PreviewSectionPanel.GetSectionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var planned in plan)
+        {
+            if (planned.IsBuiltIn)
+            {
+                if (!builtInById.TryGetValue(planned.SectionId, out var element)) continue;
+                Views.Preview.PreviewSectionPanel.SetOrder(element, planned.Order);
+                element.Visibility = Visibility.Visible;
+                continue;
+            }
+
+            var rendered = Views.Preview.PreviewSectionRenderer.Render(planned);
+            Views.Preview.PreviewSectionPanel.SetSectionId(rendered, planned.SectionId);
+            Views.Preview.PreviewSectionPanel.SetOrder(rendered, planned.Order);
+            Views.Preview.PreviewSectionPanel.SetIsPluginSection(rendered, true);
+            PreviewSectionHost.Children.Add(rendered);
+        }
+
+        // 布局结果里没有的内置段落（被配置隐藏）→ 收起
+        var plannedIds = plan.Select(p => p.SectionId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in builtInById)
+            if (!plannedIds.Contains(pair.Key)) pair.Value.Visibility = Visibility.Collapsed;
+    }
+
+    private static Views.Preview.PreviewSectionCandidate BuiltIn(string sectionId, string title) =>
+        new(new KBEA.Core.Plugins.PreviewSectionInfo
+        {
+            SectionId = sectionId,
+            Title = title,
+            Order = Views.Preview.PreviewLayout.DefaultOrderOf(sectionId),
+        }, sectionId, null, IsBuiltIn: true);
+
+    private void SubscribeTab(MountTabViewModel tab)
+    {
+        tab.SelectionRestoreRequested += Tab_SelectionRestoreRequested;
+        tab.PreviewSectionsChanged += RebuildPreviewSections;
+    }
+
+    private void UnsubscribeTab(MountTabViewModel tab)
+    {
+        tab.SelectionRestoreRequested -= Tab_SelectionRestoreRequested;
+        tab.PreviewSectionsChanged -= RebuildPreviewSections;
+    }
+
     /// <summary>侧栏切换时，清空 WorkspaceTree 的视觉选中高亮。</summary>
     private void ViewModel_PropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -133,6 +211,14 @@ public partial class MainWindow : Window
         {
             // 知识库专属工具组（WIKI/标签）显隐变化 → 重排工具栏溢出布局
             Dispatcher.BeginInvoke(new Action(UpdateToolbarOverflow), System.Windows.Threading.DispatcherPriority.Background);
+        }
+        else if (e.PropertyName == nameof(MainViewModel.SelectedTab))
+        {
+            // 切换标签页：预览面板段落区要按新标签页的插件段落重建
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (ViewModel.SelectedTab is { } tab) RebuildPreviewSections(tab, EventArgs.Empty);
+            }), System.Windows.Threading.DispatcherPriority.Background);
         }
     }
 
@@ -787,6 +873,17 @@ public partial class MainWindow : Window
             Math.Clamp(margin.Right - e.HorizontalChange, 8, Math.Max(8, ActualWidth - 400)),
             Math.Clamp(margin.Bottom - e.VerticalChange, 38, Math.Max(38, ActualHeight - 160)));
     }
+
+    /// <summary>助手输入框回车 = 发送。</summary>
+    private void Assistant_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        if (ViewModel.Assistant.SendCommand.CanExecute(null)) ViewModel.Assistant.SendCommand.Execute(null);
+    }
+
+    /// <summary>对话气泡被收起（点别处 / Esc）→ 回到静默提醒模式。</summary>
+    private void AssistantPopup_Closed(object? sender, EventArgs e) => ViewModel.Assistant.Close();
 
     private static T? FindParent<T>(DependencyObject child) where T : DependencyObject
     {

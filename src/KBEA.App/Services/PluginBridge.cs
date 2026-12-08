@@ -27,6 +27,21 @@ public static class PluginBridge
 
     /// <summary>插件「关于我们」卡片集合（SettingsWindow 打开时用；带插件 id 与目录上下文）。</summary>
     public static IReadOnlyList<HostedAboutCard> GetAboutCards() => Instance?.GetAboutCards() ?? [];
+
+    /// <summary>需要 LLM 的功能集合（宿主内置 + 插件声明；模型配置 → 功能指定 用）。</summary>
+    public static IReadOnlyList<LlmFeatureInfo> GetLlmFeatures() =>
+        Instance?.GetLlmFeatures() ?? PluginHostService.BuiltInLlmFeatures;
+
+    /// <summary>预览面板插件段落候选（已过护栏；排序由 PreviewLayout 负责）。</summary>
+    public static IReadOnlyList<Views.Preview.PreviewSectionCandidate> GetPreviewSectionCandidates(string filePath) =>
+        Instance?.GetPreviewSectionCandidates(filePath) ?? [];
+
+    /// <summary>助手静默提醒推送源（已过护栏；频率与静音由 AssistantViewModel 负责）。</summary>
+    public static IReadOnlyList<AssistantNotification> GetAssistantNotifications() =>
+        Instance?.GetAssistantNotifications() ?? [];
+
+    /// <summary>当前助手视图模型（设置 → 助手 面板用；未创建时为 null）。</summary>
+    public static ViewModels.AssistantViewModel? Assistant { get; set; }
 }
 
 /// <summary>

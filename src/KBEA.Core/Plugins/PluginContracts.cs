@@ -949,6 +949,192 @@ public sealed record AboutSpacer(double Height = 8) : AboutElement;
 public sealed record AboutDivider : AboutElement;
 
 /// <summary>
+/// 需要 LLM 的功能声明：宿主在 设置 → 模型配置 → 功能指定 里列出，
+/// 用户为每个功能挑选「模型连接」中配好的模型；未指定则回落默认模型。
+/// </summary>
+public sealed record LlmFeatureInfo
+{
+    /// <summary>功能稳定标识（配置 <c>FeatureModels</c> 的键），建议 <c>插件id.功能名</c>。</summary>
+    public required string FeatureId { get; init; }
+
+    /// <summary>显示名。</summary>
+    public required string Title { get; init; }
+
+    /// <summary>一行说明（可空）。</summary>
+    public string Description { get; init; } = string.Empty;
+}
+
+/// <summary>
+/// LLM 功能贡献：插件声明自己哪些功能需要调用大模型。
+/// GetLlmFeatures 在设置窗口打开时（UI 线程）调用一次；返回空列表表示本次不声明。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"llmfeature"</c>。
+/// </summary>
+public interface ILlmFeatureContribution
+{
+    IReadOnlyList<LlmFeatureInfo> GetLlmFeatures();
+}
+
+// ==================== 右下角助手（v0.8） ====================
+
+/// <summary>静默提醒气泡的类型。</summary>
+public enum AssistantNotificationKind
+{
+    /// <summary>操作提醒：与当前浏览位置/选中文件相关的提示。</summary>
+    Tip = 0,
+
+    /// <summary>推广类：插件自带的宣传/引导文案（宿主强制标注来源并受频率上限约束）。</summary>
+    Promotion = 1,
+}
+
+/// <summary>
+/// 助手静默提醒：插件声明的一条可轮播气泡。
+/// <para>
+/// 宿主负责频率上限、来源标注与开关；插件只声明内容与触发条件。
+/// </para>
+/// </summary>
+public sealed record AssistantNotification
+{
+    /// <summary>稳定标识（配置里按此静音）。</summary>
+    public required string Id { get; init; }
+
+    /// <summary>气泡标题。</summary>
+    public required string Title { get; init; }
+
+    /// <summary>气泡正文（最多 200 字符，超长宿主截断）。</summary>
+    public required string Body { get; init; }
+
+    /// <summary>类型：操作提醒 / 推广。</summary>
+    public AssistantNotificationKind Kind { get; init; } = AssistantNotificationKind.Tip;
+
+    /// <summary>期望的推送间隔（秒）；宿主按 <c>MinIntervalSeconds</c> 下限钳制。</summary>
+    public int IntervalSeconds { get; init; } = 300;
+
+    /// <summary>只在当前浏览路径以该前缀开头时推送（可空 = 不限）。</summary>
+    public string? ContextPrefix { get; init; }
+
+    /// <summary>只在选中文件扩展名匹配时推送（可空 = 不限；如 ".pptx"）。</summary>
+    public string? ContextExtension { get; init; }
+
+    /// <summary>气泡上的可选动作按钮文字（可空）。</summary>
+    public string? ActionLabel { get; init; }
+
+    /// <summary>动作回调（UI 线程调用；异常被宿主隔离）。</summary>
+    public Action? Action { get; init; }
+}
+
+/// <summary>
+/// 助手静默提醒贡献：插件声明自己会推送哪些气泡。
+/// GetNotifications 在助手轮播时（UI 线程）调用；返回空列表表示本次不推送。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"assistantnotification"</c>。
+/// </summary>
+public interface IAssistantNotificationContribution
+{
+    IReadOnlyList<AssistantNotification> GetNotifications();
+}
+
+// ==================== 预览面板段落扩展（v0.8） ====================
+
+/// <summary>
+/// 预览面板段落：插件在选中文件时插入一段带外壳的内容（与内置「WIKI 信息」「插件字段」同一种卡片样式）。
+/// 内容用<strong>受限元素树</strong>描述，宿主负责渲染、主题与护栏——插件拿不到自由 WPF 控件。
+/// </summary>
+public sealed record PreviewSectionInfo
+{
+    /// <summary>
+    /// 段落稳定标识，用户配置（<c>%APPDATA%\KBEA\preview.json</c>）按此调序 / 隐藏。
+    /// 留空则宿主回退为 <c>plugin.&lt;manifestId&gt;.&lt;序号&gt;</c>；宿主内置段落占用 <c>host.*</c> 前缀。
+    /// </summary>
+    public string? SectionId { get; init; }
+
+    /// <summary>段落标题（显示在卡片左上角）。</summary>
+    public required string Title { get; init; }
+
+    /// <summary>排序权重（小者在前）。默认 500：排在内置「WIKI 信息」「插件字段」之后、「预览」之前。</summary>
+    public int Order { get; init; } = 500;
+
+    /// <summary>段落内容（受限元素树）；空段落宿主不渲染。</summary>
+    public IReadOnlyList<PreviewElement> Content { get; init; } = [];
+}
+
+/// <summary>预览段落文本字号档位。</summary>
+public enum PreviewTextSize
+{
+    /// <summary>辅助说明（最小）。</summary>
+    Caption = 0,
+
+    /// <summary>正文（默认）。</summary>
+    Body = 1,
+
+    /// <summary>小标题。</summary>
+    Subtitle = 2,
+}
+
+/// <summary>预览段落里的一个标签胶囊（可带命名空间前缀，如 <c>地区 / 揭阳</c>）。</summary>
+public sealed record PreviewChip(string Text, string? Namespace = null);
+
+/// <summary>
+/// 预览段落内容元素：插件用受限元素树描述布局，宿主负责渲染与主题。
+/// <para>
+/// 刻意<strong>不</strong>提供直接交 WPF 控件的入口：预览面板是宿主主界面，
+/// 任意 UI 注入会破坏主题一致性与安全边界（外链、文件读取）；同时保持 KBEA.Core 零 WPF 依赖。
+/// </para>
+/// </summary>
+public abstract record PreviewElement;
+
+/// <summary>文本元素。</summary>
+public sealed record PreviewText(
+    string Value,
+    PreviewTextSize Size = PreviewTextSize.Body,
+    bool IsSecondary = false) : PreviewElement;
+
+/// <summary>键值行（左标签 + 右值），与内置详情行同一样式。</summary>
+public sealed record PreviewKeyValue(string Name, string Value) : PreviewElement;
+
+/// <summary>标签胶囊组（自动换行）。</summary>
+public sealed record PreviewChips(IReadOnlyList<PreviewChip> Items) : PreviewElement;
+
+/// <summary>链接元素（点击用系统浏览器打开；仅 http/https）。</summary>
+public sealed record PreviewLinkElement(
+    string Label,
+    string Url,
+    ToolbarIcon Icon = ToolbarIcon.None) : PreviewElement;
+
+/// <summary>按钮元素（回调在 UI 线程调用，异常被宿主隔离）。</summary>
+public sealed record PreviewButtonElement(
+    string Label,
+    Action Invoke,
+    AboutButtonStyle Style = AboutButtonStyle.Secondary,
+    ToolbarIcon Icon = ToolbarIcon.None) : PreviewElement;
+
+/// <summary>图片元素：<c>RelativePath</c> 为插件目录下相对路径（png/ico 等），宽高上限 256px。</summary>
+public sealed record PreviewImage(
+    string RelativePath,
+    double Width = 32,
+    double Height = 32) : PreviewElement;
+
+/// <summary>横排容器（仅在段落内部横排）。</summary>
+public sealed record PreviewRow(IReadOnlyList<PreviewElement> Children, double Spacing = 8) : PreviewElement;
+
+/// <summary>竖排容器。</summary>
+public sealed record PreviewColumn(IReadOnlyList<PreviewElement> Children, double Spacing = 6) : PreviewElement;
+
+/// <summary>空白占位。</summary>
+public sealed record PreviewSpacer(double Height = 8) : PreviewElement;
+
+/// <summary>分隔线。</summary>
+public sealed record PreviewDivider : PreviewElement;
+
+/// <summary>
+/// 预览段落贡献：宿主在选中文件变化时调用，插件返回要插入预览面板的段落。
+/// 返回空列表表示本次不插入；单个插件失败不影响其余（宿主写诊断日志）。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"previewsection"</c>。
+/// </summary>
+public interface IPreviewSectionContribution
+{
+    IReadOnlyList<PreviewSectionInfo> GetPreviewSections(string filePath);
+}
+
+/// <summary>
 /// 「关于我们」卡片贡献：宿主在设置 → 关于我们 页「插件提供」分组下追加插件卡片。
 /// GetAboutCard 在窗口打开时（UI 线程）调用一次；返回 null 表示本次不展示。
 /// </summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -78,6 +79,17 @@ public static class GitHubStarService
             return false;
         }
     }
+
+    /// <summary>star 数徽标文本：&lt;1000 原样，&gt;=1000 用 k（保留一位小数，尾零截掉）。</summary>
+    public static string FormatCount(int count)
+    {
+        if (count < 0) return "0";
+        if (count < 1000) return count.ToString(CultureInfo.InvariantCulture);
+        if (count < 1_000_000) return TrimZero((count / 1000.0).ToString("0.#", CultureInfo.InvariantCulture)) + "k";
+        return TrimZero((count / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture)) + "M";
+    }
+
+    private static string TrimZero(string text) => text.EndsWith(".0", StringComparison.Ordinal) ? text[..^2] : text;
 
     /// <summary>缓存条目是否仍在有效期内。</summary>
     public static bool IsFresh(StarEntry? entry, DateTimeOffset now) =>

@@ -87,6 +87,20 @@ public class GitHubStarServiceTests
     }
 
     [Fact]
+    public void FormatCount_AbbreviatesThousandsAndMillions()
+    {
+        Assert.Equal("0", GitHubStarService.FormatCount(-5));
+        Assert.Equal("0", GitHubStarService.FormatCount(0));
+        Assert.Equal("1", GitHubStarService.FormatCount(1));
+        Assert.Equal("999", GitHubStarService.FormatCount(999));
+        Assert.Equal("1k", GitHubStarService.FormatCount(1000));
+        Assert.Equal("1.2k", GitHubStarService.FormatCount(1234));
+        Assert.Equal("12.3k", GitHubStarService.FormatCount(12345));
+        Assert.Equal("1M", GitHubStarService.FormatCount(1_000_000));
+        Assert.Equal("2.5M", GitHubStarService.FormatCount(2_500_000));
+    }
+
+    [Fact]
     public async Task GetStarsAsync_InvalidSlugShortCircuitsWithoutNetwork()
     {
         Assert.Null(await GitHubStarService.GetStarsAsync("not a slug"));

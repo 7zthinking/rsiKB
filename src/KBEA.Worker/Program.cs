@@ -128,11 +128,8 @@ internal static class Program
         {
             var store = new WorkspaceStore(configPath);
             var configuration = store.Load();
-            // 专题层（LLM 语义摘要）设置：取第一个端点 + 默认模型名
-            var endpoint = configuration.LlmEndpoints.FirstOrDefault();
-            if (endpoint is not null)
-                KBEA.Core.Models.LlmSettingsProvider.Update(
-                    new KBEA.Core.Models.LlmSettings(endpoint.Endpoint, endpoint.Token, configuration.LlmModel));
+            // 专题层（LLM 语义摘要）设置：按功能解析（功能指定 → 默认模型）
+            KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(configuration);
             return configuration.Spaces
                 .Where(s => !string.IsNullOrWhiteSpace(s.Path))
                 .Select(s => new SpaceDefinitionLite(s.Name, s.Path))

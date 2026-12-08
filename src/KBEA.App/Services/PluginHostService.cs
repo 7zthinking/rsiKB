@@ -24,8 +24,11 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     private readonly List<ISettingsContribution> _settingsContributors = [];
     private readonly List<IMetadataFieldContribution> _fieldContributors = [];
     private readonly List<IPreviewContribution> _previewContributors = [];
+    private readonly List<(IPreviewSectionContribution Contributor, string PluginId, string? PluginDirectory)> _previewSectionContributors = [];
     private readonly List<(IAboutContribution Contributor, string PluginId, string? PluginDirectory)> _aboutContributors = [];
     private readonly List<IRemoteLocationContribution> _remoteLocationContributors = [];
+    private readonly List<ILlmFeatureContribution> _llmFeatureContributors = [];
+    private readonly List<IAssistantNotificationContribution> _assistantNotificationContributors = [];
     private readonly Dictionary<string, string> _pluginStatuses = new(StringComparer.OrdinalIgnoreCase);
 
     public PluginHostService(MainViewModel main)
@@ -101,6 +104,10 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
                 _fieldContributors.Add(fields);
             if (manifest.HasCapability("preview") && plugin.Instance is IPreviewContribution preview)
                 _previewContributors.Add(preview);
+            // 预览面板段落贡献（能力 + 接口双匹配）：带插件 id 与目录，供 id 回退与图片相对路径解析
+            if (manifest.HasCapability("previewsection") && plugin.Instance is IPreviewSectionContribution previewSection)
+                _previewSectionContributors.Add((previewSection, manifest.Id,
+                    string.IsNullOrWhiteSpace(manifest.SourcePath) ? null : Path.GetDirectoryName(manifest.SourcePath)));
             // 「关于我们」卡片贡献（能力 + 接口双匹配）
             // 带上插件 id 与目录：卡片 id 回退、图标/图片相对路径解析都要用
             if (manifest.HasCapability("about") && plugin.Instance is IAboutContribution about)
@@ -109,6 +116,12 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             // 远程位置贡献：插件把自己的服务地址注入侧栏「网络位置」，点击交还插件（能力 + 接口双匹配）
             if (manifest.HasCapability("remotelocations") && plugin.Instance is IRemoteLocationContribution remoteLocations)
                 _remoteLocationContributors.Add(remoteLocations);
+            // LLM 功能声明：设置 → 模型配置 → 功能指定 里列出，供用户为每个功能挑模型
+            if (manifest.HasCapability("llmfeature") && plugin.Instance is ILlmFeatureContribution llmFeatures)
+                _llmFeatureContributors.Add(llmFeatures);
+            // 助手静默提醒推送源：宿主做频率上限、来源标注与逐源静音
+            if (manifest.HasCapability("assistantnotification") && plugin.Instance is IAssistantNotificationContribution notifications)
+                _assistantNotificationContributors.Add(notifications);
         }
     }
 
@@ -163,6 +176,86 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
         }
         return rows;
     }
+
+    /// <summary>
+    /// 汇总插件声明的助手推送源（助手轮播与设置 → 助手 列表用，UI 线程）。
+    /// 单个插件失败不影响其余；内容护栏在这里收口（正文长度、间隔下限、动作必须有文字）。
+    /// </summary>
+    public IReadOnlyList<AssistantNotification> GetAssistantNotifications()
+    {
+        var result = new List<AssistantNotification>();
+        foreach (var contributor in _assistantNotificationContributors)
+        {
+            IReadOnlyList<AssistantNotification> notifications;
+            try { notifications = contributor.GetNotifications() ?? []; }
+            catch (Exception ex)
+            {
+                DiagLog.Exception($"插件 {contributor.GetType().Name} 读取助手推送源失败", ex);
+                continue;
+            }
+
+            foreach (var notification in notifications)
+            {
+                if (notification is null || string.IsNullOrWhiteSpace(notification.Id)) continue;
+                if (string.IsNullOrWhiteSpace(notification.Title) || string.IsNullOrWhiteSpace(notification.Body)) continue;
+
+                result.Add(notification with
+                {
+                    Title = Clip(notification.Title, 60),
+                    Body = Clip(notification.Body, 200),
+                    IntervalSeconds = Math.Max(AssistantViewModel.MinIntervalSeconds, notification.IntervalSeconds),
+                    ActionLabel = string.IsNullOrWhiteSpace(notification.ActionLabel) ? null : Clip(notification.ActionLabel, 32),
+                    Action = string.IsNullOrWhiteSpace(notification.ActionLabel) ? null : notification.Action,
+                });
+            }
+        }
+        return result;
+    }
+
+    private static string Clip(string value, int max) =>
+        value.Length <= max ? value.Trim() : value.Trim()[..max] + "…";
+
+    /// <summary>
+    /// 汇总需要 LLM 的功能：宿主内置在前，插件声明追加在后（SettingsWindow 打开时调用，UI 线程）。
+    /// 按 FeatureId 去重（插件重复声明同一 id 时保留先到者），单个插件失败不影响其余。
+    /// </summary>
+    public IReadOnlyList<LlmFeatureInfo> GetLlmFeatures()
+    {
+        var features = new List<LlmFeatureInfo>(BuiltInLlmFeatures);
+        var seen = new HashSet<string>(BuiltInLlmFeatures.Select(f => f.FeatureId), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var contributor in _llmFeatureContributors)
+        {
+            try
+            {
+                foreach (var feature in contributor.GetLlmFeatures())
+                {
+                    if (feature is null || string.IsNullOrWhiteSpace(feature.FeatureId)) continue;
+                    if (!seen.Add(feature.FeatureId)) continue;
+                    features.Add(feature);
+                }
+            }
+            catch (Exception ex) { DiagLog.Exception($"插件 {contributor.GetType().Name} 声明 LLM 功能失败", ex); }
+        }
+        return features;
+    }
+
+    /// <summary>宿主内置的 LLM 功能（模型配置 → 功能指定 里始终列出）。</summary>
+    public static IReadOnlyList<LlmFeatureInfo> BuiltInLlmFeatures { get; } =
+    [
+        new LlmFeatureInfo
+        {
+            FeatureId = KBEA.Core.Models.LlmFeatures.WikiSummary,
+            Title = "语义摘要",
+            Description = "Wiki 专题层为文件生成语义摘要（重建索引时调用）。"
+        },
+        new LlmFeatureInfo
+        {
+            FeatureId = KBEA.Core.Models.LlmFeatures.AssistantSearch,
+            Title = "助手 · 知识库搜索",
+            Description = "右下角助手对话气泡：理解问题并调用知识库检索工具。"
+        },
+    ];
 
     /// <summary>收集各插件的「关于我们」卡片（SettingsWindow 打开时调用，UI 线程；单个插件失败不影响其余）。</summary>
     public IReadOnlyList<HostedAboutCard> GetAboutCards()
@@ -236,6 +329,61 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             catch (Exception ex) { DiagLog.Exception($"插件 {contributor.GetType().Name} 预览失败", ex); }
         }
         return null;
+    }
+
+    /// <summary>
+    /// 收集各插件的预览面板段落（选中文件变化时调用，UI 线程；单个插件失败不影响其余）。
+    /// <para>
+    /// 管线固定：收集 → 保留前缀剥离 → 护栏 → 交给 <see cref="Views.Preview.PreviewLayout"/> 排序。
+    /// 段落 id 为空时回退 <c>plugin.&lt;manifestId&gt;.&lt;序号&gt;</c>；
+    /// 插件声明 <c>host.*</c> 前缀会被剥离，防止冒充宿主内置段落。
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<Views.Preview.PreviewSectionCandidate> GetPreviewSectionCandidates(string filePath)
+    {
+        var candidates = new List<Views.Preview.PreviewSectionCandidate>();
+        if (string.IsNullOrEmpty(filePath)) return candidates;
+
+        foreach (var (contributor, pluginId, pluginDirectory) in _previewSectionContributors)
+        {
+            IReadOnlyList<PreviewSectionInfo> sections;
+            try { sections = contributor.GetPreviewSections(filePath) ?? []; }
+            catch (Exception ex)
+            {
+                DiagLog.Exception($"插件 {contributor.GetType().Name} 读取预览段落失败", ex);
+                continue;
+            }
+
+            var index = 0;
+            foreach (var section in sections)
+            {
+                if (section is null) continue;
+                if (index >= Views.Preview.PreviewContentGuard.MaxSectionsPerPlugin)
+                {
+                    DiagLog.Write($"插件 {pluginId} 预览段落超过 {Views.Preview.PreviewContentGuard.MaxSectionsPerPlugin} 段，多余部分已忽略。");
+                    break;
+                }
+
+                var sanitized = Views.Preview.PreviewContentGuard.SanitizeSection(section, pluginDirectory);
+                foreach (var warning in sanitized.Warnings)
+                    DiagLog.Write($"插件 {pluginId} 预览段落告警：{warning}");
+                if (sanitized.Section.Content.Count == 0) continue;
+
+                var declaredId = sanitized.Section.SectionId;
+                if (Views.Preview.PreviewLayout.IsReservedSectionId(declaredId))
+                {
+                    DiagLog.Write($"插件 {pluginId} 声明了保留段落 id「{declaredId}」，已剥离。");
+                    declaredId = null;
+                }
+
+                candidates.Add(new Views.Preview.PreviewSectionCandidate(
+                    sanitized.Section with { SectionId = declaredId },
+                    $"plugin.{pluginId}.{index}",
+                    pluginDirectory));
+                index++;
+            }
+        }
+        return candidates;
     }
 
     /// <summary>把宿主状态变化推给插件（MainViewModel 在 SelectedTab/SidebarSection/GlobalStatus 变化处调用）。</summary>

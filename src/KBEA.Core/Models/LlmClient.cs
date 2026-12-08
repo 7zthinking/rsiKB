@@ -123,6 +123,73 @@ public static class LlmClient
         return await ChatOpenAiAsync(endpoint, token, model, prompt, maxTokens, ct);
     }
 
+    /// <summary>
+    /// 连通性探测：发一条极短的提示词，返回 (是否成功, 给用户看的说明)。
+    /// 端点地址为空、模型名为空直接判失败；网络/HTTP/解析错误都归到失败说明里（不抛）。
+    /// </summary>
+    public static async Task<(bool Ok, string Message)> TestConnectionAsync(
+        string endpoint, string? token, string model, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint)) return (false, "端点地址为空");
+        if (string.IsNullOrWhiteSpace(model)) return (false, "模型名为空");
+
+        var ollama = IsOllama(endpoint);
+        var url = ollama ? NormalizeOllamaEndpoint(endpoint) : NormalizeEndpoint(endpoint);
+        var payload = new Dictionary<string, object?>
+        {
+            ["model"] = model,
+            ["messages"] = new[] { new { role = "user", content = "ping" } },
+            ["stream"] = false,
+        };
+        if (ollama)
+        {
+            payload["think"] = false;
+            payload["options"] = new Dictionary<string, object?> { ["num_predict"] = 8 };
+        }
+        else
+        {
+            payload["max_tokens"] = 8;
+        }
+
+        var started = DateTimeOffset.UtcNow;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(30));
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            if (!string.IsNullOrWhiteSpace(token))
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+            using var response = await Http.SendAsync(request, cts.Token);
+            var body = await response.Content.ReadAsStringAsync(cts.Token);
+            var elapsed = (int)(DateTimeOffset.UtcNow - started).TotalMilliseconds;
+            if (!response.IsSuccessStatusCode)
+                return (false, $"HTTP {(int)response.StatusCode}：{Snippet(body)}");
+
+            var content = ollama ? ExtractOllamaContent(body) : StripThinking(ExtractContent(body));
+            return (true, string.IsNullOrWhiteSpace(content)
+                ? $"连接正常（{elapsed} ms，模型未返回内容）"
+                : $"连接正常（{elapsed} ms）");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (false, "连接超时（30 秒）");
+        }
+        catch (Exception ex)
+        {
+            Log?.Invoke($"模型连接测试失败（{url}, model={model}）：{ex.Message}");
+            return (false, $"连接失败：{ex.Message}");
+        }
+    }
+
+    /// <summary>把响应体压成一行短摘要（错误信息里展示，避免整屏 JSON）。</summary>
+    private static string Snippet(string body)
+    {
+        var text = body.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return text.Length <= 160 ? text : text[..160] + "…";
+    }
+
     /// <summary>Ollama 原生通路：think:false 真正生效，num_predict 约束输出长度。</summary>
     private static async Task<string?> ChatOllamaAsync(string endpoint, string model, string prompt, int maxTokens, CancellationToken ct)
     {

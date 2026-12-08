@@ -1,0 +1,209 @@
+using System.Text.Json;
+using KBEA.Core.Knowledge;
+using KBEA.Core.Mcp;
+using KBEA.Core.Models;
+using KBEA.Core.Plugins;
+
+namespace KBEA.App.Services;
+
+/// <summary>
+/// 助手「知识库搜索」：LLM 通过 function calling 调用知识库 MCP 工具，命中回灌到现有语义检索视图。
+/// <para>
+/// 工具<strong>进程内直调</strong> <see cref="KbMcpTools"/> 的 handler（不经 Worker HTTP）：
+/// 助手与 MCP 服务共用同一套契约与实现，避免两套检索逻辑漂移。
+/// </para>
+/// <para>
+/// 退化链：模型支持 tools → 多轮工具调用（上限 <see cref="LlmToolChat.DefaultMaxRounds"/> 轮）；
+/// 不支持 → LLM 改写查询 + 宿主跨库检索；LLM 完全不可用 → 直接用原问题跨库检索并明确提示。
+/// </para>
+/// </summary>
+public sealed class AssistantSearchService
+{
+    /// <summary>暴露给模型的工具白名单（其余 MCP 工具与助手场景无关，不进上下文）。</summary>
+    private static readonly HashSet<string> AllowedTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "list_spaces", "search_kb", "get_entry",
+    };
+
+    private readonly Func<AppConfiguration> _configuration;
+
+    public AssistantSearchService(Func<AppConfiguration> configuration) => _configuration = configuration;
+
+    /// <summary>一次助手问答的结果。</summary>
+    public sealed record AssistantReply(
+        string Answer,
+        KnowledgeSearchService.SearchOutcome? Outcome,
+        IReadOnlyList<LlmToolTrace> Traces,
+        string Status);
+
+    /// <summary>系统提示：约束模型只用工具、不编造，并说明知识库检索不支持物理路径。</summary>
+    private const string SystemPrompt = """
+        你是知识库助手。用户会提出关于本机知识库的问题，你只能通过提供的工具检索后回答。
+        规则：
+        1. 先用 list_spaces 了解有哪些知识库；不确定该查哪个时直接用 search_kb（可省略 space）。
+        2. 检索收窄只能用库内相对路径（filters.folder），不要尝试传物理路径。
+        3. 命中里的 summary_source=llm-filename 表示摘要只依据文件名推断，不能当内容事实引用。
+        4. 找不到就如实说找不到，不要编造文件名或内容。
+        5. 回答用中文，简洁列出关键文件名与所在目录。
+        """;
+
+    /// <summary>提问：返回答复文本 + 可灌进检索视图的命中。</summary>
+    public async Task<AssistantReply> AskAsync(string question, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(question))
+            return new AssistantReply("请输入要查找的内容。", null, [], "问题为空");
+
+        var config = _configuration();
+        var resolution = LlmModelResolver.Resolve(config, LlmFeatures.AssistantSearch);
+        var tools = BuildTools(config);
+
+        // ---- 首选：function calling ----
+        if (resolution.Model is { } model)
+        {
+            var messages = new List<LlmMessage>
+            {
+                new("system", SystemPrompt),
+                new("user", question),
+            };
+
+            var result = await LlmToolChat.ChatAsync(
+                model.Endpoint, model.Token, model.Model, messages, tools,
+                (call, token) => InvokeToolAsync(config, call, token),
+                ct: ct);
+
+            if (result.Ok && result.Content is { Length: > 0 } answer)
+            {
+                var outcome = RunUnifiedSearch(config, ExtractFinalQuery(question, result.Traces));
+                return new AssistantReply(answer, outcome, result.Traces, BuildStatus(result));
+            }
+
+            // 模型不支持 tools 或调用失败：退化为「LLM 改写查询 + 宿主跨库检索」
+            var rewritten = await RewriteQueryAsync(model, question, ct);
+            var fallbackOutcome = RunUnifiedSearch(config, rewritten ?? question);
+            var note = result.ToolsSupported
+                ? "模型未能完成工具调用，已用改写后的查询直接检索。"
+                : "当前模型不支持工具调用，已改写查询后直接检索。";
+            return new AssistantReply(
+                $"{note}\n\n检索词：{rewritten ?? question}",
+                fallbackOutcome, result.Traces, note);
+        }
+
+        // ---- LLM 不可用：直接跨库检索，明确告知原因 ----
+        var direct = RunUnifiedSearch(config, question);
+        return new AssistantReply(
+            $"未能调用大模型（{resolution.Error}），已按原问题直接检索。",
+            direct, [], resolution.Error ?? "未配置模型");
+    }
+
+    private static string BuildStatus(LlmToolChatResult result) =>
+        result.Traces.Count == 0
+            ? "模型直接作答（未调用检索工具）"
+            : $"模型调用了 {result.Traces.Count} 次工具：{string.Join("、", result.Traces.Select(t => t.Name).Distinct())}";
+
+    /// <summary>把 MCP 工具转成模型可见的工具声明（只放白名单里的）。</summary>
+    private static IReadOnlyList<LlmTool> BuildTools(AppConfiguration config)
+    {
+        var tools = KbMcpTools.Build(() => config);
+        return tools
+            .Where(t => AllowedTools.Contains(t.Name))
+            .Select(t => new LlmTool(t.Name, t.Description, t.InputSchemaJson))
+            .ToList();
+    }
+
+    /// <summary>进程内直调 MCP 工具 handler，返回 JSON 文本（超长由 LlmToolChat 截断）。</summary>
+    private static async Task<string> InvokeToolAsync(AppConfiguration config, LlmToolCall call, CancellationToken ct)
+    {
+        var tool = KbMcpTools.Build(() => config)
+            .FirstOrDefault(t => string.Equals(t.Name, call.Name, StringComparison.OrdinalIgnoreCase));
+        if (tool is null) return $"未知工具：{call.Name}";
+
+        JsonElement args;
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
+            args = document.RootElement.Clone();
+        }
+        catch (JsonException ex)
+        {
+            return $"工具参数不是合法 JSON：{ex.Message}";
+        }
+
+        var result = await tool.Handler(args, ct);
+        return result is null ? "null" : JsonSerializer.Serialize(result);
+    }
+
+    /// <summary>取最后一次 search_kb 的 query 作为展示用检索词；没有工具调用就用原问题。</summary>
+    private static string ExtractFinalQuery(string question, IReadOnlyList<LlmToolTrace> traces)
+    {
+        for (var i = traces.Count - 1; i >= 0; i--)
+        {
+            if (!traces[i].Name.Equals("search_kb", StringComparison.OrdinalIgnoreCase)) continue;
+            try
+            {
+                using var document = JsonDocument.Parse(traces[i].ArgumentsJson);
+                if (document.RootElement.TryGetProperty("query", out var query)
+                    && query.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(query.GetString()))
+                    return query.GetString()!;
+            }
+            catch (JsonException) { /* 参数坏了就回落原问题 */ }
+        }
+        return question;
+    }
+
+    /// <summary>让模型把问题改写成一句检索词（退化路径）。</summary>
+    private static async Task<string?> RewriteQueryAsync(ResolvedLlmModel model, string question, CancellationToken ct)
+    {
+        var prompt = $"把下面这个问题改写成一句用于知识库检索的关键词（只输出关键词本身，不要解释）：\n{question}";
+        var reply = await LlmClient.ChatAsync(model.Endpoint, model.Token, model.Model, prompt, maxTokens: 120, ct);
+        return string.IsNullOrWhiteSpace(reply) ? null : reply.Trim();
+    }
+
+    /// <summary>
+    /// 跨知识库统一检索：逐空间跑同一套语义检索，按分数归并。
+    /// <para>空间未建索引时跳过（不报错）；命中按 Score 降序，最多保留 50 条。</para>
+    /// </summary>
+    public KnowledgeSearchService.SearchOutcome RunUnifiedSearch(AppConfiguration config, string query)
+    {
+        var hits = new List<KnowledgeSearchService.SearchHit>();
+        var totalEntries = 0;
+        var totalCandidates = 0;
+        var usedFts = false;
+        var parsed = new QueryParser().Parse(query);
+
+        foreach (var space in config.Spaces)
+        {
+            if (string.IsNullOrWhiteSpace(space.Path)) continue;
+            var metadataPath = Path.Combine(space.Path, ".7z");
+            if (!Directory.Exists(Path.Combine(metadataPath, "catalog"))) continue;
+
+            try
+            {
+                var outcome = new KnowledgeSearchService(metadataPath).Search(query);
+                totalEntries += outcome.TotalEntries;
+                totalCandidates += outcome.TotalCandidates;
+                usedFts |= outcome.UsedFts;
+                hits.AddRange(outcome.Hits);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                // 单个空间索引损坏不影响其余空间
+                DiagLog.Exception($"助手检索空间「{space.Name}」失败", ex);
+            }
+        }
+
+        var ordered = hits.OrderByDescending(h => h.Score).Take(50).ToList();
+        return new KnowledgeSearchService.SearchOutcome
+        {
+            Hits = ordered,
+            Query = parsed,
+            TotalEntries = totalEntries,
+            TotalCandidates = totalCandidates,
+            TotalMatches = ordered.Count,
+            UsedFts = usedFts,
+            IsFallback = false,
+            Facets = KnowledgeBrowseService.BuildFacets(
+                ordered.Select(h => (h.Format, (IReadOnlyCollection<string>)h.Tags, h.RelativePath, h.Mtime))),
+        };
+    }
+}

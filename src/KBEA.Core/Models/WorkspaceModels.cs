@@ -27,9 +27,31 @@ public sealed class AppConfiguration
     /// <summary>团队共享服务起始端口（被占用时自动向后尝试）。</summary>
     public int TeamServicePort { get; set; } = 52235;
 
-    // ---- LLM / AI 接入（模型设置页） ----
-    /// <summary>默认模型名（语义摘要等 AI 功能使用，如 qwen3.5:4b）。</summary>
+    // ---- LLM / AI 接入（模型配置页） ----
+    /// <summary>
+    /// 旧字段：全局默认模型名。已被 <see cref="DefaultModelRef"/> + 端点行内的
+    /// <see cref="LlmEndpointConfig.Model"/> 取代；仅在 <see cref="LlmModelResolver.Migrate"/> 迁移时读取。
+    /// </summary>
     public string LlmModel { get; set; } = "qwen3.5:4b";
+
+    /// <summary>
+    /// 默认模型引用：指向 <see cref="LlmEndpoints"/> 中某一行的 <see cref="LlmEndpointConfig.Name"/>。
+    /// 空 = 未设默认模型（此时未显式指定模型的功能调用会失败并报错）。
+    /// </summary>
+    public string DefaultModelRef { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 功能 → 模型引用（端点 Name）。未列出的功能回落默认模型。
+    /// 键是 <see cref="KBEA.Core.Plugins.LlmFeatureInfo.FeatureId"/>（宿主内置或插件声明）。
+    /// </summary>
+    public Dictionary<string, string> FeatureModels { get; set; } = [];
+
+    // ---- 右下角助手（设置 → 助手） ----
+    /// <summary>是否开启静默提醒（间歇气泡）。关闭后助手只保留点击展开的知识库搜索。</summary>
+    public bool AssistantSilentEnabled { get; set; } = true;
+
+    /// <summary>被用户静音的推送源 id（插件声明的 <see cref="KBEA.Core.Plugins.AssistantNotification.Id"/>）。</summary>
+    public List<string> AssistantMutedSources { get; set; } = [];
 
     // ---- MCP 只读服务（AI 接入；改动重启后生效） ----
     /// <summary>是否启用内嵌 MCP 服务端（127.0.0.1 只读，供 Claude/Cursor 等接入）。</summary>
@@ -106,12 +128,18 @@ public sealed class MountDefinition
 
 public enum RemoteLocationKind { Git, Rsync, Network }
 
-/// <summary>LLM 端点配置。</summary>
+/// <summary>
+/// LLM 端点配置：一行 = 一个端点 + 一个模型名。
+/// 「默认模型」与「功能指定」都按 <see cref="Name"/> 引用某一行（见 <see cref="LlmModelResolver"/>）。
+/// </summary>
 public sealed class LlmEndpointConfig
 {
     public string Name { get; set; } = string.Empty;
     public string Endpoint { get; set; } = string.Empty;
     public string Token { get; set; } = string.Empty;
+
+    /// <summary>该端点提供的模型名（如 qwen3.5:4b / gpt-4o-mini）。空 = 该行未配模型，不可被引用。</summary>
+    public string Model { get; set; } = string.Empty;
 }
 
 public sealed class RemoteLocationDefinition

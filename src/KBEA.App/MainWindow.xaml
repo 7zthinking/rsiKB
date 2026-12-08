@@ -6,6 +6,7 @@
         xmlns:toolbar="clr-namespace:KBEA.App.Controls"
         xmlns:core="clr-namespace:KBEA.Core.Plugins;assembly=KBEA.Core"
         xmlns:helpers="clr-namespace:KBEA.App.Helpers"
+        xmlns:preview="clr-namespace:KBEA.App.Views.Preview"
         Title="{Binding WindowTitle}" Width="1440" Height="900" MinHeight="420"
         WindowStartupLocation="CenterScreen" WindowState="Maximized" WindowStyle="None"
         Background="Transparent" AllowsTransparency="False">
@@ -435,12 +436,28 @@
                                 <Image x:Name="IconRefresh" Source="{toolbar:ToolbarIconSource Image=Refresh}" Width="16" Height="16" />
                             </Button>
                         </StackPanel>
-                        <!-- 检索结果态显示结果归属位置，浏览态显示可编辑地址 -->
-                        <TextBlock Grid.Column="1" Text="{Binding SearchAddressText}" Margin="8,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                   Foreground="{DynamicResource SecondaryTextBrush}" FontSize="13"
-                                   Visibility="{Binding IsSearchView, Converter={StaticResource BoolToVisibility}}" />
-                        <TextBox Grid.Column="1" Height="30" Text="{Binding SelectedTab.AddressText, UpdateSourceTrigger=PropertyChanged}" KeyDown="Address_KeyDown" Margin="4,0" VerticalAlignment="Center" ToolTip="输入目录路径后按 Enter 跳转"
-                                 Visibility="{Binding IsBrowserView, Converter={StaticResource BoolToVisibility}}" />
+                        <!-- 地址栏：左侧把协议转译成标签（kbea:// / file:/// / search:// / team:// / catalog://），
+                             右侧是可编辑内容；浏览态与检索结果态共用同一个控件，历史因此可以跨类型前进/后退 -->
+                        <Border Grid.Column="1" Height="30" Margin="4,0" VerticalAlignment="Center"
+                                Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="6">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Margin="4,3,0,3" Padding="7,0" CornerRadius="4"
+                                        Background="{DynamicResource HoverBrush}" VerticalAlignment="Center"
+                                        ToolTip="{Binding SelectedTab.AddressSchemeTooltip}">
+                                    <TextBlock Text="{Binding SelectedTab.AddressSchemeLabel}" FontSize="11"
+                                               Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
+                                </Border>
+                                <TextBox Grid.Column="1" Text="{Binding SelectedTab.AddressText, UpdateSourceTrigger=PropertyChanged}"
+                                         KeyDown="Address_KeyDown" Margin="6,0,4,0" VerticalAlignment="Center"
+                                         BorderThickness="0" Background="Transparent" Padding="0"
+                                         ToolTip="可输入路径或协议地址（kbea://空间名/路径、file:///C:/目录、search://查询），回车跳转" />
+                            </Grid>
+                        </Border>
                         <Grid Grid.Column="2" Height="30" Margin="4,0" VerticalAlignment="Center">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                             <TextBox Text="{Binding KnowledgeSearch.Query, UpdateSourceTrigger=PropertyChanged}" KeyDown="KnowledgeSearch_KeyDown"
@@ -591,18 +608,16 @@
                                 </DataGridTextColumn>
                             </DataGrid.Columns>
                         </DataGrid>
-                        <!-- 右侧预览面板：三段式（基本信息 / WIKI 信息 / 预览）。
+                        <!-- 右侧预览面板：文件头 + 段落区（基本信息固定第一，其余段落顺序可由
+                             %APPDATA%\KBEA\preview.json 调整；插件经 IPreviewSectionContribution 插入自己的段落）。
                              原先是「上：详情|WIKI|插件 三个标签页 + 下：预览」两栏等分，
                              摘要被埋在标签页里、且没有 catalog 记录时整个 WIKI 页直接消失，
-                             用户看不到「为什么没有摘要」。现在三段常驻，WIKI 段自带空态说明。 -->
+                             用户看不到「为什么没有摘要」。现在各段常驻，WIKI 段自带空态说明。 -->
                         <Border Grid.Column="1" Width="336" Background="{DynamicResource PanelBackground}"
                                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0"
                                 Visibility="{Binding SelectedTab.IsPreviewVisible, Converter={StaticResource BoolToVisibility}}">
                             <Grid Margin="14,12">
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="1.35*" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
                                 </Grid.RowDefinitions>
@@ -616,8 +631,12 @@
                                                FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
 
+                                <!-- 段落区：基本信息固定第一，其余段落（内置 + 插件）按布局结果堆叠 -->
+                                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              helpers:SmoothScroll.Enabled="True">
+                                    <preview:PreviewSectionPanel x:Name="PreviewSectionHost">
                                 <!-- ① 基本信息 -->
-                                <Border Grid.Row="1" Style="{StaticResource PreviewCard}">
+                                <Border preview:PreviewSectionPanel.SectionId="host.basic" Style="{StaticResource PreviewCard}">
                                     <StackPanel>
                                         <TextBlock Text="基本信息" Style="{StaticResource PreviewSectionTitle}" Margin="0,0,0,8" />
                                         <TextBlock Text="在左侧列表中选中文件后，这里显示创建时间、修改时间与完整路径。"
@@ -647,11 +666,8 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- ② WIKI 信息（+ 插件字段），整体滚动 -->
-                                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                              helpers:SmoothScroll.Enabled="True">
-                                    <StackPanel>
-                                        <Border Style="{StaticResource PreviewCard}">
+                                <!-- ② WIKI 信息 -->
+                                        <Border preview:PreviewSectionPanel.SectionId="host.wiki" Style="{StaticResource PreviewCard}">
                                             <StackPanel>
                                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                                                     <TextBlock Text="WIKI 信息" Style="{StaticResource PreviewSectionTitle}" />
@@ -760,7 +776,7 @@
                                         </Border>
 
                                         <!-- 插件字段（IMetadataFieldContribution 贡献），有才显示 -->
-                                        <Border Style="{StaticResource PreviewCard}"
+                                        <Border preview:PreviewSectionPanel.SectionId="host.fields" Style="{StaticResource PreviewCard}"
                                                 Visibility="{Binding SelectedTab.HasPluginFields, Converter={StaticResource BoolToVisibility}}">
                                             <StackPanel>
                                                 <TextBlock Text="插件字段" Style="{StaticResource PreviewSectionTitle}" Margin="0,0,0,8" />
@@ -777,22 +793,26 @@
                                                 </ItemsControl>
                                             </StackPanel>
                                         </Border>
-                                    </StackPanel>
-                                </ScrollViewer>
 
-                                <!-- ③ 预览 -->
-                                <TextBlock Grid.Row="3" Text="预览" Style="{StaticResource PreviewSectionTitle}" Margin="0,2,0,6" />
-                                <Border Grid.Row="4" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
-                                        BorderThickness="1" CornerRadius="6" Padding="8">
-                                    <Grid>
-                                        <TextBox Text="{Binding SelectedTab.PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
-                                                 Padding="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
-                                                 Visibility="{Binding SelectedTab.HasTextPreview, Converter={StaticResource BoolToVisibility}}" />
-                                        <Image Source="{Binding SelectedTab.PreviewImage}" Stretch="Uniform"
-                                               Visibility="{Binding SelectedTab.HasImagePreview, Converter={StaticResource BoolToVisibility}}" />
-                                    </Grid>
-                                </Border>
+                                <!-- ③ 预览（文件内容） -->
+                                        <Border preview:PreviewSectionPanel.SectionId="host.preview" Style="{StaticResource PreviewCard}">
+                                            <StackPanel>
+                                                <TextBlock Text="预览" Style="{StaticResource PreviewSectionTitle}" Margin="0,0,0,6" />
+                                                <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                                        BorderThickness="1" CornerRadius="6" Padding="8" Height="260">
+                                                    <Grid>
+                                                        <TextBox Text="{Binding SelectedTab.PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                                                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent"
+                                                                 Padding="0" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12"
+                                                                 Visibility="{Binding SelectedTab.HasTextPreview, Converter={StaticResource BoolToVisibility}}" />
+                                                        <Image Source="{Binding SelectedTab.PreviewImage}" Stretch="Uniform"
+                                                               Visibility="{Binding SelectedTab.HasImagePreview, Converter={StaticResource BoolToVisibility}}" />
+                                                    </Grid>
+                                                </Border>
+                                            </StackPanel>
+                                        </Border>
+                                    </preview:PreviewSectionPanel>
+                                </ScrollViewer>
                             </Grid>
                         </Border>
                     </Grid>
@@ -1012,7 +1032,29 @@
 
                 <Border x:Name="AssistantHost" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,18">
                     <Grid>
-                        <controls:Thumb x:Name="AssistantButton" DragDelta="AssistantThumb_DragDelta" ToolTip="浮动助手（可拖动）">
+                        <!-- 静默提醒气泡：间歇弹出，插件可扩展推送源；打开搜索时自动隐藏 -->
+                        <Border Margin="0,0,0,64" HorizontalAlignment="Right" MaxWidth="300"
+                                Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="10" Padding="12,10"
+                                Visibility="{Binding Assistant.IsBubbleVisible, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                    <TextBlock Text="{Binding Assistant.NotificationSourceLabel}" FontSize="10"
+                                               Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" />
+                                    <Button Content="×" Margin="8,0,0,0" Padding="4,0" Background="Transparent" BorderThickness="0"
+                                            Command="{Binding Assistant.DismissBubbleCommand}" AutomationProperties.Name="关闭提醒" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding Assistant.CurrentNotification.Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Assistant.CurrentNotification.Body}" FontSize="12" TextWrapping="Wrap"
+                                           Margin="0,4,0,0" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                <Button Content="{Binding Assistant.CurrentNotification.ActionLabel}" Margin="0,8,0,0" HorizontalAlignment="Left"
+                                        Padding="10,3" Command="{Binding Assistant.RunNotificationActionCommand}"
+                                        Visibility="{Binding Assistant.CurrentNotification.ActionLabel, Converter={StaticResource StringToVisibility}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 圆钮：点击展开知识库搜索对话气泡（静默提醒随即暂停） -->
+                        <controls:Thumb x:Name="AssistantButton" DragDelta="AssistantThumb_DragDelta" ToolTip="知识助手：点击搜索知识库（可拖动）">
                             <controls:Thumb.Template>
                                 <ControlTemplate TargetType="controls:Thumb">
                                     <Border Width="54" Height="54" CornerRadius="27" Background="{DynamicResource AccentBrush}" Cursor="Hand">
@@ -1021,21 +1063,63 @@
                                 </ControlTemplate>
                             </controls:Thumb.Template>
                         </controls:Thumb>
-                        <Popup PlacementTarget="{Binding ElementName=AssistantButton}" IsOpen="{Binding IsAssistantOpen, Mode=TwoWay}" Placement="Top" StaysOpen="False" AllowsTransparency="True">
-                            <Border Width="320" Height="420" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="18" Margin="0,0,0,12">
+
+                        <!-- 知识库搜索对话气泡：只保留一条对话记录；点别处收起并回到静默提醒 -->
+                        <Popup x:Name="AssistantPopup" PlacementTarget="{Binding ElementName=AssistantButton}" IsOpen="{Binding Assistant.IsOpen, Mode=OneWay}"
+                               Placement="Top" StaysOpen="False" AllowsTransparency="True" Closed="AssistantPopup_Closed">
+                            <Border Width="360" Height="460" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
                                 <Grid>
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="✦ 知识助手" FontSize="17" FontWeight="SemiBold" />
-                                        <Button HorizontalAlignment="Right" Content="×" Background="Transparent" BorderThickness="0" Command="{Binding ToggleAssistantCommand}" AutomationProperties.Name="关闭助手" />
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                        <TextBlock Text="✦ 知识库搜索" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <Button HorizontalAlignment="Right" Content="×" Margin="8,0,0,0" Background="Transparent" BorderThickness="0"
+                                                Command="{Binding Assistant.CloseCommand}" AutomationProperties.Name="关闭助手" />
                                     </StackPanel>
-                                    <StackPanel Grid.Row="1" VerticalAlignment="Center">
-                                        <TextBlock Text="◌" FontSize="54" HorizontalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                        <TextBlock Text="{Binding PluginSummary}" HorizontalAlignment="Center" FontWeight="SemiBold" Margin="0,14,0,6" />
-                                        <TextBlock Text="开源核心可独立使用。接入助手插件后，这里将显示对话与知识检索能力。" TextWrapping="Wrap" TextAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                        <ItemsControl ItemsSource="{Binding Plugins}" Margin="0,14,0,0"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" HorizontalAlignment="Center" /></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                                    </StackPanel>
-                                    <TextBox Grid.Row="2" IsEnabled="False" Text="智能服务未启用" Foreground="{DynamicResource SecondaryTextBrush}" />
+
+                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <StackPanel>
+                                            <TextBlock Text="问点什么，例如「揭阳今年的资产材料」。助手会调用知识库检索工具，命中显示在当前浏览窗口。"
+                                                       TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"
+                                                       Visibility="{Binding Assistant.HasMessages, Converter={StaticResource InverseBoolToVisibility}, ConverterParameter=Inverse}" />
+                                            <ItemsControl ItemsSource="{Binding Assistant.Messages}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border Margin="0,0,0,8" Padding="10,7" CornerRadius="8" MaxWidth="300"
+                                                                Background="{DynamicResource HoverBrush}">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="HorizontalAlignment" Value="Left" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsUser}" Value="True">
+                                                                            <Setter Property="HorizontalAlignment" Value="Right" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <StackPanel>
+                                                                <TextBlock Text="{Binding Text}" TextWrapping="Wrap" FontSize="12" />
+                                                                <TextBlock Text="{Binding Meta}" FontSize="10" Margin="0,4,0,0" TextWrapping="Wrap"
+                                                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                                                           Visibility="{Binding Meta, Converter={StaticResource StringToVisibility}}" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </ScrollViewer>
+
+                                    <TextBlock Grid.Row="2" Text="{Binding Assistant.StatusText}" FontSize="11" Margin="0,4,0,4"
+                                               Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" />
+
+                                    <Grid Grid.Row="3">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <TextBox Text="{Binding Assistant.InputText, UpdateSourceTrigger=PropertyChanged}" KeyDown="Assistant_KeyDown"
+                                                 Height="32" VerticalAlignment="Center" ToolTip="输入问题后按 Enter 发送" />
+                                        <Button Grid.Column="1" Content="发送" Margin="6,0,0,0" Padding="14,4"
+                                                Command="{Binding Assistant.SendCommand}" AutomationProperties.Name="发送" />
+                                    </Grid>
                                 </Grid>
                             </Border>
                         </Popup>

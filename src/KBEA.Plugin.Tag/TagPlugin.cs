@@ -9,9 +9,10 @@ namespace KBEA.Plugin.Tag;
 /// - Init 时把 <see cref="TagOperationsProvider"/> 的实现注册进宿主（宿主文件表格列、详情面板经 ITagOperations 消费）。
 /// - 经 IToolbarContribution 把「标签」「标签管理」两个按钮挂上宿主命令面（行为在宿主，入口归插件）。
 /// - 经 ISettingsContribution 把「标签管理」页挂进设置窗口（与工具栏「标签管理」同源）。
-/// 插件缺失/被禁用时：宿主标签列隐藏、标签按钮消失，不影响其余功能。
+/// - 经 IPreviewSectionContribution 在预览面板插入「自定义标签」段落（受限元素树，宿主套卡片外壳）。
+/// 插件缺失/被禁用时：宿主标签列隐藏、标签按钮消失、预览段落不出现，不影响其余功能。
 /// </summary>
-public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettingsContribution
+public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettingsContribution, IPreviewSectionContribution
 {
     private IPluginHostContext? _context;
 
@@ -86,5 +87,93 @@ public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettin
     /// <summary>设置保存回调：词表改动在面板内已即时落盘，这里无需额外处理。</summary>
     public void OnSettingsSaved()
     {
+    }
+
+    // ==================== 预览面板段落 ====================
+
+    /// <summary>
+    /// 预览面板「自定义标签」段落：展示该文件已打的标签与颜色标记。
+    /// <para>
+    /// 内容用受限元素树描述（胶囊 + 键值行），宿主负责卡片外壳、主题与护栏；
+    /// 没打过标签的文件不插入段落，避免预览面板被空卡片占位。
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<PreviewSectionInfo> GetPreviewSections(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return [];
+
+        var operations = TagOperationsProvider.Instance;
+        if (operations is null) return [];
+
+        // 词表按知识库存放（空间根/.7z），从文件路径向上找最近的空间根
+        var spacePath = FindSpaceRoot(filePath);
+        if (spacePath is null) return [];
+
+        string relative;
+        try { relative = Path.GetRelativePath(spacePath, filePath); }
+        catch (ArgumentException) { return []; }
+        if (relative.StartsWith("..", StringComparison.Ordinal)) return [];
+
+        PathTagEntry? entry;
+        try { entry = operations.GetTags(spacePath, relative); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+        if (entry is null) return [];
+        if (entry.Tags.Count == 0 && string.IsNullOrWhiteSpace(entry.Color)) return [];
+
+        var content = new List<PreviewElement>();
+        if (entry.Tags.Count > 0)
+        {
+            var chips = entry.Tags
+                .Select(SplitTag)
+                .Where(pair => pair.Text.Length > 0)
+                .Select(pair => new PreviewChip(pair.Text, pair.Namespace))
+                .ToList();
+            if (chips.Count > 0) content.Add(new PreviewChips(chips));
+        }
+        if (!string.IsNullOrWhiteSpace(entry.Color))
+            content.Add(new PreviewKeyValue("颜色标记", entry.Color));
+        if (content.Count == 0) return [];
+
+        return
+        [
+            new PreviewSectionInfo
+            {
+                SectionId = "plugin.kbea-plugin-tag.tags",
+                Title = "自定义标签",
+                Order = 300,
+                Content = content,
+            }
+        ];
+    }
+
+    /// <summary>标签全名 <c>分类/标签项</c> 拆成（命名空间, 文本）；没有分类时命名空间为空。</summary>
+    private static (string Namespace, string Text) SplitTag(string fullName)
+    {
+        var index = fullName.LastIndexOf('/');
+        return index <= 0 || index == fullName.Length - 1
+            ? (string.Empty, fullName.Trim())
+            : (fullName[..index].Trim(), fullName[(index + 1)..].Trim());
+    }
+
+    /// <summary>从文件路径向上找最近的空间根（含 <c>.7z</c> 元数据目录的目录）。</summary>
+    private static string? FindSpaceRoot(string filePath)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            while (!string.IsNullOrEmpty(directory))
+            {
+                if (Directory.Exists(Path.Combine(directory, ".7z"))) return directory;
+                directory = Path.GetDirectoryName(directory);
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException or IOException)
+        {
+            // 路径异常：按「不在知识库里」处理
+        }
+        return null;
     }
 }

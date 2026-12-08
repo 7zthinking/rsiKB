@@ -102,13 +102,14 @@ public static class KbMcpTools
         InputSchemaJson = """
             {"type":"object","properties":{
               "space":{"type":"string","description":"空间名（可省略，默认第一个空间）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一，用于手里只有磁盘路径时定位知识库。检索收窄仍只用库内相对路径 filters.folder"},
               "depth":{"type":"integer","description":"目录树深度，默认 2"},
               "max_folders":{"type":"integer","description":"每层最多返回的目录数，默认 20"}},
              "additionalProperties":false}
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var depth = Clamp(GetInt(args, "depth") ?? 2, 1, 5);
             var maxFolders = Clamp(GetInt(args, "max_folders") ?? 20, 1, 200);
             var browse = new KnowledgeBrowseService(MetadataPath(space), () => CachedEntries(MetadataPath(space)));
@@ -148,13 +149,14 @@ public static class KbMcpTools
         InputSchemaJson = """
             {"type":"object","properties":{
               "space":{"type":"string","description":"空间名（可省略）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一"},
               "folder":{"type":"string","description":"只统计该目录及其子目录（相对路径，可省略）"},
               "limit":{"type":"integer","description":"每个分面最多返回的取值数，默认 30"}},
              "additionalProperties":false}
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var folder = GetString(args, "folder");
             var limit = Clamp(GetInt(args, "limit") ?? 30, 1, 200);
             var browse = new KnowledgeBrowseService(MetadataPath(space), () => CachedEntries(MetadataPath(space)));
@@ -214,6 +216,7 @@ public static class KbMcpTools
             {"type":"object","properties":{
               "query":{"type":"string","description":"检索词（自然语言，可含时间/格式/页数/语义线索）"},
               "space":{"type":"string","description":"空间名（可省略，默认第一个空间）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一，用于手里只有磁盘路径时定位知识库。检索收窄仍只用库内相对路径 filters.folder"},
               "limit":{"type":"integer","description":"本页条数，1-50，默认 10"},
               "offset":{"type":"integer","description":"跳过前 N 条（翻页用，填上一次返回的 next_offset），默认 0"},
               "allow_fallback":{"type":"boolean","description":"关键词零命中时是否返回分面过滤后的清单（默认 false；true 时结果带 is_fallback=true）"},
@@ -232,7 +235,7 @@ public static class KbMcpTools
         Handler = (args, ct) =>
         {
             var query = GetString(args, "query") ?? throw new ArgumentException("query 不能为空");
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var limit = Clamp(GetInt(args, "limit") ?? 10, 1, 50);
             var offset = Math.Max(0, GetInt(args, "offset") ?? 0);
             var allowFallback = GetBool(args, "allow_fallback") ?? false;
@@ -296,12 +299,13 @@ public static class KbMcpTools
               "id":{"type":"string","description":"内容 id（search_kb 返回的 hits[].id，可带 sha256: 前缀）"},
               "path":{"type":"string","description":"相对路径（id 与 path 二选一）"},
               "space":{"type":"string","description":"空间名（可省略）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一"},
               "include_describe":{"type":"boolean","description":"是否返回 describe 全文，默认 true"}},
              "additionalProperties":false}
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var browse = new KnowledgeBrowseService(MetadataPath(space), () => CachedEntries(MetadataPath(space)));
             var entry = ResolveEntry(browse, args);
             var includeDescribe = GetBool(args, "include_describe") ?? true;
@@ -323,12 +327,13 @@ public static class KbMcpTools
               "id":{"type":"string","description":"内容 id（与 path 二选一）"},
               "path":{"type":"string","description":"相对路径（与 id 二选一）"},
               "space":{"type":"string","description":"空间名（可省略）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一"},
               "limit":{"type":"integer","description":"返回条数上限，默认 20"}},
              "additionalProperties":false}
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var browse = new KnowledgeBrowseService(MetadataPath(space), () => CachedEntries(MetadataPath(space)));
             var entry = ResolveEntry(browse, args);
             var limit = Clamp(GetInt(args, "limit") ?? 20, 1, 200);
@@ -376,6 +381,7 @@ public static class KbMcpTools
         InputSchemaJson = """
             {"type":"object","properties":{
               "space":{"type":"string","description":"空间名（可省略）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一"},
               "path":{"type":"string","description":"相对路径（可省略，默认空间根）"},
               "offset":{"type":"integer","description":"跳过前 N 项，默认 0"},
               "limit":{"type":"integer","description":"本页项数，1-1000，默认 200"}},
@@ -383,7 +389,7 @@ public static class KbMcpTools
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var root = Path.GetFullPath(space.Path);
             var target = ResolveInside(root, GetString(args, "path") ?? ".");
             var offset = Math.Max(0, GetInt(args, "offset") ?? 0);
@@ -444,6 +450,7 @@ public static class KbMcpTools
         InputSchemaJson = """
             {"type":"object","properties":{
               "space":{"type":"string","description":"空间名（可省略）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一"},
               "path":{"type":"string","description":"相对路径"},
               "offset_chars":{"type":"integer","description":"从第 N 个字符开始读（翻页用），默认 0"},
               "max_chars":{"type":"integer","description":"本页字符数，1-32000，默认 8000"}},
@@ -451,7 +458,7 @@ public static class KbMcpTools
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var relative = GetString(args, "path") ?? throw new ArgumentException("path 不能为空");
             var root = Path.GetFullPath(space.Path);
             var full = ResolveInside(root, relative);
@@ -513,13 +520,14 @@ public static class KbMcpTools
         InputSchemaJson = """
             {"type":"object","properties":{
               "space":{"type":"string","description":"空间名（可省略）"},
+              "space_path":{"type":"string","description":"知识库物理路径（空间根目录或其子路径）；与 space 二选一"},
               "path":{"type":"string","description":"相对路径"},
               "include_describe":{"type":"boolean","description":"是否返回 describe 全文，默认 true"}},
              "required":["path"]}
             """,
         Handler = (args, _) =>
         {
-            var space = RequireSpace(configurationProvider(), GetString(args, "space"));
+            var space = RequireSpace(configurationProvider(), args);
             var browse = new KnowledgeBrowseService(MetadataPath(space), () => CachedEntries(MetadataPath(space)));
             var path = GetString(args, "path") ?? throw new ArgumentException("path 不能为空");
             var entry = browse.FindByPath(path)
@@ -801,6 +809,49 @@ public static class KbMcpTools
             ? configuration.Spaces.FirstOrDefault() ?? throw new InvalidOperationException("本机没有配置知识库空间")
             : configuration.Spaces.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
               ?? throw new InvalidOperationException($"找不到空间「{name}」；可用：{string.Join("、", configuration.Spaces.Select(s => s.Name))}");
+
+    /// <summary>
+    /// 解析工具入参里的空间定位：<c>space</c>（空间名）或 <c>space_path</c>（知识库物理路径）。
+    /// <para>
+    /// <c>space_path</c> 允许给空间根目录本身，也允许给根目录内的任意子路径（取其所属空间）——
+    /// 这样 agent 手里只有磁盘路径时也能定位知识库。
+    /// </para>
+    /// <para>
+    /// 注意：<c>space_path</c> 只用于<strong>定位知识库</strong>；检索收窄仍然只吃库内相对路径
+    /// （<c>filters.folder</c>），不开放物理路径检索——工具不提供按物理路径过滤命中的能力。
+    /// </para>
+    /// </summary>
+    private static SpaceDefinition RequireSpace(AppConfiguration configuration, string? name, string? spacePath)
+    {
+        if (!string.IsNullOrWhiteSpace(name)) return RequireSpace(configuration, name);
+        if (string.IsNullOrWhiteSpace(spacePath)) return RequireSpace(configuration, null);
+
+        string full;
+        try { full = Path.GetFullPath(spacePath.Trim()); }
+        catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
+        {
+            throw new ArgumentException($"space_path 无法规范化：{spacePath}");
+        }
+
+        var match = configuration.Spaces.FirstOrDefault(s =>
+        {
+            if (string.IsNullOrWhiteSpace(s.Path)) return false;
+            string root;
+            try { root = Path.GetFullPath(s.Path); }
+            catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException) { return false; }
+
+            var rootWithSeparator = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+            return string.Equals(full.TrimEnd(Path.DirectorySeparatorChar), root.TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase)
+                   || full.StartsWith(rootWithSeparator, StringComparison.OrdinalIgnoreCase);
+        });
+
+        return match ?? throw new InvalidOperationException(
+            $"没有知识库的物理路径包含「{spacePath}」；可用：{string.Join("、", configuration.Spaces.Select(s => $"{s.Name}（{s.Path}）"))}");
+    }
+
+    /// <summary>工具入参里的空间定位（<c>space</c> 名优先，其次 <c>space_path</c> 物理路径）。</summary>
+    private static SpaceDefinition RequireSpace(AppConfiguration configuration, JsonElement args) =>
+        RequireSpace(configuration, GetString(args, "space"), GetString(args, "space_path"));
 
     /// <summary>把用户给定的相对路径解析到空间根目录内（拒绝越界 ../）。</summary>
     private static string ResolveInside(string root, string relative)

@@ -92,9 +92,11 @@ public static class AboutCardRenderer
     private static FrameworkElement BuildTitleRow(AboutCardInfo card, string? pluginDirectory)
     {
         var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 0 图标
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 1 标题 + 徽标
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 2 ★ 药丸
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }); // 3 弹性留白
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });   // 4 版本
 
         var icon = BuildCardIcon(card, pluginDirectory);
         if (icon is not null)
@@ -125,6 +127,15 @@ public static class AboutCardRenderer
         Grid.SetColumn(titleCell, 1);
         row.Children.Add(titleCell);
 
+        // ★ 紧跟标题（留一点空隙），版本号推到行尾；主按钮视觉权重留给「检查更新」等动作
+        var star = BuildStarButton(card.StarRepo);
+        if (star is not null)
+        {
+            star.Margin = new Thickness(14, 0, 0, 0);
+            Grid.SetColumn(star, 2);
+            row.Children.Add(star);
+        }
+
         var versionText = string.IsNullOrWhiteSpace(card.Version)
             ? null
             : card.Version.StartsWith('v') ? card.Version : $"版本 {card.Version}";
@@ -138,7 +149,7 @@ public static class AboutCardRenderer
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0),
             };
-            Grid.SetColumn(version, 2);
+            Grid.SetColumn(version, 4);
             row.Children.Add(version);
         }
 
@@ -152,8 +163,7 @@ public static class AboutCardRenderer
         if (actions.Count == 0 && !string.IsNullOrWhiteSpace(card.ActionLabel) && card.Action is not null)
             actions.Add(new AboutAction(card.ActionLabel!, card.Action, AboutButtonStyle.Primary));
 
-        var star = BuildStarButton(card.StarRepo);
-        if (actions.Count == 0 && star is null) return null;
+        if (actions.Count == 0) return null;
 
         var footer = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         foreach (var action in actions)
@@ -161,11 +171,6 @@ public static class AboutCardRenderer
             var button = BuildButton(action.Label, action.Invoke, action.Style, action.Icon);
             button.Margin = new Thickness(0, 0, 8, 0);
             footer.Children.Add(button);
-        }
-        if (star is not null)
-        {
-            star.Margin = new Thickness(0, 0, 8, 0);
-            footer.Children.Add(star);
         }
         return footer;
     }
@@ -317,20 +322,53 @@ public static class AboutCardRenderer
         }
     }
 
-    /// <summary>★ 按钮：先渲染无数字版本，star 数异步到达后补上；点击用系统浏览器打开仓库页。</summary>
+    /// <summary>
+    /// ★ 药丸按钮：★ 图标常驻，star 数到达后以徽标形式补在右侧（未取到数就退化成纯 ★）。
+    /// 点击用系统浏览器打开仓库页——应用不代用户 star。
+    /// </summary>
     private static Button? BuildStarButton(string? repoSlug)
     {
         var url = GitHubStarService.RepoUrl(repoSlug);
         if (url is null || repoSlug is null) return null;
 
-        var button = new Button
+        var glyph = new TextBlock
         {
-            Content = "★ Star",
-            MinWidth = 96,
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Text = "★",
+            FontSize = 12.5,
+            Foreground = Brush("WarningBrush"),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        if (Application.Current.TryFindResource("ToolbarButton") is Style style) button.Style = style;
+
+        var countText = new TextBlock
+        {
+            Text = "Star",
+            FontSize = 11.5,
+            Foreground = Brush("SecondaryTextBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var countChip = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Brush("HoverBrush"),
+            Padding = new Thickness(5, 0, 5, 0),
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = countText,
+        };
+
+        var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        content.Children.Add(glyph);
+        content.Children.Add(countChip);
+
+        var button = new Button
+        {
+            Content = content,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            ToolTip = $"在 GitHub 上查看 {repoSlug}",
+        };
+        if (Application.Current.TryFindResource("StarPillButton") is Style style) button.Style = style;
         button.Click += (_, _) => OpenUrl(url);
 
         var dispatcher = Application.Current?.Dispatcher;
@@ -342,7 +380,9 @@ public static class AboutCardRenderer
             {
                 dispatcher.BeginInvoke(new Action(() =>
                 {
-                    button.Content = $"★ {count}";
+                    countText.Text = GitHubStarService.FormatCount(count);
+                    countText.Foreground = Brush("TextBrush");
+                    countChip.Visibility = Visibility.Visible;
                     button.ToolTip = $"在 GitHub 上查看 {repoSlug}（{count} stars）";
                 }));
             }

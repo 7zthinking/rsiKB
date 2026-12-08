@@ -533,4 +533,61 @@ public sealed class McpToolsTests : IDisposable
         Assert.DoesNotContain("分面前缀", searchDescription);
         Assert.Contains("filters", searchDescription);
     }
+
+    // ==================== 空间定位：space 名 / space_path 物理路径 ====================
+
+    /// <summary>手里只有磁盘路径时也能定位知识库：空间根目录本身与根目录内子路径都要认。</summary>
+    [Fact]
+    public async Task Search_AcceptsSpacePathAsRootOrSubPath()
+    {
+        var byRoot = await CallTool("search_kb", new { query = "四权融合", space_path = _spaceRoot });
+        Assert.True(HitCount(byRoot) > 0);
+
+        var bySubPath = await CallTool("search_kb", new { query = "四权融合", space_path = Path.Combine(_spaceRoot, "政策") });
+        Assert.True(HitCount(bySubPath) > 0);
+        Assert.Equal("测试空间", bySubPath.GetProperty("space").GetString());
+    }
+
+    /// <summary>检索收窄仍只吃库内相对路径：filters.folder 是唯一入口，不接受物理路径。</summary>
+    [Fact]
+    public async Task Search_FolderFilterStaysRelativeInsideSpace()
+    {
+        var payload = await CallTool("search_kb", new { query = "案例", filters = new { folder = "案例" } });
+
+        foreach (var hit in payload.GetProperty("hits").EnumerateArray())
+            Assert.StartsWith("案例", hit.GetProperty("path").GetString()!);
+    }
+
+    /// <summary>未知物理路径必须明确报错并列出可用空间，而不是静默回落到第一个空间。</summary>
+    [Fact]
+    public async Task Search_UnknownSpacePathFailsWithAvailableSpaces()
+    {
+        var request = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 9,
+            method = "tools/call",
+            @params = new { name = "search_kb", arguments = new { query = "四权融合", space_path = Path.Combine(Path.GetTempPath(), "不存在的知识库") } }
+        });
+        var response = await _server.HandleRequestAsync(request, null);
+        using var doc = JsonDocument.Parse(response!);
+        var result = doc.RootElement.GetProperty("result");
+
+        Assert.True(result.GetProperty("isError").GetBoolean());
+        Assert.Contains("测试空间", result.GetProperty("content")[0].GetProperty("text").GetString()!);
+    }
+
+    /// <summary>space 名与 space_path 同时给时以 space 名为准（与工具描述一致）。</summary>
+    [Fact]
+    public async Task Search_SpaceNameWinsOverSpacePath()
+    {
+        var payload = await CallTool("search_kb", new
+        {
+            query = "四权融合",
+            space = "测试空间",
+            space_path = Path.Combine(Path.GetTempPath(), "不存在的知识库")
+        });
+
+        Assert.Equal("测试空间", payload.GetProperty("space").GetString());
+    }
 }

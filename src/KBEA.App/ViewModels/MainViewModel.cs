@@ -73,11 +73,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _dialogs = dialogs;
         _worker = worker;
         _configuration = store.Load();
-        // LLM 摘要设置进程内快照（取第一个端点 + 默认模型名；设置保存时刷新）
-        var llmEndpoint = _configuration.LlmEndpoints.FirstOrDefault();
-        KBEA.Core.Models.LlmSettingsProvider.Update(llmEndpoint is null
-            ? null
-            : new KBEA.Core.Models.LlmSettings(llmEndpoint.Endpoint, llmEndpoint.Token, _configuration.LlmModel));
+        // LLM 配置进程内快照（按功能解析：功能指定 → 默认模型；设置保存时刷新）
+        KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(_configuration);
         KBEA.Core.Models.LlmClient.Log = message => DiagLog.Write(message);
         // MCP 只读服务承载在 Worker 后台进程（GUI 关闭后仍可用）——本进程不再启动；
         // 状态在 设置 → 服务与进程 查看。确保 Worker 拉起（已运行则复用）。
@@ -95,6 +92,16 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _tags = new TagPanelController(this, _dialogs);
         _remote = new RemoteLocationController(this, _dialogs, _worker);
         _teamShare = new TeamShareController(this, _dialogs, _team, _files, _ownsTeam);
+        // 右下角助手：静默提醒（插件推送源）+ 知识库搜索（LLM 调 MCP 工具，命中灌进检索视图）
+        var assistantSearch = new Services.AssistantSearchService(() => _configuration);
+        Assistant = new AssistantViewModel(
+            _configuration,
+            (question, ct) => assistantSearch.AskAsync(question, ct),
+            () => SelectedTab?.CurrentPath,
+            () => SelectedTab?.SelectedFile is { IsDirectory: false } file ? Path.GetExtension(file.Name) : null,
+            () => PluginBridge.Instance?.GetAssistantNotifications() ?? [],
+            outcome => ApplyAssistantOutcome(outcome));
+        Services.PluginBridge.Assistant = Assistant;
         _tree = new WorkspaceTreeController(this, _dialogs, _worker, _monitor, _teamShare.RemoveSpaceShares);
         NewSpaceCommand = new AsyncRelayCommand(_tree.NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(_tree.NewDirectoryAsync);
@@ -402,6 +409,23 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public bool IsRemoteSidebar => SidebarSection == SidebarSection.Remote;
     public bool IsAssistantOpen { get => _isAssistantOpen; set => SetProperty(ref _isAssistantOpen, value); }
 
+    /// <summary>右下角助手（静默提醒 + 知识库搜索）。</summary>
+    public AssistantViewModel Assistant { get; }
+
+    /// <summary>把助手的跨库检索命中灌进现有语义检索视图（结果仍在当前浏览窗口显示）。</summary>
+    private void ApplyAssistantOutcome(KBEA.Core.Knowledge.KnowledgeSearchService.SearchOutcome outcome)
+    {
+        KnowledgeSearch.Apply(outcome);
+        KnowledgeSearch.IsSearching = true;
+        IsCatalogView = false;
+        OnPropertyChanged(nameof(IsSearchView));
+        OnPropertyChanged(nameof(IsBrowserView));
+        OnPropertyChanged(nameof(IsEmptyView));
+        GlobalStatus = outcome.Hits.Count == 0
+            ? "助手检索未找到匹配文件。"
+            : $"助手检索命中 {outcome.Hits.Count} 项（候选 {outcome.TotalCandidates} 项）。";
+    }
+
     /// <summary>同步侧栏时抑制「清空选中态」，由调用方立即重建选中项。</summary>
     private bool _syncingSidebar;
 
@@ -626,6 +650,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             KnowledgeSearch.Apply(outcome);
             _teamShare.MergeTeamHits(query);
             KnowledgeSearch.IsSearching = true;
+            // 地址栏切到 search:// 协议并入历史（后退可回到检索结果）
+            tab.EnterSearchLocation(query, space.Name);
             IsCatalogView = false;
             OnPropertyChanged(nameof(IsSearchView));
             OnPropertyChanged(nameof(IsBrowserView));
@@ -728,6 +754,43 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         if (!KnowledgeSearch.IsSearching) return;
         KnowledgeSearch.Reset(); // IsSearching 变更会经构造器转发器刷新视图属性
+        SelectedTab?.ExitSearchLocation();
+    }
+
+    /// <summary>
+    /// 处理标签自身无法解析的位置：检索结果（重新检索）、跨空间知识库（切空间）、团队空间（提示）。
+    /// 历史栈在标签侧，这里只负责把位置变成实际视图。
+    /// </summary>
+    private async void OnHostNavigationRequested(object? sender, KBEA.Core.Models.NavLocation location)
+    {
+        if (sender is not MountTabViewModel tab || !ReferenceEquals(SelectedTab, tab)) return;
+
+        switch (location.Kind)
+        {
+            case KBEA.Core.Models.NavLocationKind.Search:
+                KnowledgeSearch.Query = location.Path;
+                await RunKnowledgeSearchAsync();
+                break;
+
+            case KBEA.Core.Models.NavLocationKind.KnowledgeBase:
+            {
+                var space = _configuration.Spaces.FirstOrDefault(s =>
+                    string.Equals(s.Name, location.Authority, StringComparison.OrdinalIgnoreCase));
+                if (space is null)
+                {
+                    GlobalStatus = $"未找到知识库「{location.Authority}」。";
+                    break;
+                }
+                OpenSpace(space, forceNew: false);
+                var target = Path.Combine(space.Path, location.Path.Replace('/', Path.DirectorySeparatorChar));
+                if (Directory.Exists(target) && SelectedTab is { } current) current.Navigate(target, recordHistory: false);
+                break;
+            }
+
+            case KBEA.Core.Models.NavLocationKind.Team:
+                GlobalStatus = $"团队空间「{location.Authority}/{location.Path}」需在侧栏「团队共享」中打开。";
+                break;
+        }
     }
 
     /// <summary>检索命中 → 图标绝对路径（空间根 + 相对路径；团队命中给空走通用图标）。</summary>
@@ -834,6 +897,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         tab.SelectionChanged += (_, _) => RefreshCommands();
         tab.GitStatusChanged += (_, _) => { if (SelectedTab == tab) RefreshCommands(); };
+        // 地址栏/历史里的跨类型位置（检索结果、跨空间、团队空间）由宿主处理
+        tab.HostNavigationRequested += OnHostNavigationRequested;
         // 标签/颜色标记回填完成 → 颜色按钮面跟随当前选中文件
         tab.TagsChanged += (_, _) => { if (SelectedTab == tab) _tags.UpdateTagColorMarker(); };        tab.PropertyChanged += (_, e) =>
         {

@@ -21,8 +21,10 @@ public sealed partial class MountTabViewModel : ObservableObject
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase) { ".txt", ".md", ".json", ".xml", ".csv", ".log", ".cs", ".xaml", ".sql", ".py", ".js", ".html", ".css", ".yml", ".yaml" };
     private static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp" };
     private readonly FileBrowserService _files;
-    private readonly Stack<string> _back = new();
-    private readonly Stack<string> _forward = new();
+    // 历史栈存 NavLocation（协议 + 路径），因此前进/后退可以跨类型保持（浏览 ↔ 检索结果 ↔ 团队空间）
+    private readonly Stack<KBEA.Core.Models.NavLocation> _back = new();
+    private readonly Stack<KBEA.Core.Models.NavLocation> _forward = new();
+    private KBEA.Core.Models.NavLocation _currentLocation = KBEA.Core.Models.NavLocation.LocalFile(string.Empty);
     private string _currentPath;
     private string _addressText = string.Empty;
     private FileEntry? _selectedFile;
@@ -36,6 +38,15 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     /// <summary>P4 详情面板插件动态字段（选中文件变化时由插件贡献刷新）。</summary>
     public System.Collections.ObjectModel.ObservableCollection<PluginFieldRow> PluginFields { get; } = [];
+
+    /// <summary>
+    /// 插件声明的预览段落候选（已过宿主护栏；顺序与显隐由视图侧调 <see cref="Views.Preview.PreviewLayout"/> 决定）。
+    /// 视图订阅 <see cref="PreviewSectionsChanged"/> 重建段落区。
+    /// </summary>
+    public System.Collections.ObjectModel.ObservableCollection<Views.Preview.PreviewSectionCandidate> PluginPreviewSections { get; } = [];
+
+    /// <summary>插件预览段落集合变化（选中文件变化时触发，UI 线程）。</summary>
+    public event EventHandler? PreviewSectionsChanged;
 
     /// <summary>
     /// WIKI 元数据（选中文件的 catalog 记录）——预览面板「WIKI 信息」分区。
@@ -252,30 +263,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         RefreshCommand = new RelayCommand(Refresh);
         OpenCommand = new RelayCommand(OpenSelected, () => SelectedFile is not null);
         SearchCommand = new RelayCommand(Search);
-        NavigateAddressCommand = new RelayCommand(() =>
-        {
-            if (AddressText.Trim().Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) { NavigateComputer(); return; }
-            if (!Directory.Exists(AddressText)) { AddressText = CurrentPath; return; }
-            var fullPath = Path.GetFullPath(AddressText);
-            var rootPrefix = RootPath.EndsWith(Path.DirectorySeparatorChar) ? RootPath : RootPath + Path.DirectorySeparatorChar;
-            if (!IsLocal && !fullPath.Equals(RootPath, StringComparison.OrdinalIgnoreCase) && !fullPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                AddressText = CurrentPath;
-                return;
-            }
-            if (IsLocal)
-            {
-                var newRoot = Path.GetPathRoot(fullPath) ?? RootPath;
-                if (!newRoot.Equals(RootPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    RootPath = newRoot;
-                    _transientSpace.Path = newRoot;
-                    Directories.Clear();
-                    Directories.Add(new FolderNodeViewModel(this, RootPath, RootPath, _files));
-                }
-            }
-            Navigate(fullPath);
-        });
+        NavigateAddressCommand = new RelayCommand(NavigateAddress);
         TogglePreviewCommand = new RelayCommand(() => IsPreviewVisible = !IsPreviewVisible);
         CopyCommand = new RelayCommand(CopySelected, () => SelectedFile is not null);
         CutCommand = new RelayCommand(CutSelected, () => SelectedFile is not null);
@@ -427,6 +415,29 @@ public sealed partial class MountTabViewModel : ObservableObject
         }
     }
     public string AddressText { get => _addressText; set => SetProperty(ref _addressText, value); }
+
+    /// <summary>当前地址位置（协议 + 路径）；历史栈与地址栏 chip 都以它为准。</summary>
+    public KBEA.Core.Models.NavLocation CurrentLocation
+    {
+        get => _currentLocation;
+        private set
+        {
+            if (_currentLocation.SameAs(value)) return;
+            _currentLocation = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(AddressSchemeLabel));
+            OnPropertyChanged(nameof(AddressSchemeTooltip));
+        }
+    }
+
+    /// <summary>地址栏左侧协议标签文本（协议转译成标签显示）。</summary>
+    public string AddressSchemeLabel => CurrentLocation.ChipText;
+
+    /// <summary>地址栏协议标签的悬停说明（完整地址）。</summary>
+    public string AddressSchemeTooltip => CurrentLocation.ToAddress();
+
+    /// <summary>需要宿主处理的位置跳转（跨空间 / 检索结果 / 团队空间）；标签自身无法解析时抛出。</summary>
+    public event EventHandler<KBEA.Core.Models.NavLocation>? HostNavigationRequested;
     public bool IsOnline => IsComputer || Directory.Exists(RootPath);
     public string OnlineText => IsOnline ? "在线" : "离线";
     public string SyncText => IsLocal ? "本地浏览" : Space.LastSyncAt.HasValue ? $"同步 {Space.LastSyncAt.Value:MM-dd HH:mm}" : "尚未同步";
@@ -637,9 +648,10 @@ public sealed partial class MountTabViewModel : ObservableObject
     public void Navigate(string path, bool recordHistory = true)
     {
         if (!Directory.Exists(path)) return;
-        if (recordHistory && !string.Equals(CurrentPath, path, StringComparison.OrdinalIgnoreCase))
+        var target = LocationForPath(path);
+        if (recordHistory && !target.SameAs(CurrentLocation))
         {
-            _back.Push(CurrentPath);
+            _back.Push(CurrentLocation);
             _forward.Clear();
         }
         if (IsComputer)
@@ -649,30 +661,106 @@ public sealed partial class MountTabViewModel : ObservableObject
             _transientSpace.Path = RootPath;
         }
         CurrentPath = path;
-        AddressText = path;
+        CurrentLocation = target;
+        AddressText = target.EditableText;
         LoadFiles(_files.GetEntries(path, RootPath));
         _ = RefreshGitStatusAsync();
-        BackCommand.NotifyCanExecuteChanged();
-        ForwardCommand.NotifyCanExecuteChanged();
-        UpCommand.NotifyCanExecuteChanged();
+        NotifyHistoryChanged();
     }
 
     private void NavigateComputer(bool recordHistory = true)
     {
-        if (recordHistory && !IsComputer)
+        var target = KBEA.Core.Models.NavLocation.LocalFile(ComputerPath);
+        if (recordHistory && !target.SameAs(CurrentLocation))
         {
-            _back.Push(CurrentPath);
+            _back.Push(CurrentLocation);
             _forward.Clear();
         }
         RootPath = ComputerPath;
         // 只写临时空间，绝不能改配置里工作空间的 Path
         _transientSpace.Path = ComputerPath;
         CurrentPath = ComputerPath;
-        AddressText = ComputerPath;
+        CurrentLocation = target;
+        AddressText = target.EditableText;
         LoadComputer();
+        NotifyHistoryChanged();
+    }
+
+    private void NotifyHistoryChanged()
+    {
         BackCommand.NotifyCanExecuteChanged();
         ForwardCommand.NotifyCanExecuteChanged();
         UpCommand.NotifyCanExecuteChanged();
+    }
+
+    /// <summary>把当前物理路径换算成带协议的位置（知识库内 → kbea://，编目目录 → catalog://，其余 → file://）。</summary>
+    private KBEA.Core.Models.NavLocation LocationForPath(string path)
+    {
+        if (path.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase))
+            return KBEA.Core.Models.NavLocation.LocalFile(ComputerPath);
+        if (CatalogDirectoryName is not null)
+            return KBEA.Core.Models.NavLocation.Catalog(path);
+        if (_workspaceSpace is { } space && !IsLocal)
+        {
+            var relative = RelativeInSpace(space.Path, path);
+            if (!relative.Equals(path, StringComparison.Ordinal))
+                return KBEA.Core.Models.NavLocation.KnowledgeBase(space.Name, relative);
+        }
+        return KBEA.Core.Models.NavLocation.LocalFile(path);
+    }
+
+    /// <summary>进入检索结果态：把检索位置压入历史，地址栏切到 <c>search://</c>。</summary>
+    public void EnterSearchLocation(string query, string? spaceName)
+    {
+        var target = KBEA.Core.Models.NavLocation.Search(query, spaceName);
+        if (target.SameAs(CurrentLocation)) return;
+        _back.Push(CurrentLocation);
+        _forward.Clear();
+        CurrentLocation = target;
+        AddressText = target.EditableText;
+        NotifyHistoryChanged();
+    }
+
+    /// <summary>退出检索结果态：把检索位置留在历史里（后退可回到检索结果），地址栏回到浏览位置。</summary>
+    public void ExitSearchLocation()
+    {
+        if (CurrentLocation.Kind != KBEA.Core.Models.NavLocationKind.Search) return;
+        var browse = LocationForPath(CurrentPath);
+        _back.Push(CurrentLocation);
+        _forward.Clear();
+        CurrentLocation = browse;
+        AddressText = browse.EditableText;
+        NotifyHistoryChanged();
+    }
+
+    /// <summary>按位置恢复视图（后退/前进与地址栏回车共用）。</summary>
+    private void ApplyLocation(KBEA.Core.Models.NavLocation location)
+    {
+        switch (location.Kind)
+        {
+            case KBEA.Core.Models.NavLocationKind.Search:
+            case KBEA.Core.Models.NavLocationKind.Team:
+                HostNavigationRequested?.Invoke(this, location);
+                return;
+
+            case KBEA.Core.Models.NavLocationKind.KnowledgeBase:
+            {
+                // 同空间内直接定位；跨空间要宿主切空间，交给宿主处理
+                if (_workspaceSpace is { } space
+                    && string.Equals(space.Name, location.Authority, StringComparison.OrdinalIgnoreCase))
+                {
+                    var target = Path.Combine(space.Path, location.Path.Replace('/', Path.DirectorySeparatorChar));
+                    if (Directory.Exists(target)) { Navigate(target, recordHistory: false); return; }
+                }
+                HostNavigationRequested?.Invoke(this, location);
+                return;
+            }
+
+            default:
+                if (location.Path.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) NavigateComputer(false);
+                else if (Directory.Exists(location.Path)) Navigate(location.Path, recordHistory: false);
+                break;
+        }
     }
 
     private void LoadComputer()
@@ -917,23 +1005,17 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void Back()
     {
         if (_back.Count == 0) return;
-        _forward.Push(CurrentPath);
-        var target = _back.Pop();
-        if (target.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) NavigateComputer(false);
-        else Navigate(target, false);
-        BackCommand.NotifyCanExecuteChanged();
-        ForwardCommand.NotifyCanExecuteChanged();
+        _forward.Push(CurrentLocation);
+        ApplyLocation(_back.Pop());
+        NotifyHistoryChanged();
     }
 
     private void Forward()
     {
         if (_forward.Count == 0) return;
-        _back.Push(CurrentPath);
-        var target = _forward.Pop();
-        if (target.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) NavigateComputer(false);
-        else Navigate(target, false);
-        BackCommand.NotifyCanExecuteChanged();
-        ForwardCommand.NotifyCanExecuteChanged();
+        _back.Push(CurrentLocation);
+        ApplyLocation(_forward.Pop());
+        NotifyHistoryChanged();
     }
 
     private bool CanGoUp() => IsLocal
@@ -960,6 +1042,64 @@ public sealed partial class MountTabViewModel : ObservableObject
         else Process.Start(new ProcessStartInfo(SelectedFile.FullPath) { UseShellExecute = true });
     }
 
+    /// <summary>
+    /// 地址栏回车：带协议前缀（<c>kbea://</c> / <c>file:///</c> / <c>search://</c> / <c>team://</c> / <c>catalog://</c>）
+    /// 按协议分发；不带前缀按当前协议当作路径处理（检索态下当作新查询）。
+    /// </summary>
+    private void NavigateAddress()
+    {
+        var input = AddressText?.Trim() ?? string.Empty;
+        if (input.Length == 0) { AddressText = CurrentLocation.EditableText; return; }
+
+        // 协议地址：kbea:// / file:/// / search:// / team:// / catalog://
+        if (KBEA.Core.Models.NavLocation.TryParse(input, out var parsed))
+        {
+            if (parsed.SameAs(CurrentLocation)) return;
+            _back.Push(CurrentLocation);
+            _forward.Clear();
+            ApplyLocation(parsed);
+            NotifyHistoryChanged();
+            return;
+        }
+
+        // 未知协议（如 http://）：本轮只保留协议位，不做内嵌浏览，明确回落
+        if (KBEA.Core.Models.NavLocation.HasScheme(input))
+        {
+            AddressText = CurrentLocation.EditableText;
+            return;
+        }
+
+        // 检索态下裸文本 = 新查询（由宿主重新检索）
+        if (CurrentLocation.Kind == KBEA.Core.Models.NavLocationKind.Search)
+        {
+            HostNavigationRequested?.Invoke(this, KBEA.Core.Models.NavLocation.Search(input, CurrentLocation.Authority));
+            return;
+        }
+
+        if (input.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) { NavigateComputer(); return; }
+        if (!Directory.Exists(input)) { AddressText = CurrentLocation.EditableText; return; }
+
+        var fullPath = Path.GetFullPath(input);
+        var rootPrefix = RootPath.EndsWith(Path.DirectorySeparatorChar) ? RootPath : RootPath + Path.DirectorySeparatorChar;
+        if (!IsLocal && !fullPath.Equals(RootPath, StringComparison.OrdinalIgnoreCase) && !fullPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            AddressText = CurrentLocation.EditableText;
+            return;
+        }
+        if (IsLocal)
+        {
+            var newRoot = Path.GetPathRoot(fullPath) ?? RootPath;
+            if (!newRoot.Equals(RootPath, StringComparison.OrdinalIgnoreCase))
+            {
+                RootPath = newRoot;
+                _transientSpace.Path = newRoot;
+                Directories.Clear();
+                Directories.Add(new FolderNodeViewModel(this, RootPath, RootPath, _files));
+            }
+        }
+        Navigate(fullPath);
+    }
+
     private void Search()
     {
         if (IsComputer) { LoadComputer(); return; }
@@ -973,6 +1113,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         PreviewImage = null;
         RefreshPluginFields();
+        RefreshPluginPreviewSections();
         LoadWikiMetadataAsync();
         var bridge = Services.PluginBridge.Instance;
         if (SelectedFile is null || SelectedFile.IsDirectory || !File.Exists(SelectedFile.FullPath))
@@ -1034,6 +1175,20 @@ public sealed partial class MountTabViewModel : ObservableObject
         foreach (var (name, value) in Services.PluginBridge.GetPluginFields(path))
             PluginFields.Add(new PluginFieldRow(name, value));
         HasPluginFields = PluginFields.Count > 0;
+    }
+
+    /// <summary>
+    /// 刷新插件声明的预览段落（选中文件变化后调用；失败静默，不影响内置段落）。
+    /// 段落内容在宿主护栏里已收敛，这里只负责收集与通知视图重建。
+    /// </summary>
+    private void RefreshPluginPreviewSections()
+    {
+        PluginPreviewSections.Clear();
+        var path = SelectedFile?.FullPath;
+        if (!string.IsNullOrEmpty(path) && SelectedFile?.IsDirectory != true)
+            foreach (var candidate in Services.PluginBridge.GetPreviewSectionCandidates(path))
+                PluginPreviewSections.Add(candidate);
+        PreviewSectionsChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>

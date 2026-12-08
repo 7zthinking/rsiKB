@@ -31,7 +31,9 @@ public partial class SettingsWindow : Window
     /// <param name="pluginPages">P4 插件设置页（经 PluginHostService 收集，UI 线程构建）。</param>
     /// <param name="onPluginSave">宿主「保存设置」时回调插件保存（SettingsWindow 不感知具体插件）。</param>
     public SettingsWindow(AppConfiguration configuration,
-        IReadOnlyList<KBEA.Core.Plugins.SettingsPageVm>? pluginPages = null, Action? onPluginSave = null)
+        IReadOnlyList<KBEA.Core.Plugins.SettingsPageVm>? pluginPages = null, Action? onPluginSave = null,
+        IReadOnlyList<KBEA.Core.Plugins.LlmFeatureInfo>? llmFeatures = null,
+        ViewModels.AssistantViewModel? assistant = null)
     {
         InitializeComponent();
 
@@ -53,6 +55,8 @@ public partial class SettingsWindow : Window
         // 把 LlmEndpoints 同步到可观察集合供 DataGrid 使用；为空时预填本地 Ollama 默认端点
         if (clone.LlmEndpoints.Count == 0)
             clone.LlmEndpoints.Add(new LlmEndpointConfig { Name = "本地 Ollama", Endpoint = "http://localhost:11434/v1", Token = "" });
+        // 旧配置迁移：全局模型名落到端点行 + 推导默认模型引用（幂等）
+        KBEA.Core.Models.LlmModelResolver.Migrate(clone);
         foreach (var ep in clone.LlmEndpoints)
             LlmEndpoints.Add(ep);
 
@@ -62,7 +66,8 @@ public partial class SettingsWindow : Window
         _panels["kbaccess"] = new Settings.KnowledgeAccessPanel(dc);
         _panels["git"] = new Settings.GitPanel(dc);
         _panels["appearance"] = new Settings.AppearancePanel(dc);
-        _panels["model"] = new Settings.ModelPanel(dc, LlmEndpoints);
+        _panels["model"] = new Settings.ModelPanel(dc, LlmEndpoints, llmFeatures);
+        if (assistant is not null) _panels["assistant"] = new Settings.AssistantPanel(assistant);
         _panels["service"] = new Settings.ServicePanel(dc);
         _panels["organization"] = new Settings.OrganizationPanel(dc); // 已并入原「共享设置」内容
         _panels["plugins"] = new Settings.PluginsPanel();
@@ -116,6 +121,10 @@ public partial class SettingsWindow : Window
         _configuration.Theme = edited.Theme;
         _configuration.LlmEndpoints = [.. LlmEndpoints];
         _configuration.LlmModel = edited.LlmModel;
+        _configuration.DefaultModelRef = edited.DefaultModelRef;
+        _configuration.FeatureModels = edited.FeatureModels;
+        _configuration.AssistantSilentEnabled = edited.AssistantSilentEnabled;
+        _configuration.AssistantMutedSources = edited.AssistantMutedSources;
         _configuration.Organizations = edited.Organizations;
         _configuration.OrganizationShares = edited.OrganizationShares;
         _configuration.TeamCacheLimitGb = edited.TeamCacheLimitGb;
@@ -124,11 +133,8 @@ public partial class SettingsWindow : Window
         _configuration.McpEnabled = edited.McpEnabled;
         _configuration.McpPort = edited.McpPort;
         _configuration.McpToken = edited.McpToken;
-        // LLM 摘要设置即时更新进程内快照（Worker 进程重启后生效）
-        var endpoint = _configuration.LlmEndpoints.FirstOrDefault();
-        KBEA.Core.Models.LlmSettingsProvider.Update(endpoint is null
-            ? null
-            : new KBEA.Core.Models.LlmSettings(endpoint.Endpoint, endpoint.Token, _configuration.LlmModel));
+        // LLM 配置即时更新进程内快照（按功能解析；Worker 进程重启后生效）
+        KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(_configuration);
         // P5：插件启用状态写回各自 plugin.json（失败只提示，不阻断其他设置保存）
         var pluginErrors = SavePluginEnableStates();
         // P4：先回调插件保存（插件自行持久化），再关闭窗口

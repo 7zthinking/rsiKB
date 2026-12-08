@@ -481,12 +481,14 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             entry.Properties.Remove("__summary_mode");
         }
 
-        var settings = LlmSettingsProvider.Current;
-        if (settings is null)
+        // 按功能解析模型：功能指定 → 默认模型；未设默认模型时明确报错（不静默跳过）
+        var resolution = LlmSettingsProvider.Resolve(LlmFeatures.WikiSummary);
+        if (resolution.Model is not { } model)
         {
-            progress?.Report("未配置 LLM 端点，跳过语义摘要（设置 → 模型设置）");
+            progress?.Report($"跳过语义摘要：{resolution.Error}");
             return;
         }
+        var settings = new LlmSettings(model.Endpoint, model.Token, model.Model);
         if (pending.Count == 0)
         {
             progress?.Report("所有文件均已具有语义摘要");
