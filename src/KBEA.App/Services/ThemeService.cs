@@ -25,11 +25,18 @@ public static class ThemeService
     private static readonly (string Light, string Dark) Success = ("#FF14804A", "#FF57C98B");
     private static readonly (string Light, string Dark) Warning = ("#FFB54708", "#FFFFC766");
 
-    /// <summary>受 branding 覆盖的语义键。发行方只能改这几个——焦点色与
-    /// 强调底上的前景色（OnAccentBrush）刻意排除：无障碍达标是硬要求，
-    /// 不允许发行方配色把它们调没。</summary>
+    /// <summary>
+    /// 受 branding 覆盖的语义键。发行方可配 Accent 主色，Strong/Hover/Pressed 等交互态色阶
+    /// 从主色自动衍生，不需要发行方逐个配置。
+    /// 焦点色与强调底上的前景色（OnAccentBrush）刻意排除：无障碍达标是硬要求。
+    /// </summary>
     private static readonly string[] BrandableKeys =
-        { "AccentBrush", "AccentSoftBrush", "SuccessBrush", "WarningBrush" };
+    {
+        "AccentBrush", "AccentStrongBrush", "AccentSoftBrush",
+        "AccentHoverBrush", "AccentPressedBrush", "AccentBorderHoverBrush",
+        "FocusBrush",
+        "SuccessBrush", "WarningBrush"
+    };
 
     /// <summary>支持的主题名（大小写不敏感）。</summary>
     public static bool IsKnownTheme(string theme) =>
@@ -51,8 +58,26 @@ public static class ThemeService
         // 发行方配色会破坏它。
         if (!highContrast)
         {
-            Override("AccentBrush", Pick(branding.Accent, dark ? Accent.Dark : Accent.Light));
-            Override("AccentSoftBrush", Pick(branding.AccentSoft, dark ? AccentSoft.Dark : AccentSoft.Light));
+            // 发行方配了 Accent 主色 → 自动衍生整套交互态色阶
+            if (BrandingColor.TryParse(branding.Accent, out var accentHex))
+            {
+                var palette = BrandingColor.DeriveAccentPalette(accentHex, dark);
+                Override("AccentBrush", palette.Base);
+                Override("AccentStrongBrush", palette.Strong);
+                Override("AccentHoverBrush", palette.Hover);
+                Override("AccentPressedBrush", palette.Pressed);
+                Override("AccentBorderHoverBrush", palette.BorderHover);
+                Override("FocusBrush", palette.Focus);
+                // Soft 允许发行方显式覆盖（不满意衍生的浅色态时可自己配）
+                Override("AccentSoftBrush", BrandingColor.Pick(branding.AccentSoft, palette.Soft));
+            }
+            else
+            {
+                // 没配 Accent：用内置 fallback，Strong/Hover 等保持主题 xaml 硬编码不动
+                Override("AccentBrush", dark ? Accent.Dark : Accent.Light);
+                Override("AccentSoftBrush", Pick(branding.AccentSoft, dark ? AccentSoft.Dark : AccentSoft.Light));
+            }
+
             Override("SuccessBrush", Pick(branding.Success, dark ? Success.Dark : Success.Light));
             Override("WarningBrush", Pick(branding.Warning, dark ? Warning.Dark : Warning.Light));
         }
