@@ -14,7 +14,7 @@ Directory.CreateDirectory(Path.Combine(docs, "2026"));
 // 造 3 个 pptx：30页(8月, 简化版名)、45页(7月)、60页(5月)
 MakePptx(Path.Combine(docs, "2026", "项目方案汇报.pptx"), 30, "方案要点" + new string('甲', 200));
 MakePptx(Path.Combine(docs, "2026", "项目方案汇报v2.pptx"), 45, "方案要点" + new string('乙', 300));
-MakePptx(Path.Combine(docs, "项目方案汇报.pptx"), 60, "方案要点" + new string('丙', 400));
+MakePptx(Path.Combine(docs, "2026", "项目方案汇报_旧版.pptx"), 60, "方案要点" + new string('丙', 400));
 
 // 造 2 个 docx：一个 12 页(8月, 偏技术)，一个 8 页
 MakeDocx(Path.Combine(docs, "2026", "接口技术方案.docx"), 12);
@@ -30,7 +30,7 @@ File.WriteAllText(Path.Combine(docs, "2026", "会议纪要.md"), "# 会议纪要
 var now = DateTime.Now;
 SetTime(Path.Combine(docs, "2026", "项目方案汇报.pptx"), new DateTime(now.Year, 8, 10));
 SetTime(Path.Combine(docs, "2026", "项目方案汇报v2.pptx"), new DateTime(now.Year, 7, 15));
-SetTime(Path.Combine(docs, "项目方案汇报.pptx"), new DateTime(now.Year, 5, 20));
+SetTime(Path.Combine(docs, "2026", "项目方案汇报_旧版.pptx"), new DateTime(now.Year, 5, 20));
 SetTime(Path.Combine(docs, "2026", "接口技术方案.docx"), new DateTime(now.Year, 8, 3));
 SetTime(Path.Combine(docs, "2026", "接口技术方案简化版.docx"), new DateTime(now.Year, 8, 20));
 SetTime(Path.Combine(docs, "2026", "合同扫描件.pdf"), new DateTime(now.Year, 8, 25));

@@ -2,7 +2,7 @@
 
 面向第三方插件开发者。读完本文你将能独立写出一个可被 KBEA 加载、并在工具栏/设置页/详情面板/预览中展现功能的插件。
 
-- **宿主版本**：以 `Directory.Build.props` 的 `<Version>` 为准（当前 0.7.1）；发版时由 tag 覆盖
+- **宿主版本**：以 `Directory.Build.props` 的 `<Version>` 为准（当前 0.8.0）；发版时由 tag 覆盖
 - **契约命名空间**：`KBEA.Core.Plugins`
 - **契约程序集**：`KBEA.Core.dll`（插件直接引用即可）
 - **参考实现**：`src/KBEA.Plugin.Sample`（样例）、`src/KBEA.Plugin.Git`（完整功能插件）
