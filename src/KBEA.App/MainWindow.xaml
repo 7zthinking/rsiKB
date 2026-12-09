@@ -1036,13 +1036,17 @@
                     </DataGrid>
                 </Grid>
 
-                <Border x:Name="AssistantHost" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,18">
+                <!-- 小助手站在底线上（状态栏上沿），可拖动 -->
+                <Border x:Name="AssistantHost" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,2">
                     <Grid>
                         <!-- 静默提醒气泡：间歇弹出，插件可扩展推送源；打开搜索时自动隐藏 -->
-                        <Border Margin="0,0,0,64" HorizontalAlignment="Right" MaxWidth="300"
+                        <Border Margin="0,0,0,56" HorizontalAlignment="Right" MaxWidth="300"
                                 Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1" CornerRadius="10" Padding="12,10"
                                 Visibility="{Binding Assistant.IsBubbleVisible, Converter={StaticResource BoolToVisibility}}">
+                            <Border.Effect>
+                                <DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="0.28" Color="#FF000000" />
+                            </Border.Effect>
                             <StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                     <TextBlock Text="{Binding Assistant.NotificationSourceLabel}" FontSize="10"
@@ -1065,29 +1069,48 @@
                                         ToolTip="知识助手：点击打开知识库搜索（可拖动）">
                             <controls:Thumb.Template>
                                 <ControlTemplate TargetType="controls:Thumb">
-                                    <Border Width="54" Height="54" CornerRadius="27" Background="{DynamicResource AccentBrush}" Cursor="Hand">
-                                        <TextBlock Text="✦" FontSize="25" Foreground="White" HorizontalAlignment="Center" />
-                                    </Border>
+                                    <Grid Background="Transparent">
+                                        <toolbar:AssistantMascot x:Name="Mascot" />
+                                    </Grid>
                                 </ControlTemplate>
                             </controls:Thumb.Template>
                         </controls:Thumb>
 
                         <!-- 知识库搜索对话气泡：只保留一条对话记录；点别处收起并回到静默提醒 -->
                         <Popup x:Name="AssistantPopup" PlacementTarget="{Binding ElementName=AssistantButton}" IsOpen="{Binding Assistant.IsOpen, Mode=OneWay}"
-                               Placement="Top" StaysOpen="False" AllowsTransparency="True" Closed="AssistantPopup_Closed">
-                            <Border Width="360" Height="460" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
-                                    BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12"
+                               Placement="Top" StaysOpen="False" AllowsTransparency="True" Opened="AssistantPopup_Opened"
+                               Closed="AssistantPopup_Closed">
+                            <Border x:Name="AssistantPopupBorder" Width="360" Height="300" Background="{DynamicResource CardBackground}"
+                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="16,10,16,16" Margin="0,0,0,10"
                                     helpers:SmoothScroll.Enabled="True">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.34" Color="#FF000000" />
+                                </Border.Effect>
                                 <Grid>
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <Grid Margin="0,0,0,8">
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+                                    <!-- 顶部拉大把手：往左上拖 = 加宽加高；双击恢复默认大小 -->
+                                    <controls:Thumb x:Name="AssistantResizeGrip" Grid.Row="0" Height="12" Margin="0,-6,0,2"
+                                                    Cursor="SizeNWSE" DragDelta="AssistantResize_DragDelta"
+                                                    AutomationProperties.Name="拖动调整助手窗口大小" ToolTip="拖动调整大小（双击恢复默认）">
+                                        <controls:Thumb.Template>
+                                            <ControlTemplate TargetType="controls:Thumb">
+                                                <Grid Background="Transparent">
+                                                    <Border Width="34" Height="4" CornerRadius="2" Background="{DynamicResource BorderBrush}"
+                                                            HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.8" />
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </controls:Thumb.Template>
+                                    </controls:Thumb>
+
+                                    <Grid Grid.Row="1" Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="✦ 知识库搜索" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         <Button Grid.Column="1" Content="×" Padding="6,0" Background="Transparent" BorderThickness="0"
                                                 Command="{Binding Assistant.CloseCommand}" AutomationProperties.Name="关闭助手" />
                                     </Grid>
 
-                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                         <StackPanel>
                                             <TextBlock Text="问点什么，例如「揭阳今年的资产材料」。助手会调用知识库检索工具，命中显示在当前浏览窗口。"
                                                        TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource SecondaryTextBrush}"
@@ -1120,10 +1143,10 @@
                                         </StackPanel>
                                     </ScrollViewer>
 
-                                    <TextBlock Grid.Row="2" Text="{Binding Assistant.StatusText}" FontSize="11" Margin="0,4,0,4"
+                                    <TextBlock Grid.Row="3" Text="{Binding Assistant.StatusText}" FontSize="11" Margin="0,4,0,4"
                                                Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" />
 
-                                    <Grid Grid.Row="3">
+                                    <Grid Grid.Row="4">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBox Text="{Binding Assistant.InputText, UpdateSourceTrigger=PropertyChanged}" KeyDown="Assistant_KeyDown"
                                                  Height="32" VerticalAlignment="Center" ToolTip="输入问题后按 Enter 发送" />

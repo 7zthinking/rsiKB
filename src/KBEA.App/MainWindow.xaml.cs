@@ -40,6 +40,11 @@ public partial class MainWindow : Window
         // Thumb 按下时会自己捕获鼠标并把事件标记为已处理，所以必须用 AddHandler(handledEventsToo: true) 才收得到抬起事件。
         AssistantButton.AddHandler(UIElement.MouseLeftButtonDownEvent, new MouseButtonEventHandler(AssistantThumb_MouseDown), true);
         AssistantButton.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler(AssistantThumb_MouseUp), true);
+        // 小助手形象在 Thumb 模板里，取出来用于点击时播放笑眼
+        AssistantButton.ApplyTemplate();
+        _assistantMascot = AssistantButton.Template.FindName("Mascot", AssistantButton) as Controls.AssistantMascot;
+        // 气泡顶部把手：Thumb 会把鼠标事件标记为已处理，双击恢复默认尺寸同样要 handledEventsToo
+        AssistantResizeGrip.AddHandler(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(AssistantResize_Reset), true);
         WindowChromeService.Attach(this);
         // 最小宽度 = 屏幕 1/3
         MinWidth = SystemParameters.PrimaryScreenWidth / 3.0;
@@ -927,6 +932,10 @@ public partial class MainWindow : Window
 
     private Point _assistantDownPoint;
     private bool _assistantOpenAtDown;
+    private Controls.AssistantMascot? _assistantMascot;
+    // 气泡尺寸：默认高度 = 窗口 1/3；用户拖过把手后按用户尺寸保留（本次会话内）
+    private double _assistantPopupWidth = 360;
+    private double _assistantPopupHeight;
 
     private void AssistantThumb_MouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -940,6 +949,7 @@ public partial class MainWindow : Window
         var delta = e.GetPosition(this) - _assistantDownPoint;
         if (Math.Abs(delta.X) > 4 || Math.Abs(delta.Y) > 4) return;
         e.Handled = true;
+        _assistantMascot?.Cheer();
         if (_assistantOpenAtDown) ViewModel.Assistant.Close();
         else ViewModel.Assistant.OpenSearch();
     }
@@ -949,7 +959,7 @@ public partial class MainWindow : Window
         var margin = AssistantHost.Margin;
         AssistantHost.Margin = new Thickness(0, 0,
             Math.Clamp(margin.Right - e.HorizontalChange, 8, Math.Max(8, ActualWidth - 400)),
-            Math.Clamp(margin.Bottom - e.VerticalChange, 38, Math.Max(38, ActualHeight - 160)));
+            Math.Clamp(margin.Bottom - e.VerticalChange, 2, Math.Max(2, ActualHeight - 160)));
     }
 
     /// <summary>助手输入框回车 = 发送。</summary>
@@ -962,6 +972,42 @@ public partial class MainWindow : Window
 
     /// <summary>对话气泡被收起（点别处 / Esc）→ 回到静默提醒模式。</summary>
     private void AssistantPopup_Closed(object? sender, EventArgs e) => ViewModel.Assistant.Close();
+
+    /// <summary>对话气泡展开：默认高度取窗口 1/3（矮一点），并与圆钮右对齐。</summary>
+    private void AssistantPopup_Opened(object? sender, EventArgs e)
+    {
+        _assistantMascot?.Cheer();
+        ApplyAssistantPopupSize();
+    }
+
+    private void ApplyAssistantPopupSize()
+    {
+        if (_assistantPopupHeight <= 0)
+            _assistantPopupHeight = Math.Clamp(ActualHeight / 3.0, 240, 460);
+        AssistantPopupBorder.Width = _assistantPopupWidth;
+        AssistantPopupBorder.Height = _assistantPopupHeight;
+        // Placement=Top 默认是「居中对齐」，这里改成右对齐，避免气泡被挤出屏幕右侧
+        AssistantPopup.HorizontalOffset = (AssistantButton.ActualWidth - _assistantPopupWidth) / 2.0;
+    }
+
+    /// <summary>顶部把手：往左上拖 = 加宽加高。</summary>
+    private void AssistantResize_DragDelta(object sender, DragDeltaEventArgs e)
+    {
+        var maxHeight = Math.Max(320, ActualHeight - 180);
+        var maxWidth = Math.Max(360, Math.Min(760, ActualWidth - 80));
+        _assistantPopupHeight = Math.Clamp(AssistantPopupBorder.Height - e.VerticalChange, 220, maxHeight);
+        _assistantPopupWidth = Math.Clamp(AssistantPopupBorder.Width - e.HorizontalChange, 300, maxWidth);
+        ApplyAssistantPopupSize();
+    }
+
+    /// <summary>双击把手：恢复默认大小（高度回到窗口 1/3）。</summary>
+    private void AssistantResize_Reset(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        _assistantPopupWidth = 360;
+        _assistantPopupHeight = 0;
+        ApplyAssistantPopupSize();
+    }
 
     private static T? FindParent<T>(DependencyObject child) where T : DependencyObject
     {
