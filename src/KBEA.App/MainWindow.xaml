@@ -186,7 +186,7 @@
                     </Border>
                     <Grid Grid.Row="2" Visibility="{Binding IsWorkspaceSidebar, Converter={StaticResource BoolToVisibility}}">
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <ScrollViewer helpers:SmoothScroll.Enabled="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseLeftButtonDown="WorkspaceTreeArea_PreviewMouseLeftButtonDown">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseLeftButtonDown="WorkspaceTreeArea_PreviewMouseLeftButtonDown">
                             <StackPanel Margin="8,0,8,8">
                                 <TreeView x:Name="WorkspaceTree" ItemsSource="{Binding Workspaces}" SelectedItemChanged="WorkspaceTree_SelectedItemChanged" AllowDrop="True"
                                           ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -215,7 +215,7 @@
                         </ScrollViewer>
                     </Grid>
                     <Grid Grid.Row="2" Visibility="{Binding IsLocalSidebar, Converter={StaticResource BoolToVisibility}}">
-                        <ScrollViewer helpers:SmoothScroll.Enabled="True" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="8,0">
                                 <ToggleButton x:Name="QuickGroup" Content="常用位置" IsChecked="True" Style="{StaticResource SidebarGroupHeader}" />
                                 <ListBox x:Name="QuickList" ItemsSource="{Binding QuickFolders}" Visibility="{Binding IsChecked, ElementName=QuickGroup, Converter={StaticResource BoolToVisibility}}" SelectionChanged="LocalLocationList_SelectionChanged">
@@ -290,7 +290,7 @@
                                 <Button Content="↻ 同步团队" Style="{StaticResource ToolbarButton}" HorizontalAlignment="Left" Margin="8,0,0,0" Command="{Binding RefreshTeamCommand}" />
                             </StackPanel>
                         </Border>
-                        <ScrollViewer Grid.Row="1" helpers:SmoothScroll.Enabled="True" VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="8,0">
                                 <StackPanel.Resources>
                                     <!-- 行悬浮高亮样式（团队/成员/空间行共用） -->
@@ -517,7 +517,8 @@
                                 </ItemsControl>
                             </DockPanel>
                             <Popup x:Name="ToolbarOverflow" AllowsTransparency="True" Placement="Bottom" PlacementTarget="{Binding ElementName=ToolbarOverflowButton}" IsOpen="{Binding IsChecked, ElementName=ToolbarOverflowButton, Mode=TwoWay}">
-                                <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,2,0,0" MaxHeight="300">
+                                <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="4" Margin="0,2,0,0" MaxHeight="300"
+                                        helpers:SmoothScroll.Enabled="True">
                                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                                         <StackPanel x:Name="ToolbarOverflowPanel" />
                                     </ScrollViewer>
@@ -638,7 +639,7 @@
 
                                 <!-- 段落区：基本信息固定第一，其余段落（内置 + 插件）按布局结果堆叠 -->
                                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                              helpers:SmoothScroll.Enabled="True">
+                                             >
                                     <preview:PreviewSectionPanel x:Name="PreviewSectionHost">
                                 <!-- ① 基本信息 -->
                                 <Border preview:PreviewSectionPanel.SectionId="host.basic" Style="{StaticResource PreviewCard}">
@@ -1075,7 +1076,8 @@
                         <Popup x:Name="AssistantPopup" PlacementTarget="{Binding ElementName=AssistantButton}" IsOpen="{Binding Assistant.IsOpen, Mode=OneWay}"
                                Placement="Top" StaysOpen="False" AllowsTransparency="True" Closed="AssistantPopup_Closed">
                             <Border Width="360" Height="460" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
-                                    BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12">
+                                    BorderThickness="1" CornerRadius="12" Padding="16" Margin="0,0,0,12"
+                                    helpers:SmoothScroll.Enabled="True">
                                 <Grid>
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <Grid Margin="0,0,0,8">

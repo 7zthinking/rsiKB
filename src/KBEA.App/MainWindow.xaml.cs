@@ -34,6 +34,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        // 滚轮归一化挂整窗：文件列表 / 预览面板 / 侧栏 / 检索结果都走同一套步长（内层滚到头自动交给外层）。
+        Helpers.SmoothScroll.SetEnabled(this, true);
         // 圆钮点击 = 展开知识库搜索对话气泡（静默提醒随即暂停）；收起由 Popup.Closed → Assistant.Close() 处理。
         // Thumb 按下时会自己捕获鼠标并把事件标记为已处理，所以必须用 AddHandler(handledEventsToo: true) 才收得到抬起事件。
         AssistantButton.AddHandler(UIElement.MouseLeftButtonDownEvent, new MouseButtonEventHandler(AssistantThumb_MouseDown), true);
@@ -141,7 +143,9 @@ public partial class MainWindow : Window
             {
                 if (!builtInById.TryGetValue(planned.SectionId, out var element)) continue;
                 Views.Preview.PreviewSectionPanel.SetOrder(element, planned.Order);
-                element.Visibility = Visibility.Visible;
+                // 只翻布局隐藏开关，不碰 Visibility：内置段的 Visibility 绑着业务条件
+                // （如「插件字段」绑 HasPluginFields），直接赋值会把绑定冲掉导致空卡片常驻。
+                Views.Preview.PreviewSectionPanel.SetIsLayoutHidden(element, false);
                 continue;
             }
 
@@ -155,7 +159,7 @@ public partial class MainWindow : Window
         // 布局结果里没有的内置段落（被配置隐藏）→ 收起
         var plannedIds = plan.Select(p => p.SectionId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in builtInById)
-            if (!plannedIds.Contains(pair.Key)) pair.Value.Visibility = Visibility.Collapsed;
+            Views.Preview.PreviewSectionPanel.SetIsLayoutHidden(pair.Value, !plannedIds.Contains(pair.Key));
     }
 
     private static Views.Preview.PreviewSectionCandidate BuiltIn(string sectionId, string title) =>
