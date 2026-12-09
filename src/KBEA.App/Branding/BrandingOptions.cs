@@ -37,6 +37,27 @@ public sealed class BrandingOptions
     /// <summary>警告色：警告提示。</summary>
     public string Warning { get; set; } = string.Empty;
 
+    // ---- 小助手形象（分层：身体贴图 + 内置眼睛层）----
+
+    /// <summary>小助手身体贴图文件名（相对 branding 目录，透明 PNG）。
+    /// 提供则替换内置矢量形象，眼睛层仍由内置矢量绘制（保留动画）；留空用内置形象。</summary>
+    public string AssistantImage { get; set; } = string.Empty;
+
+    /// <summary>眼睛小动画开关（空闲随机表情 + 点击笑眼）。false = 眼睛保持静态横杠。</summary>
+    public bool AssistantEyesAnimation { get; set; } = true;
+
+    /// <summary>眼睛层整体水平偏移（设计稿像素，正=右移）。给自定义贴图对准眼睛位置用。</summary>
+    public double AssistantEyesOffsetX { get; set; }
+
+    /// <summary>眼睛层整体垂直偏移（设计稿像素，正=下移）。</summary>
+    public double AssistantEyesOffsetY { get; set; }
+
+    /// <summary>两眼中心距（设计稿像素）。0 = 内置 17。</summary>
+    public double AssistantEyesSpacing { get; set; }
+
+    /// <summary>眼睛颜色。留空用主题 OnAccentBrush（自动保证与强调底的对比度）。</summary>
+    public string AssistantEyesColor { get; set; } = string.Empty;
+
     /// <summary>内置默认文案（配置缺失时兜底）。</summary>
     public const string DefaultProductName = "知识库自进化助手";
 

@@ -40,9 +40,10 @@ public partial class MainWindow : Window
         // Thumb 按下时会自己捕获鼠标并把事件标记为已处理，所以必须用 AddHandler(handledEventsToo: true) 才收得到抬起事件。
         AssistantButton.AddHandler(UIElement.MouseLeftButtonDownEvent, new MouseButtonEventHandler(AssistantThumb_MouseDown), true);
         AssistantButton.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler(AssistantThumb_MouseUp), true);
-        // 小助手形象在 Thumb 模板里，取出来用于点击时播放笑眼
+        // 小助手形象在 Thumb 模板里，取出来用于点击时播放笑眼；随后应用 branding 定制
         AssistantButton.ApplyTemplate();
         _assistantMascot = AssistantButton.Template.FindName("Mascot", AssistantButton) as Controls.AssistantMascot;
+        ApplyAssistantBranding();
         // 气泡顶部把手：Thumb 会把鼠标事件标记为已处理，双击恢复默认尺寸同样要 handledEventsToo
         AssistantResizeGrip.AddHandler(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(AssistantResize_Reset), true);
         WindowChromeService.Attach(this);
@@ -972,6 +973,37 @@ public partial class MainWindow : Window
 
     /// <summary>对话气泡被收起（点别处 / Esc）→ 回到静默提醒模式。</summary>
     private void AssistantPopup_Closed(object? sender, EventArgs e) => ViewModel.Assistant.Close();
+
+    /// <summary>
+    /// 小助手形象 branding 定制：身体贴图（透明 PNG 替换矢量形象）+ 眼睛动画开关 +
+    /// 眼睛层位置/间距/颜色。任何一步失败都回落内置形象，与 logo 的容错策略一致。
+    /// </summary>
+    private void ApplyAssistantBranding()
+    {
+        if (_assistantMascot is null) return;
+        var branding = BrandingLoader.Current;
+
+        // 身体贴图：文件损坏时静默回落内置矢量
+        ImageSource? body = null;
+        var imagePath = BrandingLoader.FindAssistantImagePath(BrandingLoader.BrandingDirectory, branding);
+        if (imagePath is not null)
+        {
+            try { body = new BitmapImage(new Uri(imagePath, UriKind.Absolute)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.IO.FileNotFoundException
+                                       or NotSupportedException or InvalidOperationException)
+            {
+                body = null;
+            }
+        }
+        _assistantMascot.SetBodyImage(body);
+
+        // 眼睛层：动画开关 + 位置/间距/颜色
+        _assistantMascot.EyesAnimationEnabled = branding.AssistantEyesAnimation;
+        _assistantMascot.SetEyesLayout(branding.AssistantEyesOffsetX, branding.AssistantEyesOffsetY,
+            branding.AssistantEyesSpacing);
+        if (BrandingColor.TryParse(branding.AssistantEyesColor, out var eyesHex))
+            _assistantMascot.SetEyesColor(new SolidColorBrush((Color)ColorConverter.ConvertFromString(eyesHex)));
+    }
 
     /// <summary>对话气泡展开：默认高度取窗口 1/3（矮一点），并与圆钮右对齐。</summary>
     private void AssistantPopup_Opened(object? sender, EventArgs e)

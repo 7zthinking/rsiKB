@@ -34,6 +34,9 @@ public static class BrandingLoader
     /// <summary>logo 图片路径（branding/ 下配置的 logo 文件名）。</summary>
     public static string? LogoPath => FindLogoPath(BrandingDirectory, Current);
 
+    /// <summary>小助手身体贴图路径（branding/ 下配置的文件名；未配置或文件缺失返回 null）。</summary>
+    public static string? AssistantImagePath => FindAssistantImagePath(BrandingDirectory, Current);
+
     /// <summary>从磁盘读取品牌配置；文件缺失或解析失败时返回内置默认值。</summary>
     public static BrandingOptions Load() => Load(BrandingDirectory);
 
@@ -73,6 +76,14 @@ public static class BrandingLoader
     {
         if (string.IsNullOrWhiteSpace(options.LogoFileName)) return null;
         var path = Path.Combine(brandingDirectory, options.LogoFileName);
+        return File.Exists(path) ? path : null;
+    }
+
+    /// <summary>在指定目录里定位小助手身体贴图（未配置或文件缺失返回 null → 用内置矢量形象）。</summary>
+    public static string? FindAssistantImagePath(string brandingDirectory, BrandingOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(options.AssistantImage)) return null;
+        var path = Path.Combine(brandingDirectory, options.AssistantImage);
         return File.Exists(path) ? path : null;
     }
 

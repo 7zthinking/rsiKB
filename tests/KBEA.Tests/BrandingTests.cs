@@ -107,6 +107,65 @@ public sealed class BrandingTests
     }
 
     [Fact]
+    public void Load_ReadsAssistantLayerSettings()
+    {
+        using var directory = new TestDirectory();
+        var branding = directory.SubDirectory("branding");
+        File.WriteAllText(Path.Combine(branding, "branding.yaml"), """
+            assistant-image: assistant.png
+            assistant-eyes-animation: false
+            assistant-eyes-offset-x: 1.5
+            assistant-eyes-offset-y: -2
+            assistant-eyes-spacing: 20
+            assistant-eyes-color: "#112233"
+            """);
+
+        var options = BrandingLoader.Load(branding);
+
+        Assert.Equal("assistant.png", options.AssistantImage);
+        Assert.False(options.AssistantEyesAnimation);
+        Assert.Equal(1.5, options.AssistantEyesOffsetX);
+        Assert.Equal(-2, options.AssistantEyesOffsetY);
+        Assert.Equal(20, options.AssistantEyesSpacing);
+        Assert.Equal("#112233", options.AssistantEyesColor);
+    }
+
+    [Fact]
+    public void Load_AssistantSettingsDefaultToBuiltInMascot()
+    {
+        using var directory = new TestDirectory();
+        var branding = directory.SubDirectory("branding");
+        File.WriteAllText(Path.Combine(branding, "branding.yaml"), "product-name: 只改名字");
+
+        var options = BrandingLoader.Load(branding);
+
+        Assert.Equal(string.Empty, options.AssistantImage);
+        Assert.True(options.AssistantEyesAnimation);
+        Assert.Equal(0, options.AssistantEyesOffsetX);
+        Assert.Equal(0, options.AssistantEyesOffsetY);
+        Assert.Equal(0, options.AssistantEyesSpacing);
+        Assert.Equal(string.Empty, options.AssistantEyesColor);
+    }
+
+    [Fact]
+    public void FindAssistantImagePath_ReturnsNullWhenAbsentOrMissing()
+    {
+        using var directory = new TestDirectory();
+        var branding = directory.SubDirectory("branding");
+
+        // 未配置 → null（用内置矢量形象）
+        Assert.Null(BrandingLoader.FindAssistantImagePath(branding, new BrandingOptions()));
+
+        // 配置了但文件不存在 → null
+        var missing = new BrandingOptions { AssistantImage = "assistant.png" };
+        Assert.Null(BrandingLoader.FindAssistantImagePath(branding, missing));
+
+        // 文件存在 → 路径
+        File.WriteAllText(Path.Combine(branding, "assistant.png"), "fake");
+        Assert.NotNull(BrandingLoader.FindAssistantImagePath(branding, missing));
+    }
+
+    [Fact]
     public void FindLogoPath_ReturnsNullWhenFileAbsent()
     {
         using var directory = new TestDirectory();

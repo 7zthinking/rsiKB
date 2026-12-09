@@ -196,6 +196,11 @@ branding/
 | `accent-soft` | 主色浅色态：选中行底色、按下态 |
 | `success` | 成功提示色 |
 | `warning` | 警告提示色 |
+| `assistant-image` | 小助手身体贴图文件名（相对 `branding/` 目录，透明 PNG）。提供则替换内置矢量形象 |
+| `assistant-eyes-animation` | 小助手眼睛动画开关（默认 true）。false = 眼睛保持静态横杠 |
+| `assistant-eyes-offset-x` / `assistant-eyes-offset-y` | 眼睛层整体平移（设计稿像素，正=右/下），给自定义贴图对准眼睛位置用 |
+| `assistant-eyes-spacing` | 两眼中心距（设计稿像素，默认 17） |
+| `assistant-eyes-color` | 眼睛颜色。留空用主题色（自动保证对比度） |
 
 颜色支持 `#RGB` / `#RRGGBB` / `#AARRGGBB`（`#` 可省略），留空则用内置配色。强调色亮/暗主题共用；背景、文字、边框等基础色保持内置。
 
