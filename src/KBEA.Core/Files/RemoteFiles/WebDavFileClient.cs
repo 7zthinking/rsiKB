@@ -72,6 +72,46 @@ public sealed class WebDavFileClient : IRemoteFileClient
         return response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
     }
 
+    public void UploadFile(string fileUri, byte[] content)
+    {
+        var url = RemoteUri.Parse(fileUri).ToHttpUrl();
+        using var request = new HttpRequestMessage(HttpMethod.Put, url)
+        {
+            Content = new ByteArrayContent(content),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var response = Send(request);
+        EnsureWriteStatus(response, "WebDAV 上传");
+    }
+
+    public void CreateDirectory(string parentUri, string name)
+    {
+        var url = RemoteUri.Parse(RemoteUri.Parse(parentUri).Combine(name)).ToHttpUrl();
+        using var request = new HttpRequestMessage(new HttpMethod("MKCOL"), url);
+        using var response = Send(request);
+        EnsureWriteStatus(response, "WebDAV 新建目录");
+    }
+
+    public void Delete(string entryUri, bool isDirectory)
+    {
+        var url = RemoteUri.Parse(entryUri).ToHttpUrl();
+        using var request = new HttpRequestMessage(HttpMethod.Delete, url);
+        using var response = Send(request);
+        // RFC4918 集合删除本身递归；404 视为已不存在
+        if (response.StatusCode != HttpStatusCode.NotFound) EnsureWriteStatus(response, "WebDAV 删除");
+    }
+
+    public void Rename(string entryUri, string newName)
+    {
+        var info = RemoteUri.Parse(entryUri);
+        var parent = info.Parent ?? throw new ArgumentException("根目录不支持重命名。");
+        using var request = new HttpRequestMessage(new HttpMethod("MOVE"), info.ToHttpUrl());
+        request.Headers.TryAddWithoutValidation("Destination", RemoteUri.Parse(RemoteUri.Parse(parent).Combine(newName)).ToHttpUrl());
+        request.Headers.TryAddWithoutValidation("Overwrite", "T");
+        using var response = Send(request);
+        EnsureWriteStatus(response, "WebDAV 重命名");
+    }
+
     public void Dispose() => _client.Dispose();
 
     /// <summary>
@@ -148,5 +188,14 @@ public sealed class WebDavFileClient : IRemoteFileClient
             throw new UnauthorizedAccessException("WebDAV 服务器要求认证，请检查用户名和密码。");
         if (code is not (200 or 207))
             throw new IOException($"{action}失败（HTTP {code}）。请确认服务器支持 WebDAV 的 PROPFIND 方法。");
+    }
+
+    private static void EnsureWriteStatus(HttpResponseMessage response, string action)
+    {
+        var code = (int)response.StatusCode;
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+            throw new UnauthorizedAccessException("WebDAV 服务器要求认证，请检查用户名和密码。");
+        if (code is not ((>= 200 and < 300) or 207))
+            throw new IOException($"{action}失败（HTTP {code}）。请确认账号有写权限。");
     }
 }

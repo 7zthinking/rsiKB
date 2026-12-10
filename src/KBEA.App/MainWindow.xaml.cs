@@ -13,6 +13,7 @@ using KBEA.App.Controls;
 using KBEA.App.Services;
 using KBEA.App.ViewModels;
 using KBEA.Core.Files;
+using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 
@@ -1156,7 +1157,7 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>按 Windows 新建项创建文件/文件夹，并刷新列表。</summary>
+    /// <summary>按 Windows 新建项创建文件/文件夹（本地或远程目录），并刷新列表。</summary>
     private void CreateShellNewItem(string directory, ShellNewCatalog.ShellNewItem item)
     {
         var tab = ViewModel.SelectedTab;
@@ -1165,8 +1166,9 @@ public partial class MainWindow : Window
         {
             var created = ShellNewCreator.Create(directory, item);
             tab.Refresh();
-            // 选中新创建的项目（与资源管理器一致）
-            tab.SelectedFile = tab.Files.FirstOrDefault(f => f.FullPath.Equals(created, StringComparison.OrdinalIgnoreCase));
+            // 选中新创建的项目（与资源管理器一致）；远程 URI 比较区分大小写
+            var comparison = RemoteUri.IsRemoteUri(created) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            tab.SelectedFile = tab.Files.FirstOrDefault(f => f.FullPath.Equals(created, comparison));
         }
         catch (Exception ex)
         {

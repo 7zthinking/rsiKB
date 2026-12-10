@@ -297,4 +297,36 @@ public sealed class RemoteLocationTests
         Assert.Equal("/dav/sub", parsed.Path);
         Assert.Equal("alice@host:8443/dav/sub", parsed.EditableText);
     }
+
+    [Fact]
+    public void RemoteTransfer_NameAndSame()
+    {
+        Assert.Equal("notes.txt", RemoteTransfer.NameOf("sftp://alice@host/docs/notes.txt"));
+        Assert.Equal("notes.txt", RemoteTransfer.NameOf(@"C:\docs\notes.txt"));
+        Assert.True(RemoteTransfer.SameAs("sftp://alice@host/docs/a.txt", "sftp://alice@host/docs/a.txt/"));
+        Assert.False(RemoteTransfer.SameAs("sftp://alice@host/docs/a.txt", "sftp://alice@host/docs/A.TXT"));
+        Assert.True(RemoteTransfer.SameAs(@"C:\docs\a.txt", @"C:/docs/A.TXT"));
+        Assert.True(RemoteTransfer.IsRemote("webdavs://host/dav"));
+        Assert.False(RemoteTransfer.IsRemote(@"C:\docs"));
+    }
+
+    /// <summary>最小客户端桩：只实现必选成员，验证接口写操作的默认实现按约定抛 NotSupportedException。</summary>
+    private sealed class StubClient : IRemoteFileClient
+    {
+        public IReadOnlyList<RemoteEntryInfo> ListDirectory(string directoryUri) => [];
+        public byte[] DownloadFile(string fileUri) => [];
+        public void TestConnection(string rootUri) { }
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public void RemoteFileClient_WriteOpsThrowByDefault()
+    {
+        using var stub = new StubClient();
+        IRemoteFileClient client = stub;
+        Assert.Throws<NotSupportedException>(() => client.UploadFile("sftp://h/a.txt", []));
+        Assert.Throws<NotSupportedException>(() => client.CreateDirectory("sftp://h/", "d"));
+        Assert.Throws<NotSupportedException>(() => client.Delete("sftp://h/a.txt", false));
+        Assert.Throws<NotSupportedException>(() => client.Rename("sftp://h/a.txt", "b.txt"));
+    }
 }

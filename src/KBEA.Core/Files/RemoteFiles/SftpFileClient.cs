@@ -55,6 +55,39 @@ public sealed class SftpFileClient(string host, int port, string username, strin
         lock (_sync) return client.ReadAllBytes(info.Path);
     }
 
+    public void UploadFile(string fileUri, byte[] content)
+    {
+        var info = RemoteUri.Parse(fileUri);
+        var client = Connect();
+        lock (_sync) client.WriteAllBytes(info.Path, content);
+    }
+
+    public void CreateDirectory(string parentUri, string name)
+    {
+        var info = RemoteUri.Parse(parentUri);
+        var client = Connect();
+        lock (_sync) client.CreateDirectory(info.Combine(name));
+    }
+
+    public void Delete(string entryUri, bool isDirectory)
+    {
+        var info = RemoteUri.Parse(entryUri);
+        var client = Connect();
+        lock (_sync)
+        {
+            if (isDirectory) client.DeleteDirectory(info.Path); // Renci 递归删除目录内容
+            else client.DeleteFile(info.Path);
+        }
+    }
+
+    public void Rename(string entryUri, string newName)
+    {
+        var info = RemoteUri.Parse(entryUri);
+        var parent = info.Parent ?? throw new ArgumentException("根目录不支持重命名。");
+        var client = Connect();
+        lock (_sync) client.RenameFile(info.Path, RemoteUri.Parse(parent).Combine(newName));
+    }
+
     public void Dispose()
     {
         lock (_sync)

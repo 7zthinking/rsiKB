@@ -35,6 +35,43 @@ public sealed class FtpFileClient(string? username, string? password) : IRemoteF
         return buffer.ToArray();
     }
 
+    public void UploadFile(string fileUri, byte[] content)
+    {
+        var request = CreateRequest(fileUri, WebRequestMethods.Ftp.UploadFile);
+        using (var stream = request.GetRequestStream()) stream.Write(content, 0, content.Length);
+        using var response = (FtpWebResponse)request.GetResponse();
+        if ((int)response.StatusCode is not (200 or 226 or 250))
+            throw new IOException($"FTP 上传失败（{response.StatusCode}）。");
+    }
+
+    public void CreateDirectory(string parentUri, string name)
+    {
+        var info = RemoteUri.Parse(parentUri);
+        var request = CreateRequest(info.Combine(name), WebRequestMethods.Ftp.MakeDirectory);
+        using var response = (FtpWebResponse)request.GetResponse();
+    }
+
+    public void Delete(string entryUri, bool isDirectory)
+    {
+        if (!isDirectory)
+        {
+            var request = CreateRequest(entryUri, WebRequestMethods.Ftp.DeleteFile);
+            using var response = (FtpWebResponse)request.GetResponse();
+            return;
+        }
+        // FTP 的 RMD 只能删空目录，先递归清空子项
+        foreach (var child in ListDirectory(entryUri)) Delete(child.FullUri, child.IsDirectory);
+        var remove = CreateRequest(entryUri, WebRequestMethods.Ftp.RemoveDirectory);
+        using var removed = (FtpWebResponse)remove.GetResponse();
+    }
+
+    public void Rename(string entryUri, string newName)
+    {
+        var request = CreateRequest(entryUri, WebRequestMethods.Ftp.Rename);
+        request.RenameTo = newName;
+        using var response = (FtpWebResponse)request.GetResponse();
+    }
+
     private FtpWebRequest CreateRequest(string uri, string method)
     {
         var request = (FtpWebRequest)WebRequest.Create(uri);

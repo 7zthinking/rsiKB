@@ -182,12 +182,13 @@ public sealed partial class MountTabViewModel : ObservableObject
         set { if (SetProperty(ref _catalogDirectoryName, value)) OnPropertyChanged(nameof(Title)); }
     }
 
-    // 静态剪贴板：跨标签/窗口的复制/剪切操作共享
+    // 静态剪贴板：跨标签/窗口的复制/剪切操作共享；内容可以是本地路径或远程虚拟 URI
     private static List<string> _clipboardPaths = [];
     private static bool _clipboardIsCut;
     private static string _clipboardSourceDirectory = string.Empty;
     public static bool HasClipboard => _clipboardPaths.Count > 0;
-    public static bool CanPasteTo(string targetDir) => HasClipboard && Directory.Exists(targetDir);
+    public static bool CanPasteTo(string targetDir) => HasClipboard &&
+        (RemoteTransfer.IsRemote(targetDir) ? RemoteClientRegistry.Find(targetDir) is not null : Directory.Exists(targetDir));
 
     public MountTabViewModel(SpaceDefinition space, FileBrowserService files)
     {
@@ -270,12 +271,12 @@ public sealed partial class MountTabViewModel : ObservableObject
         SearchCommand = new RelayCommand(Search);
         NavigateAddressCommand = new RelayCommand(NavigateAddress);
         TogglePreviewCommand = new RelayCommand(() => IsPreviewVisible = !IsPreviewVisible);
-        CopyCommand = new RelayCommand(CopySelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
-        CutCommand = new RelayCommand(CutSelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
+        CopyCommand = new RelayCommand(CopySelected, () => SelectedFile is not null);
+        CutCommand = new RelayCommand(CutSelected, () => SelectedFile is not null);
         PasteCommand = new RelayCommand(Paste, () => CanPasteTo(CurrentPath));
-        DeleteCommand = new RelayCommand(DeleteSelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
-        PermanentDeleteCommand = new RelayCommand(PermanentDeleteSelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
-        RenameCommand = new RelayCommand(RenameSelected, () => SelectedFile is not null && !SelectedFile.IsDirectory && !IsCurrentRemoteUri);
+        DeleteCommand = new RelayCommand(DeleteSelected, () => SelectedFile is not null);
+        PermanentDeleteCommand = new RelayCommand(PermanentDeleteSelected, () => SelectedFile is not null);
+        RenameCommand = new RelayCommand(RenameSelected, () => SelectedFile is not null && !SelectedFile.IsDirectory);
         OpenWithCommand = new RelayCommand(OpenSelectedWithShell, () => SelectedFile is not null);
         ShowInExplorerCommand = new RelayCommand(ShowSelectedInExplorer, () => SelectedFile is not null);
         AddToWorkspaceCommand = new RelayCommand(AddSelectedToWorkspace, () => SelectedFile is not null && IsLocal && RemoteLocation is null);
@@ -1558,7 +1559,6 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     private void CopySelected()
     {
-        if (IsCurrentRemoteUri) return;
         var selection = EffectiveSelection();
         if (selection.Count == 0) return;
         _clipboardPaths = selection.Select(f => f.FullPath).ToList();
@@ -1569,7 +1569,6 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     private void CutSelected()
     {
-        if (IsCurrentRemoteUri) return;
         var selection = EffectiveSelection();
         if (selection.Count == 0) return;
         _clipboardPaths = selection.Select(f => f.FullPath).ToList();
@@ -1580,47 +1579,28 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     private void Paste()
     {
-        if (_clipboardPaths.Count == 0 || !Directory.Exists(CurrentPath)) return;
+        if (_clipboardPaths.Count == 0) return;
+        var targetIsRemote = RemoteTransfer.IsRemote(CurrentPath);
+        if (!targetIsRemote && !Directory.Exists(CurrentPath)) return;
         try
         {
             foreach (var source in _clipboardPaths)
             {
-                if (!File.Exists(source) && !Directory.Exists(source)) continue;
-                var target = Path.Combine(CurrentPath, Path.GetFileName(source));
-                if (source.Equals(target, StringComparison.OrdinalIgnoreCase)) continue;
+                var name = RemoteTransfer.NameOf(source);
+                var target = targetIsRemote
+                    ? RemoteUri.Parse(CurrentPath).Combine(name)
+                    : Path.Combine(CurrentPath, name);
+                if (RemoteTransfer.SameAs(source, target)) continue;
 
-                if (_clipboardIsCut)
-                {
-                    if (File.Exists(source)) File.Move(source, target);
-                    else if (Directory.Exists(source)) Directory.Move(source, target);
-                }
-                else
-                {
-                    if (File.Exists(source)) File.Copy(source, target, overwrite: true);
-                    else if (Directory.Exists(source)) CopyDirectoryRecursive(source, target);
-                }
+                if (_clipboardIsCut) RemoteTransfer.MoveAny(source, target);
+                else RemoteTransfer.CopyAny(source, target);
             }
             if (_clipboardIsCut) { _clipboardPaths = []; PasteCommand.NotifyCanExecuteChanged(); }
             Refresh();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
         {
             System.Windows.MessageBox.Show($"粘贴失败：{ex.Message}", "KBEA", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
-        }
-    }
-
-    private static void CopyDirectoryRecursive(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-        foreach (var file in Directory.GetFiles(source))
-        {
-            var name = Path.GetFileName(file);
-            File.Copy(file, Path.Combine(target, name), overwrite: true);
-        }
-        foreach (var dir in Directory.GetDirectories(source))
-        {
-            var name = Path.GetFileName(dir);
-            CopyDirectoryRecursive(dir, Path.Combine(target, name));
         }
     }
 
@@ -1638,12 +1618,15 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         var selection = EffectiveSelection();
         if (selection.Count == 0) return;
+        var isRemote = RemoteTransfer.IsRemote(CurrentPath);
+        // 远程位置没有回收站，任何删除都是永久删除
+        if (isRemote) permanent = true;
         var label = permanent ? "永久删除" : "移到回收站";
         var confirmMsg = selection.Count == 1
             ? (permanent
                 ? $"确定要永久删除“{selection[0].Name}”吗？此操作无法撤销。"
                 : $"确定要把“{selection[0].Name}”移到回收站吗？")
-            : $"确定要把选中的 {selection.Count} 个项{label}吗？";
+            : $"确定要把选中的 {selection.Count} 个项{label}吗？{(isRemote ? "远程删除不可恢复。" : string.Empty)}";
         var result = System.Windows.MessageBox.Show(
             confirmMsg, $"KBEA - {label}",
             System.Windows.MessageBoxButton.YesNo,
@@ -1656,7 +1639,9 @@ public sealed partial class MountTabViewModel : ObservableObject
                 : Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin;
             foreach (var file in selection)
             {
-                if (file.IsDirectory)
+                if (isRemote)
+                    RemoteTransfer.DeleteLocalOrRemote(file.FullPath);
+                else if (file.IsDirectory)
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(file.FullPath, Microsoft.VisualBasic.FileIO.UIOption.AllDialogs, opts);
                 else
                     Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(file.FullPath, Microsoft.VisualBasic.FileIO.UIOption.AllDialogs, opts);
@@ -1668,7 +1653,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         {
             // 用户在系统对话框点了"取消"，静默
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
         {
             System.Windows.MessageBox.Show($"删除失败：{ex.Message}", "KBEA", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
         }
@@ -1684,14 +1669,19 @@ public sealed partial class MountTabViewModel : ObservableObject
         var newName = (dialog.Value ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(newName) || newName == name) return;
         if (string.IsNullOrEmpty(Path.GetExtension(newName)) && !string.IsNullOrEmpty(ext)) newName += ext;
-        var target = Path.Combine(CurrentPath, newName);
         try
         {
-            if (SelectedFile.IsDirectory) Directory.Move(SelectedFile.FullPath, target);
-            else File.Move(SelectedFile.FullPath, target);
+            if (RemoteTransfer.IsRemote(SelectedFile.FullPath))
+                RemoteClientRegistry.Find(SelectedFile.FullPath)!.Rename(SelectedFile.FullPath, newName);
+            else
+            {
+                var target = Path.Combine(CurrentPath, newName);
+                if (SelectedFile.IsDirectory) Directory.Move(SelectedFile.FullPath, target);
+                else File.Move(SelectedFile.FullPath, target);
+            }
             Refresh();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
         {
             System.Windows.MessageBox.Show($"重命名失败：{ex.Message}", "KBEA", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
         }
@@ -1735,26 +1725,28 @@ public sealed partial class MountTabViewModel : ObservableObject
         System.Windows.MessageBox.Show($"已请求添加文件夹：{folder}\n\n请在主界面点击“＋ 新建空间”完成添加。", "KBEA");
     }
 
-    /// <summary>外部文件拖入：将文件复制到当前目录。跳过与目标相同的路径（应用内拖拽松手在原目录的自复制）。</summary>
+    /// <summary>外部文件拖入：将文件复制到当前目录（本地或远程上传）。跳过与目标相同的路径。</summary>
     public void HandleFilesDropped(IReadOnlyList<string> paths)
     {
-        if (IsCurrentRemoteUri) return; // FTP/SFTP 暂不支持上传
+        var targetIsRemote = RemoteTransfer.IsRemote(CurrentPath);
+        if (!targetIsRemote && !Directory.Exists(CurrentPath)) return;
         try
         {
             var moved = false;
             foreach (var path in paths)
             {
-                var name = Path.GetFileName(path);
-                var target = Path.Combine(CurrentPath, name);
+                var name = RemoteTransfer.NameOf(path);
+                var target = targetIsRemote
+                    ? RemoteUri.Parse(CurrentPath).Combine(name)
+                    : Path.Combine(CurrentPath, name);
                 // 自复制防护：拖拽源就在当前目录（如拖拽循环被右键打断后松手），无意义且必然抛异常
-                if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase)) continue;
-                if (File.Exists(path)) File.Copy(path, target, overwrite: true);
-                else if (Directory.Exists(path)) CopyDirectoryRecursive(path, target);
+                if (RemoteTransfer.SameAs(path, target)) continue;
+                RemoteTransfer.CopyAny(path, target);
                 moved = true;
             }
             if (moved) Refresh();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
         {
             System.Windows.MessageBox.Show($"拖入失败：{ex.Message}", "KBEA", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
         }

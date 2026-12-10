@@ -1,5 +1,7 @@
 namespace KBEA.Core.Files;
 
+using KBEA.Core.Files.RemoteFiles;
+
 /// <summary>
 /// 按 ShellNew 项在目标目录里创建新文件/文件夹。
 /// 命名规则与资源管理器一致：同名时追加 "(2)"、"(3)"…。
@@ -8,6 +10,7 @@ public static class ShellNewCreator
 {
     /// <summary>
     /// 创建新项，返回创建出来的完整路径；失败抛异常（消息已中文化）。
+    /// 目录为远程 URI 时走协议客户端（模板内容仍在本地读注册表/模板文件）。
     /// </summary>
     public static string Create(string directory, ShellNewCatalog.ShellNewItem item)
     {
@@ -15,14 +18,18 @@ public static class ShellNewCreator
 
         if (item.Kind == ShellNewCatalog.ShellNewKind.Folder)
         {
+            if (RemoteUri.IsRemoteUri(directory)) return RemoteTransfer.CreateRemoteDirectoryUnique(directory, item.Label);
             var folderPath = UniquePath(directory, item.Label, isDirectory: true);
             Directory.CreateDirectory(folderPath);
             return folderPath;
         }
 
         var extension = item.Extension.StartsWith('.') ? item.Extension : "." + item.Extension;
+        var content = TemplateBytes(item);
+        if (RemoteUri.IsRemoteUri(directory)) return RemoteTransfer.CreateRemoteFileUnique(directory, item.Label, extension, content);
+
         var filePath = UniquePath(directory, item.Label, isDirectory: false, extension);
-        File.WriteAllBytes(filePath, TemplateBytes(item));
+        File.WriteAllBytes(filePath, content);
         return filePath;
     }
 
