@@ -61,7 +61,12 @@ public sealed class SignedHttpChannel
     public async Task<HttpResponseMessage?> SendAsync(HttpMethod method, PeerInfo peer, string path,
         HttpContent? content = null, CancellationToken token = default)
     {
-        if (string.IsNullOrEmpty(peer.Ip)) return null;
+        if (string.IsNullOrEmpty(peer.Ip))
+        {
+            // 之前这里直接 return null 且不记日志：表现为「能看到对方但同步毫无动静」，无从排查
+            _log?.Invoke($"[网络] {peer.DisplayName} 没有可用 IP（mDNS 应答未带地址记录），跳过 {method.Method} {path}");
+            return null;
+        }
         var preferHttps = peer.HttpsPort > 0 && !HttpsBroken.ContainsKey(peer.MachineCode);
         var primary = preferHttps
             ? $"https://{peer.Ip}:{peer.HttpsPort}"
@@ -102,7 +107,12 @@ public sealed class SignedHttpChannel
     public async Task<T?> GetJsonAsync<T>(PeerInfo peer, string path, CancellationToken token = default)
     {
         using var response = await SendAsync(HttpMethod.Get, peer, path, token: token).ConfigureAwait(false);
-        if (response is null || !response.IsSuccessStatusCode) return default;
+        if (response is null) return default;
+        if (!response.IsSuccessStatusCode)
+        {
+            await LogFailureAsync(response, path, token).ConfigureAwait(false);
+            return default;
+        }
         var body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
         try
         {
@@ -119,7 +129,12 @@ public sealed class SignedHttpChannel
     public async Task<bool> DownloadFileAsync(PeerInfo peer, string path, string targetPath, CancellationToken token)
     {
         using var response = await SendAsync(HttpMethod.Get, peer, path, token: token).ConfigureAwait(false);
-        if (response is null || !response.IsSuccessStatusCode) return false;
+        if (response is null) return false;
+        if (!response.IsSuccessStatusCode)
+        {
+            await LogFailureAsync(response, path, token).ConfigureAwait(false);
+            return false;
+        }
         try
         {
             var directory = Path.GetDirectoryName(targetPath);
@@ -137,5 +152,20 @@ public sealed class SignedHttpChannel
             _log?.Invoke($"[网络] 写入失败 {targetPath}：{ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>非 2xx 必须留证据：401=不在成员表/签名或时钟不符，404=对端没有这个文件。</summary>
+    private async Task LogFailureAsync(HttpResponseMessage response, string path, CancellationToken token)
+    {
+        var reason = response.Headers.TryGetValues("X-KBEA-Reason", out var values)
+            ? string.Join(";", values)
+            : string.Empty;
+        string body;
+        try { body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException) { body = string.Empty; }
+        if (body.Length > 200) body = body[..200];
+        _log?.Invoke($"[网络] {path} 返回 {(int)response.StatusCode} {response.ReasonPhrase}"
+            + (reason.Length > 0 ? $"（{reason}）" : string.Empty)
+            + (body.Length > 0 ? $"：{body}" : string.Empty));
     }
 }

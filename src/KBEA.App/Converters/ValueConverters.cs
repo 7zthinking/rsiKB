@@ -31,6 +31,26 @@ public sealed class FileIconConverter : IValueConverter
         };
         if (string.IsNullOrWhiteSpace(path)) return null!;
 
+        // FTP/SFTP 虚拟 URI 无法直接取 shell 图标：按扩展名借用本地占位文件/目录的图标
+        var isRemoteUri = path.Contains("://", StringComparison.Ordinal);
+        if (isRemoteUri)
+        {
+            var remoteExtension = Path.GetExtension(path);
+            if (isDirectory)
+            {
+                var directoryKey = "dir:remote";
+                if (IconCache.TryGetValue(directoryKey, out var cachedDir)) return cachedDir;
+                var folderIcon = LoadSystemIcon(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+                if (folderIcon is not null) IconCache[directoryKey] = folderIcon;
+                return folderIcon!;
+            }
+            var remoteKey = string.IsNullOrEmpty(remoteExtension) ? "<file>" : remoteExtension;
+            if (IconCache.TryGetValue(remoteKey, out var cachedExt)) return cachedExt;
+            var extensionIcon = LoadSystemIcon($"placeholder{remoteExtension}");
+            if (extensionIcon is not null) IconCache[remoteKey] = extensionIcon;
+            return extensionIcon!;
+        }
+
         var extension = Path.GetExtension(path);
         var key = isDirectory
             ? $"dir:{Path.GetFullPath(path)}"

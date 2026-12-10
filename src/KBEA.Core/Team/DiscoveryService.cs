@@ -290,7 +290,15 @@ public sealed class DiscoveryService : IDisposable
                 peer.Port = srv.Port;
                 peer.HttpsPort = properties.TryGetValue("hp", out var httpsPort) && int.TryParse(httpsPort, out var hp)
                     ? hp : 0;
-                peer.Ip = address?.ToString() ?? peer.Ip;
+                // 应答里没有 A/AAAA 记录时回退到「这条 mDNS 报文是从哪个地址发来的」——
+                // 实测部分应答只带 SRV/TXT（Additional 区记录分散在不同报文里），
+                // 此时 peer.Ip 为空会让同步通道直接静默放弃（SignedHttpChannel.SendAsync 返回 null）。
+                // 链路本地 IPv6（fe80::）不带 scope id 连不上，回退时跳过。
+                var source = e.RemoteEndPoint?.Address;
+                var usableSource = source is not null
+                    && (source.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+                        || !source.ToString().StartsWith("fe80", StringComparison.OrdinalIgnoreCase));
+                peer.Ip = address?.ToString() ?? (usableSource ? source!.ToString() : peer.Ip);
                 peer.Teams = properties.TryGetValue("teams", out var teams)
                     ? teams.Split(',', StringSplitOptions.RemoveEmptyEntries).ToList()
                     : [];

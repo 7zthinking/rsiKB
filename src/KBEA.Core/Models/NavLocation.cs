@@ -19,6 +19,9 @@ public enum NavLocationKind
 
     /// <summary>编目目录：<c>catalog://&lt;目录&gt;</c>。</summary>
     Catalog = 4,
+
+    /// <summary>FTP/SFTP 远程位置：<c>ftp://user@host:21/path</c>。</summary>
+    RemoteFile = 5,
 }
 
 /// <summary>
@@ -37,6 +40,8 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
     public const string SchemeSearch = "search";
     public const string SchemeTeam = "team";
     public const string SchemeCatalog = "catalog";
+    public const string SchemeFtp = "ftp";
+    public const string SchemeSftp = "sftp";
 
     /// <summary>协议的中文标签（地址栏 chip 的说明部分）。</summary>
     public static string LabelOf(string scheme) => scheme switch
@@ -46,6 +51,8 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
         SchemeSearch => "检索结果",
         SchemeTeam => "团队空间",
         SchemeCatalog => "编目",
+        SchemeFtp => "FTP",
+        SchemeSftp => "SFTP",
         _ => scheme,
     };
 
@@ -62,6 +69,7 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
     public string EditableText => Kind switch
     {
         NavLocationKind.Search => Authority is { Length: > 0 } authority ? $"{Path}（{authority}）" : Path,
+        NavLocationKind.RemoteFile => $"{Authority}{Path}".TrimEnd('/'),
         _ => Authority is { Length: > 0 } authority && Kind == NavLocationKind.KnowledgeBase
             ? $"{authority}/{Path}".TrimEnd('/')
             : Path,
@@ -77,6 +85,7 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
                 ? $"{SchemeSearch}://{Uri.EscapeDataString(path)}?space={Uri.EscapeDataString(authority)}"
                 : $"{SchemeSearch}://{Uri.EscapeDataString(path)}",
             NavLocationKind.KnowledgeBase or NavLocationKind.Team => $"{Scheme}://{Authority}/{path}",
+            NavLocationKind.RemoteFile => $"{Scheme}://{Authority}/{path}".TrimEnd('/'),
             _ => $"{Scheme}:///{path}",
         };
     }
@@ -102,6 +111,10 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
     /// <summary>编目目录位置。</summary>
     public static NavLocation Catalog(string directory) =>
         new(SchemeCatalog, null, directory ?? string.Empty, NavLocationKind.Catalog);
+
+    /// <summary>FTP/SFTP 远程位置：authority 为 <c>user@host:port</c>（可含用户），path 以 / 开头。</summary>
+    public static NavLocation RemoteFile(string scheme, string authority, string path) =>
+        new(scheme, authority, string.IsNullOrWhiteSpace(path) ? "/" : path, NavLocationKind.RemoteFile);
 
     // ==================== 解析 ====================
 
@@ -163,6 +176,18 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
                 var path = Uri.UnescapeDataString(rest.TrimStart('/'));
                 if (scheme == SchemeCatalog) location = Catalog(path);
                 else location = LocalFile(ToWindowsPath(path));
+                return true;
+            }
+
+            case SchemeFtp:
+            case SchemeSftp:
+            {
+                // ftp://user@host:port/dir/sub：权威段到第一个 / 为止，路径保留前导 /
+                var slash = rest.IndexOf('/');
+                var authority = slash < 0 ? rest : rest[..slash];
+                var remotePath = slash < 0 ? "/" : rest[slash..];
+                if (string.IsNullOrWhiteSpace(authority)) return false;
+                location = RemoteFile(scheme, Uri.UnescapeDataString(authority), remotePath);
                 return true;
             }
 

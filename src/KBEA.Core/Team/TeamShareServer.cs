@@ -263,13 +263,25 @@ public sealed class TeamShareServer : IDisposable
         var machineCode = ctx.Request.Headers["X-KBEA-Mc"].ToString();
         var timestamp = ctx.Request.Headers["X-KBEA-Ts"].ToString();
         var signature = ctx.Request.Headers["X-KBEA-Sig"].ToString();
-        if (machineCode.Length == 0 || timestamp.Length == 0 || signature.Length == 0) return false;
-        if (!long.TryParse(timestamp, out var seconds) || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - seconds) > 300) return false;
+        if (machineCode.Length == 0 || timestamp.Length == 0 || signature.Length == 0)
+            return Reject(ctx, "缺少签名头");
+        if (!long.TryParse(timestamp, out var seconds) || Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - seconds) > 300)
+            return Reject(ctx, "时间戳超出 ±300 秒（两台机器时钟不同步）");
 
         var member = _store.ReadMembers(teamId).FirstOrDefault(m => m.MachineCode == machineCode);
-        if (member is null) return false;
+        if (member is null) return Reject(ctx, $"机器码 {machineCode} 不在该团队成员表");
         var payload = MachineIdentity.SignaturePayload(machineCode, timestamp, ctx.Request.Method, ctx.Request.Path.Value ?? "/");
-        return MachineIdentity.Verify(member.PublicKey, payload, signature);
+        return MachineIdentity.Verify(member.PublicKey, payload, signature)
+            ? true
+            : Reject(ctx, "签名校验失败");
+    }
+
+    /// <summary>拒绝并留下原因：写响应头供对端日志显示，同时本端也记一条（两端日志都能定位）。</summary>
+    private static bool Reject(HttpContext ctx, string reason)
+    {
+        ctx.Response.Headers["X-KBEA-Reason"] = reason;
+        Log?.Invoke($"[鉴权] 拒绝 {ctx.Request.Method} {ctx.Request.Path.Value}：{reason}");
+        return false;
     }
 
     /// <summary>解析请求者对某空间的共享级别（跨团队取最高）；null = 无权限。

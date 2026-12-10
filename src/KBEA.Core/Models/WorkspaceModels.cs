@@ -74,7 +74,7 @@ public sealed class SpaceDefinition
     public string Name { get; set; } = "新空间";
     public string Path { get; set; } = string.Empty;
     public string RemoteUrl { get; set; } = string.Empty;
-    public RemoteLocationKind RemoteKind { get; set; } = RemoteLocationKind.Network;
+    public RemoteLocationKind RemoteKind { get; set; } = RemoteLocationKind.Unc;
     public Guid? DirectoryId { get; set; }
     public bool AutoSync { get; set; }
     public DateTimeOffset? LastSyncAt { get; set; }
@@ -126,7 +126,9 @@ public sealed class MountDefinition
     public DateTimeOffset? LastSyncAt { get; set; }
 }
 
-public enum RemoteLocationKind { Git, Rsync, Network }
+// 注意：RemoteLocationKind 的数值即配置文件的存档值（JSON 存数字），只能保号扩展、不能重排。
+// Unc 沿用旧 Network 的数值 2，旧配置自动迁移。
+public enum RemoteLocationKind { Git, Rsync, Unc, WebDav, Ftp, Sftp }
 
 /// <summary>
 /// LLM 端点配置：一行 = 一个端点 + 一个模型名。
@@ -147,8 +149,31 @@ public sealed class RemoteLocationDefinition
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public RemoteLocationKind Kind { get; set; }
+
+    /// <summary>UNC：UNC 路径；WebDAV：完整 URL；FTP/SFTP：主机名。</summary>
     public string Address { get; set; } = string.Empty;
+
+    /// <summary>FTP/SFTP 端口（0 = 协议默认端口）。</summary>
+    public int Port { get; set; }
+
+    /// <summary>FTP/SFTP/WebDAV 用户名（UNC 不需要）。</summary>
+    public string Username { get; set; } = string.Empty;
+
+    /// <summary>FTP/SFTP/WebDAV 密码（UNC 不需要）。</summary>
+    public string Password { get; set; } = string.Empty;
+
     public string LocalPath { get; set; } = string.Empty;
+
+    /// <summary>侧栏徽章文本（Kind 枚举的显示名）。</summary>
+    [JsonIgnore] public string KindLabel => Kind switch
+    {
+        RemoteLocationKind.Unc => "UNC",
+        RemoteLocationKind.WebDav => "WebDAV",
+        RemoteLocationKind.Ftp => "FTP",
+        RemoteLocationKind.Sftp => "SFTP",
+        RemoteLocationKind.Git => "Git",
+        _ => "Rsync",
+    };
 }
 
 /// <summary>旧结构，仅在迁移时读取。</summary>

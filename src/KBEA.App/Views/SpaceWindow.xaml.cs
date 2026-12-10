@@ -214,7 +214,7 @@ public partial class SpaceWindow : Window
     private RemoteLocationKind SelectedRemoteKind => RemoteKindBox.SelectedIndex switch
     {
         1 => RemoteLocationKind.Rsync,
-        2 => RemoteLocationKind.Network,
+        2 => RemoteLocationKind.Unc,
         _ => RemoteLocationKind.Git
     };
 

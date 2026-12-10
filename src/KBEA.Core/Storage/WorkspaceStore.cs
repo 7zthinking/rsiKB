@@ -33,7 +33,11 @@ public sealed class WorkspaceStore
             {
                 var json = File.ReadAllText(ConfigPath);
                 var configuration = JsonSerializer.Deserialize<AppConfiguration>(json, _jsonOptions) ?? new AppConfiguration();
-                if (MigrateLegacy(configuration)) Save(configuration);
+                var migrated = MigrateLegacy(configuration);
+                // 远程位置只支持 UNC/WebDAV/FTP/SFTP；旧配置里登记的 Git/rsync 条目（数值 0/1）直接清除
+                if (configuration.RemoteLocations.RemoveAll(x => x.Kind is RemoteLocationKind.Git or RemoteLocationKind.Rsync) > 0)
+                    migrated = true;
+                if (migrated) Save(configuration);
                 return configuration;
             }
             catch (JsonException)

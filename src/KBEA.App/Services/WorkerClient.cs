@@ -51,7 +51,9 @@ public sealed class WorkerClient : IWorkerClient, IDisposable
         {
             Path.Combine(AppContext.BaseDirectory, "KBEA.Worker.exe"),
             Path.Combine(AppContext.BaseDirectory, "worker", "KBEA.Worker.exe"),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "KBEA.Worker", "bin", "Release", "net8.0", "win-x64", "publish", "KBEA.Worker.exe")
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "KBEA.Worker", "bin", "Release", "net8.0", "win-x64", "publish", "KBEA.Worker.exe"),
+            // 开发环境直接跑 bin 输出（未 publish 过 Worker 时兜底）
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "KBEA.Worker", "bin", "Release", "net8.0", "win-x64", "KBEA.Worker.exe")
         };
         foreach (var candidate in candidates)
         {

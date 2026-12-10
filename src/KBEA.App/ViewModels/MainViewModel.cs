@@ -90,7 +90,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 协作者在命令构造之前创建：命令的 CanExecute 与执行体都转发给它们
         _git = new GitPanelController(this, _dialogs);
         _tags = new TagPanelController(this, _dialogs);
-        _remote = new RemoteLocationController(this, _dialogs, _worker);
+        _remote = new RemoteLocationController(this, _dialogs);
         _teamShare = new TeamShareController(this, _dialogs, _team, _files, _ownsTeam);
         // 右下角助手：静默提醒（插件推送源）+ 知识库搜索（LLM 调 MCP 工具，命中灌进检索视图）
         var assistantSearch = new Services.AssistantSearchService(() => _configuration);
@@ -127,7 +127,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         ShowRemoteSidebarCommand = new RelayCommand(() => SidebarSection = SidebarSection.Remote);
         AddRemoteLocationCommand = new RelayCommand(_remote.AddRemoteLocation);
         OpenRemoteLocationCommand = new AsyncRelayCommand<RemoteLocationDefinition>(_remote.OpenRemoteAsync);
-        MountRemoteCommand = new AsyncRelayCommand(_remote.MountRemoteAsync);
+        RemoveRemoteLocationCommand = new RelayCommand<RemoteLocationDefinition>(_remote.RemoveRemoteLocation);
         EditSpaceCommand = new RelayCommand<WorkspaceNodeViewModel>(_tree.EditSpace);
         EditDirectoryCommand = new RelayCommand<WorkspaceNodeViewModel>(_tree.EditDirectory);
         DeleteNodeCommand = new RelayCommand(_tree.DeleteNode, () => SelectedNode is not null);
@@ -220,7 +220,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public RelayCommand<WorkspaceNodeViewModel> EditSpaceCommand { get; }
     public RelayCommand<WorkspaceNodeViewModel> EditDirectoryCommand { get; }
     public RelayCommand DeleteNodeCommand { get; }
-    public AsyncRelayCommand MountRemoteCommand { get; }
+    public RelayCommand<RemoteLocationDefinition> RemoveRemoteLocationCommand { get; }
     public RelayCommand AssignCategoryCommand { get; }
     public AsyncRelayCommand BindGitCommand { get; }
     public AsyncRelayCommand PullCommand { get; }
@@ -547,7 +547,6 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         TabItems.Add(MountTabViewModel.CreatePlaceholder());
         _dialogs.SetDirectories(_configuration.Directories);
-        _remote.MigrateRemoteLocations();
         RefreshRemoteLocations();
         RefreshLocalFolders();
         RebuildTree();
@@ -996,6 +995,18 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         var path = _dialogs.SelectFolder("选择要浏览的本地文件夹");
         if (!string.IsNullOrWhiteSpace(path)) OpenLocal(path, forceNew: true);
+    }
+
+    /// <summary>以远程位置来源新建标签（无当前标签时打开远程位置的兜底入口）。</summary>
+    public void OpenRemoteTab(RemoteLocationDefinition location, string path)
+    {
+        IsCatalogView = false;
+        ExitSearchIfActive();
+        var tab = new MountTabViewModel(location, path, _files);
+        AttachTab(tab);
+        AddTab(tab);
+        SelectedTab = tab;
+        GlobalStatus = $"正在浏览 {location.Name}";
     }
 
     public void OpenLocal(string path, bool forceNew = false)

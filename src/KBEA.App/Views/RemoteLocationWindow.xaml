@@ -1,40 +1,112 @@
 <Window x:Class="KBEA.App.Views.RemoteLocationWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="添加远程目录" Width="640" Height="410" ResizeMode="NoResize"
+        Title="添加远程位置" Width="620" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
-    <Grid Margin="24">
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <StackPanel Margin="0,0,0,20">
-            <TextBlock Text="添加远程目录" FontSize="23" FontWeight="SemiBold" />
-            <TextBlock Text="保存 Git、rsync 或网络位置，便于浏览和挂接到工作空间。" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,0" />
+    <Window.Resources>
+        <Style x:Key="SectionCard" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource PanelBackground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="16,14" />
+        </Style>
+        <Style x:Key="FieldCaption" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+            <Setter Property="Margin" Value="0,0,0,5" />
+        </Style>
+        <Style x:Key="FieldBox" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="FieldPassword" TargetType="PasswordBox">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+            <Setter Property="Background" Value="{DynamicResource PanelBackground}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style x:Key="FieldCombo" TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
+            <Setter Property="Height" Value="32" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+    </Window.Resources>
+    <Grid Margin="26,22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <StackPanel Margin="0,0,0,16">
+            <TextBlock Text="添加远程位置" FontSize="22" FontWeight="SemiBold" />
+            <TextBlock Text="先选类型并填写地址，测试连接成功后再命名保存。" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,0" />
         </StackPanel>
-        <StackPanel Grid.Row="1">
+
+        <!-- 第一步：类型 + 地址 + 登录凭据 -->
+        <Border Grid.Row="1" Style="{StaticResource SectionCard}">
+            <StackPanel>
+                <Grid Margin="0,0,0,5">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="176" /><ColumnDefinition Width="12" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <TextBlock Text="类型" Style="{StaticResource FieldCaption}" />
+                    <TextBlock x:Name="AddressLabel" Grid.Column="2" Text="地址" Style="{StaticResource FieldCaption}" />
+                </Grid>
+                <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="176" /><ColumnDefinition Width="12" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <ComboBox x:Name="KindBox" Style="{StaticResource FieldCombo}" SelectedIndex="0" SelectionChanged="Kind_SelectionChanged">
+                        <ComboBoxItem Content="UNC（网络共享）" />
+                        <ComboBoxItem Content="WebDAV" />
+                        <ComboBoxItem Content="FTP" />
+                        <ComboBoxItem Content="SFTP" />
+                    </ComboBox>
+                    <TextBox x:Name="AddressBox" Grid.Column="2" Style="{StaticResource FieldBox}" TextChanged="Field_Changed" />
+                </Grid>
+                <TextBlock x:Name="AddressHint" Style="{StaticResource FieldCaption}" TextWrapping="Wrap" Margin="0,8,0,0" />
+
+                <StackPanel x:Name="PortPanel" Margin="0,14,0,0">
+                    <TextBlock Text="端口" Style="{StaticResource FieldCaption}" />
+                    <TextBox x:Name="PortBox" Style="{StaticResource FieldBox}" Width="96" HorizontalAlignment="Left" Text="21" TextChanged="Field_Changed" />
+                </StackPanel>
+
+                <Grid x:Name="CredentialPanel" Margin="0,14,0,0">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="12" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <TextBlock Text="用户名" Style="{StaticResource FieldCaption}" />
+                    <TextBox x:Name="UserBox" Grid.Row="1" Style="{StaticResource FieldBox}" TextChanged="Field_Changed" />
+                    <TextBlock Grid.Column="2" Text="密码" Style="{StaticResource FieldCaption}" />
+                    <PasswordBox x:Name="PasswordBox" Grid.Row="1" Grid.Column="2" Style="{StaticResource FieldPassword}" PasswordChanged="Field_Changed" />
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- 第二步：测试连接（按钮在右下角，结果显示在旁边） -->
+        <Border Grid.Row="2" Style="{StaticResource SectionCard}" Margin="0,12,0,0">
             <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="140"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="44"/><RowDefinition Height="50"/><RowDefinition Height="50"/></Grid.RowDefinitions>
-                <TextBlock Text="类型" />
-                <ComboBox x:Name="KindBox" Grid.Column="1" SelectedIndex="0" VerticalAlignment="Center">
-                    <ComboBoxItem Content="Git 仓库" />
-                    <ComboBoxItem Content="rsync 目录" />
-                    <ComboBoxItem Content="网络位置（UNC）" />
-                </ComboBox>
-                <TextBlock Grid.Row="1" Text="显示名称" />
-                <TextBox x:Name="NameBox" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center" />
-                <TextBlock Grid.Row="2" Text="远程地址" />
-                <TextBox x:Name="AddressBox" Grid.Row="2" Grid.Column="1" VerticalAlignment="Center" />
-                <TextBlock Grid.Row="3" Text="本地副本 / 缓存" />
-                <TextBox x:Name="LocalPathBox" Grid.Row="3" Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0" />
-                <Button Grid.Row="3" Grid.Column="2" Content="浏览" Click="Browse_Click" />
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <TextBlock x:Name="TestResultText" Grid.Column="0" TextWrapping="Wrap" Margin="0,0,14,0"
+                           Foreground="{DynamicResource SecondaryTextBrush}" Text="尚未测试连接。" />
+                <Button x:Name="TestButton" Grid.Column="1" Content="测试连接" Width="104" Height="32" Click="Test_Click" />
             </Grid>
-            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="6" Padding="12" Margin="0,10,0,0">
-                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
-                           Text="Git 留空缓存时，首次打开会克隆；rsync 使用所选缓存目录；网络位置直接填写 \\服务器\共享目录，本地缓存可留空。" />
-            </Border>
-        </StackPanel>
-        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
-            <Button Content="取消" Width="88" IsCancel="True" Margin="0,0,10,0" />
-            <Button Content="保存" Width="96" Style="{StaticResource PrimaryButton}" Click="Save_Click" />
-        </StackPanel>
+        </Border>
+
+        <!-- 第三步：命名并保存（测试成功后才可填写） -->
+        <Border Grid.Row="3" Style="{StaticResource SectionCard}" Margin="0,12,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                    <TextBlock x:Name="NameLabel" Text="显示名称（测试连接成功后填写）" Style="{StaticResource FieldCaption}" />
+                    <TextBox x:Name="NameBox" Style="{StaticResource FieldBox}" IsEnabled="False" TextChanged="Name_Changed" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
+                    <Button Content="取消" Width="88" Height="32" IsCancel="True" Margin="0,0,10,0" />
+                    <Button x:Name="SaveButton" Content="保存" Width="104" Height="32" Style="{StaticResource PrimaryButton}" Click="Save_Click" IsEnabled="False" />
+                </StackPanel>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

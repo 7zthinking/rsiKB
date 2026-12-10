@@ -75,36 +75,10 @@ internal sealed class GitPanelController(IShellContext shell, IDialogService dia
         await RunOperationAsync(tab, "Git 仓库关联", repositoryPath, progress => git.BindRepository(repositoryPath, remote, progress).Display, "初始化本地仓库并关联远程 origin");
         // 只在标签绑定的是工作空间时写回配置（本地标签的 Space 是临时对象）
         if (tab.WorkspaceSpace is { } bound) bound.RemoteUrl = remote;
-        if (!string.IsNullOrWhiteSpace(remote))
-        {
-            RememberGitRemote(repositoryPath, remote);
-        }
         shell.SaveConfiguration();
         if (!tab.CurrentPath.Equals(repositoryPath, StringComparison.OrdinalIgnoreCase)
             && !tab.CurrentPath.StartsWith(repositoryPath + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             shell.OpenLocal(repositoryPath);
-    }
-
-    /// <summary>把关联仓库时用到的远程地址记入远程位置列表（供侧栏复用）。</summary>
-    private void RememberGitRemote(string repositoryPath, string remote)
-    {
-        var existing = shell.Configuration.RemoteLocations.FirstOrDefault(x => x.Kind == RemoteLocationKind.Git
-            && x.Address.Equals(remote, StringComparison.OrdinalIgnoreCase));
-        if (existing is null)
-        {
-            shell.Configuration.RemoteLocations.Add(new RemoteLocationDefinition
-            {
-                Name = new DirectoryInfo(repositoryPath).Name,
-                Kind = RemoteLocationKind.Git,
-                Address = remote,
-                LocalPath = repositoryPath
-            });
-        }
-        else if (string.IsNullOrWhiteSpace(existing.LocalPath))
-        {
-            existing.LocalPath = repositoryPath;
-        }
-        shell.RefreshRemoteLocations();
     }
 
     /// <summary>从远程仓库拉取最新版本。</summary>

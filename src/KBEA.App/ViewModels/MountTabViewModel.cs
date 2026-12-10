@@ -7,6 +7,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using KBEA.App.Services;
 using KBEA.Core.Files;
+using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Git;
 using KBEA.Core.Models;
 using KBEA.Core.Storage;
@@ -269,15 +270,15 @@ public sealed partial class MountTabViewModel : ObservableObject
         SearchCommand = new RelayCommand(Search);
         NavigateAddressCommand = new RelayCommand(NavigateAddress);
         TogglePreviewCommand = new RelayCommand(() => IsPreviewVisible = !IsPreviewVisible);
-        CopyCommand = new RelayCommand(CopySelected, () => SelectedFile is not null);
-        CutCommand = new RelayCommand(CutSelected, () => SelectedFile is not null);
+        CopyCommand = new RelayCommand(CopySelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
+        CutCommand = new RelayCommand(CutSelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
         PasteCommand = new RelayCommand(Paste, () => CanPasteTo(CurrentPath));
-        DeleteCommand = new RelayCommand(DeleteSelected, () => SelectedFile is not null);
-        PermanentDeleteCommand = new RelayCommand(PermanentDeleteSelected, () => SelectedFile is not null);
-        RenameCommand = new RelayCommand(RenameSelected, () => SelectedFile is not null && !SelectedFile.IsDirectory);
+        DeleteCommand = new RelayCommand(DeleteSelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
+        PermanentDeleteCommand = new RelayCommand(PermanentDeleteSelected, () => SelectedFile is not null && !IsCurrentRemoteUri);
+        RenameCommand = new RelayCommand(RenameSelected, () => SelectedFile is not null && !SelectedFile.IsDirectory && !IsCurrentRemoteUri);
         OpenWithCommand = new RelayCommand(OpenSelectedWithShell, () => SelectedFile is not null);
         ShowInExplorerCommand = new RelayCommand(ShowSelectedInExplorer, () => SelectedFile is not null);
-        AddToWorkspaceCommand = new RelayCommand(AddSelectedToWorkspace, () => SelectedFile is not null && IsLocal);
+        AddToWorkspaceCommand = new RelayCommand(AddSelectedToWorkspace, () => SelectedFile is not null && IsLocal && RemoteLocation is null);
         if (!IsComputer) Directories.Add(new FolderNodeViewModel(this, RootPath, IsLocal ? RootPath : Space.Name, _files));
         Refresh();
     }
@@ -370,6 +371,12 @@ public sealed partial class MountTabViewModel : ObservableObject
     public bool IsPlaceholder { get; init; }
     public bool IsComputer => CurrentPath.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>当前目录是否为 FTP/SFTP 虚拟 URI（浏览栈走协议客户端，不走本地 IO）。</summary>
+    public bool IsCurrentRemoteUri => RemoteUri.IsRemoteUri(CurrentPath);
+
+    /// <summary>标签根是否为远程虚拟 URI（RootPath 由 PrepareRemoteLocation 给出）。</summary>
+    public bool IsRootRemoteUri => RemoteUri.IsRemoteUri(RootPath);
+
     /// <summary>
     /// 标签标题：
     /// 工作空间标签显示空间名（而不是目录名——空间路径可能正好是盘根，
@@ -382,6 +389,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         {
             if (CatalogDirectoryName is not null) return CatalogDirectoryName;
             if (IsComputer) return ComputerPath;
+            if (IsCurrentRemoteUri) return RemoteUri.Parse(CurrentPath).NameSegment;
             if (!IsLocal && _workspaceSpace is not null) return _workspaceSpace.Name;
             return new DirectoryInfo(CurrentPath).Name is { Length: > 0 } name ? name : CurrentPath;
         }
@@ -483,7 +491,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     /// 历史栈由标签自己维护，宿主这里只管把视图切回文件夹浏览（不要再调 ExitSearchLocation，否则会重复入栈）。
     /// </summary>
     public event EventHandler? SearchViewExitRequested;
-    public bool IsOnline => IsComputer || Directory.Exists(RootPath);
+    public bool IsOnline => IsComputer || IsRootRemoteUri || Directory.Exists(RootPath);
     public string OnlineText => IsOnline ? "在线" : "离线";
     public string SyncText => IsLocal ? "本地浏览" : Space.LastSyncAt.HasValue ? $"同步 {Space.LastSyncAt.Value:MM-dd HH:mm}" : "尚未同步";
     public bool HasImagePreview => PreviewImage is not null;
@@ -692,7 +700,12 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     public void Navigate(string path, bool recordHistory = true)
     {
-        if (!Directory.Exists(path)) return;
+        // FTP/SFTP 虚拟 URI：凭据客户端未注册（未打开过该位置）时视为不可达
+        if (RemoteUri.IsRemoteUri(path))
+        {
+            if (RemoteClientRegistry.Find(path) is null) return;
+        }
+        else if (!Directory.Exists(path)) return;
         var target = LocationForPath(path);
         if (recordHistory && !target.SameAs(CurrentLocation))
         {
@@ -709,8 +722,24 @@ public sealed partial class MountTabViewModel : ObservableObject
         CurrentLocation = target;
         ShowAddress(target);
         LoadFiles(_files.GetEntries(path, RootPath));
+        RefreshCommandStates();
         _ = RefreshGitStatusAsync();
         NotifyHistoryChanged();
+    }
+
+    /// <summary>导航后刷新文件操作命令可用性（远程 URI 下复制/剪切/删除/重命名等本地写操作禁用）。</summary>
+    private void RefreshCommandStates()
+    {
+        CopyCommand.NotifyCanExecuteChanged();
+        CutCommand.NotifyCanExecuteChanged();
+        PasteCommand.NotifyCanExecuteChanged();
+        DeleteCommand.NotifyCanExecuteChanged();
+        PermanentDeleteCommand.NotifyCanExecuteChanged();
+        RenameCommand.NotifyCanExecuteChanged();
+        OpenWithCommand.NotifyCanExecuteChanged();
+        ShowInExplorerCommand.NotifyCanExecuteChanged();
+        AddToWorkspaceCommand.NotifyCanExecuteChanged();
+        OpenCommand.NotifyCanExecuteChanged();
     }
 
     private void NavigateComputer(bool recordHistory = true)
@@ -750,6 +779,11 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         if (path.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase))
             return KBEA.Core.Models.NavLocation.LocalFile(ComputerPath);
+        if (RemoteUri.IsRemoteUri(path))
+        {
+            var info = RemoteUri.Parse(path);
+            return KBEA.Core.Models.NavLocation.RemoteFile(info.Scheme, info.AuthorityKey, info.Path);
+        }
         if (CatalogDirectoryName is not null)
             return KBEA.Core.Models.NavLocation.Catalog(path);
         if (_workspaceSpace is { } space && !IsLocal)
@@ -821,6 +855,10 @@ public sealed partial class MountTabViewModel : ObservableObject
             default:
                 LeaveSearchView();
                 if (location.Path.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) NavigateComputer(false);
+                else if (RemoteUri.IsRemoteUri(location.Path))
+                {
+                    if (RemoteClientRegistry.Find(location.Path) is not null) Navigate(location.Path, recordHistory: false);
+                }
                 else if (Directory.Exists(location.Path)) Navigate(location.Path, recordHistory: false);
                 break;
         }
@@ -860,7 +898,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         OnPropertyChanged(nameof(OnlineText));
         OnPropertyChanged(nameof(SyncText));
         if (IsComputer) { LoadComputer(); return; }
-        if (!Directory.Exists(CurrentPath)) return;
+        if (!IsCurrentRemoteUri && !Directory.Exists(CurrentPath)) return;
 
         // 文件列表立即显示；Git 状态涉及索引扫描，大仓库可能耗时较久，放到后台补齐
         // 后台/自动刷新必须保留用户当前选中（曾因监视器误触发导致选中被清）
@@ -873,6 +911,13 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         try
         {
+            // FTP/SFTP 虚拟目录没有本地工作副本，永远不是 Git 仓库
+            if (IsCurrentRemoteUri)
+            {
+                GitRepositoryRoot = string.Empty;
+                GitStatus = new GitStatusInfo(false, 0, string.Empty, string.Empty, 0);
+                return;
+            }
             var git = GitOperationsProvider.Instance;
             if (git is null)
             {
@@ -1098,21 +1143,59 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void Up()
     {
         if (IsComputer) return;
-        var parent = Directory.GetParent(CurrentPath)?.FullName;
-        if (parent is null)
+        if (IsCurrentRemoteUri)
+        {
+            var parent = RemoteUri.Parse(CurrentPath).Parent;
+            if (parent is not null) Navigate(parent);
+            return;
+        }
+        var localParent = Directory.GetParent(CurrentPath)?.FullName;
+        if (localParent is null)
         {
             if (IsLocal) NavigateComputer();
             return;
         }
-        if (!IsLocal && parent.Length < RootPath.Length) return;
-        Navigate(parent);
+        if (!IsLocal && localParent.Length < RootPath.Length) return;
+        Navigate(localParent);
     }
 
     private void OpenSelected()
     {
         if (SelectedFile is null) return;
-        if (SelectedFile.IsDirectory) Navigate(SelectedFile.FullPath);
-        else Process.Start(new ProcessStartInfo(SelectedFile.FullPath) { UseShellExecute = true });
+        if (SelectedFile.IsDirectory) { Navigate(SelectedFile.FullPath); return; }
+        // 远程文件：下载到临时文件后交给系统默认程序打开
+        if (RemoteUri.IsRemoteUri(SelectedFile.FullPath)) { DownloadAndOpen(SelectedFile.FullPath, SelectedFile.Name); return; }
+        Process.Start(new ProcessStartInfo(SelectedFile.FullPath) { UseShellExecute = true });
+    }
+
+    /// <summary>远程文件下载到临时目录后用系统默认程序打开。</summary>
+    private void DownloadAndOpen(string uri, string name)
+    {
+        try
+        {
+            var client = RemoteClientRegistry.Find(uri);
+            if (client is null)
+            {
+                System.Windows.MessageBox.Show("远程连接未就绪，请重新打开该远程位置。", "KBEA", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                return;
+            }
+            var bytes = client.DownloadFile(uri);
+            Process.Start(new ProcessStartInfo(WriteRemoteTempFile(name, bytes)) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show($"打开远程文件失败：{ex.Message}", "KBEA", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>远程文件落地到 %TEMP%\KBEA\RemoteOpen（保留扩展名，预览与系统打开共用）。</summary>
+    private static string WriteRemoteTempFile(string name, byte[] bytes)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "KBEA", "RemoteOpen");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name);
+        File.WriteAllBytes(path, bytes);
+        return path;
     }
 
     /// <summary>
@@ -1142,7 +1225,13 @@ public sealed partial class MountTabViewModel : ObservableObject
             return;
         }
 
-        // 不带协议 = 本地路径
+        // 不带协议 = 本地路径；远程标签下当作远程子路径处理
+        if (IsRootRemoteUri)
+        {
+            var info = RemoteUri.Parse(CurrentPath);
+            Navigate(info.Combine(input.Replace('\\', '/').Trim('/')));
+            return;
+        }
         if (input.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) { NavigateComputer(); return; }
         if (!Directory.Exists(input)) { ShowAddress(CurrentLocation); return; }
         NavigateLocalPath(Path.GetFullPath(input));
@@ -1197,16 +1286,47 @@ public sealed partial class MountTabViewModel : ObservableObject
         RefreshPluginFields();
         RefreshPluginPreviewSections();
         LoadWikiMetadataAsync();
-        var bridge = Services.PluginBridge.Instance;
-        if (SelectedFile is null || SelectedFile.IsDirectory || !File.Exists(SelectedFile.FullPath))
+        if (SelectedFile is null || SelectedFile.IsDirectory)
         {
             PreviewText = SelectedFile?.IsDirectory == true ? "文件夹。双击可打开。" : "选择文本文件或图片可在此预览。";
             return;
         }
+        var fullPath = SelectedFile.FullPath;
+        // 远程文件：先下载到临时文件（保留扩展名），再走与本地一致的预览渲染
+        if (RemoteUri.IsRemoteUri(fullPath))
+        {
+            try
+            {
+                var client = RemoteClientRegistry.Find(fullPath);
+                if (client is null)
+                {
+                    PreviewText = "远程连接未就绪，请重新打开该远程位置。";
+                    return;
+                }
+                var bytes = client.DownloadFile(fullPath);
+                RenderPreview(WriteRemoteTempFile(SelectedFile.Name, bytes));
+            }
+            catch (Exception ex)
+            {
+                PreviewText = $"预览失败：{ex.Message}";
+            }
+            return;
+        }
+        if (!File.Exists(fullPath))
+        {
+            PreviewText = "选择文本文件或图片可在此预览。";
+            return;
+        }
+        RenderPreview(fullPath);
+    }
+
+    /// <summary>对本地路径做预览渲染：插件预览优先，未命中按图片/文本扩展名走内置渲染。</summary>
+    private void RenderPreview(string filePath)
+    {
         try
         {
             // P4 预览链第一棒：插件按扩展名接手，未命中走内置渲染
-            var pluginPreview = bridge?.TryPluginPreview(SelectedFile.FullPath);
+            var pluginPreview = Services.PluginBridge.Instance?.TryPluginPreview(filePath);
             if (pluginPreview is { } hit)
             {
                 if (hit.ImageData is { Length: > 0 } bytes)
@@ -1227,18 +1347,18 @@ public sealed partial class MountTabViewModel : ObservableObject
                 }
                 return;
             }
-            if (ImageExtensions.Contains(Path.GetExtension(SelectedFile.Name)))
+            if (ImageExtensions.Contains(Path.GetExtension(filePath)))
             {
                 var image = new BitmapImage();
                 image.BeginInit();
                 image.CacheOption = BitmapCacheOption.OnLoad;
-                image.UriSource = new Uri(SelectedFile.FullPath);
+                image.UriSource = new Uri(filePath);
                 image.EndInit();
                 image.Freeze();
                 PreviewImage = image;
                 PreviewText = string.Empty;
             }
-            else if (TextExtensions.Contains(Path.GetExtension(SelectedFile.Name))) PreviewText = _files.ReadTextPreview(SelectedFile.FullPath);
+            else if (TextExtensions.Contains(Path.GetExtension(filePath))) PreviewText = _files.ReadTextPreview(filePath);
             else PreviewText = "此格式暂不支持内置预览。双击可使用系统默认程序打开。";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -1253,7 +1373,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         PluginFields.Clear();
         HasPluginFields = false;
         var path = SelectedFile?.FullPath;
-        if (string.IsNullOrEmpty(path)) return;
+        if (string.IsNullOrEmpty(path) || RemoteUri.IsRemoteUri(path)) return;
         foreach (var (name, value) in Services.PluginBridge.GetPluginFields(path))
             PluginFields.Add(new PluginFieldRow(name, value));
         HasPluginFields = PluginFields.Count > 0;
@@ -1267,7 +1387,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         PluginPreviewSections.Clear();
         var path = SelectedFile?.FullPath;
-        if (!string.IsNullOrEmpty(path) && SelectedFile?.IsDirectory != true)
+        if (!string.IsNullOrEmpty(path) && SelectedFile?.IsDirectory != true && !RemoteUri.IsRemoteUri(path))
             foreach (var candidate in Services.PluginBridge.GetPreviewSectionCandidates(path))
                 PluginPreviewSections.Add(candidate);
         PreviewSectionsChanged?.Invoke(this, EventArgs.Empty);
@@ -1436,6 +1556,7 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     private void CopySelected()
     {
+        if (IsCurrentRemoteUri) return;
         var selection = EffectiveSelection();
         if (selection.Count == 0) return;
         _clipboardPaths = selection.Select(f => f.FullPath).ToList();
@@ -1446,6 +1567,7 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     private void CutSelected()
     {
+        if (IsCurrentRemoteUri) return;
         var selection = EffectiveSelection();
         if (selection.Count == 0) return;
         _clipboardPaths = selection.Select(f => f.FullPath).ToList();
@@ -1576,6 +1698,13 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void OpenSelectedWithShell()
     {
         if (SelectedFile is null) return;
+        // 远程位置：目录直接导航，文件下载临时文件再打开
+        if (RemoteUri.IsRemoteUri(SelectedFile.FullPath))
+        {
+            if (SelectedFile.IsDirectory) Navigate(SelectedFile.FullPath);
+            else DownloadAndOpen(SelectedFile.FullPath, SelectedFile.Name);
+            return;
+        }
         var path = SelectedFile.IsDirectory ? SelectedFile.FullPath : SelectedFile.FullPath;
         Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
@@ -1583,6 +1712,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void ShowSelectedInExplorer()
     {
         if (SelectedFile is null) return;
+        if (RemoteUri.IsRemoteUri(SelectedFile.FullPath)) return; // 远程 URI 无法在资源管理器里定位
         try
         {
             var args = SelectedFile.IsDirectory ? SelectedFile.FullPath : $"/select,\"{SelectedFile.FullPath}\"";
@@ -1606,6 +1736,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     /// <summary>外部文件拖入：将文件复制到当前目录。跳过与目标相同的路径（应用内拖拽松手在原目录的自复制）。</summary>
     public void HandleFilesDropped(IReadOnlyList<string> paths)
     {
+        if (IsCurrentRemoteUri) return; // FTP/SFTP 暂不支持上传
         try
         {
             var moved = false;
@@ -1660,9 +1791,14 @@ public sealed class FolderNodeViewModel : ObservableObject
     {
         try
         {
-            if (Directory.EnumerateDirectories(FullPath).Any(x => !Path.GetFileName(x).StartsWith('.'))) Children.Add(new FolderNodeViewModel(Owner, FullPath, "正在加载…", _files, placeholder: true));
+            // 远程 URI 走协议客户端；本地目录保持原来的轻量枚举（避免整目录列表拖慢树展开）
+            var hasChildren = RemoteUri.IsRemoteUri(FullPath)
+                ? _files.GetDirectories(FullPath, Owner.RootPath).Any(x => !x.Name.StartsWith('.'))
+                : Directory.EnumerateDirectories(FullPath).Any(x => !Path.GetFileName(x).StartsWith('.'));
+            if (hasChildren)
+                Children.Add(new FolderNodeViewModel(Owner, FullPath, "正在加载…", _files, placeholder: true));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception) { /* 远程目录不可达/认证失败时保持无子节点占位 */ }
     }
 
     /// <summary>UIA/读屏等场景用目录名作为元素名（默认 ToString 会暴露类名）。</summary>

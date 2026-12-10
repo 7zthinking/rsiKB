@@ -796,16 +796,19 @@ public partial class MainWindow : Window
             ViewModel.OpenRemoteLocationCommand.Execute(location);
     }
 
-    /// <summary>
-    /// 点击插件贡献的远程位置：交给贡献插件自己打开浏览窗口，宿主不执行克隆/缓存。
-    /// 选中后立刻清空，避免条目停留在「已选中」高亮态（插件窗口关闭后无对应状态可回显）。
-    /// </summary>
+    /// <summary>点击插件贡献的远程位置：交给贡献插件自己打开浏览窗口，宿主不执行克隆/缓存。</summary>
     private void ContributedRemoteList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingSidebarSelection) return;
         if (sender is not ListBox { SelectedItem: KBEA.Core.Plugins.RemoteLocationItem item }) return;
         ViewModel.OpenContributedRemoteLocation(item);
         if (sender is ListBox list) list.SelectedItem = null;
+    }
+
+    /// <summary>虚框「添加远程位置」按钮：打开 UNC / WebDAV / FTP / SFTP 添加面板（内含测试连接）。</summary>
+    private void AddRemoteLocation_Click(object sender, RoutedEventArgs e)
+    {
+        ViewModel.AddRemoteLocationCommand.Execute(null);
     }
 
     /// <summary>点击团队共享条目 = 打开（取回内容；完整浏览用「＋我的」建立引用空间）。</summary>

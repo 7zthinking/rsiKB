@@ -6,7 +6,7 @@ using KBEA.Core.Team;
 
 namespace KBEA.App.Services;
 
-public sealed record SpaceDialogResult(string Name, string Path = "", string RemoteUrl = "", RemoteLocationKind RemoteKind = RemoteLocationKind.Network, Guid? DirectoryId = null, bool DeleteRequested = false, string? NewPath = null);
+public sealed record SpaceDialogResult(string Name, string Path = "", string RemoteUrl = "", RemoteLocationKind RemoteKind = RemoteLocationKind.Unc, Guid? DirectoryId = null, bool DeleteRequested = false, string? NewPath = null);
 public sealed record GitDialogResult(string RepositoryPath, string RemoteUrl);
 
 /// <summary>Git 操作进度面板：Begin 返回一个 IGitProgress，后台 Report 实时追加到面板，结束时 Done 设最终状态。</summary>

@@ -132,6 +132,9 @@ public interface IShellContext
     /// <summary>打开本地目录：优先复用当前标签切换路径，forceNew 或无标签时新建。</summary>
     void OpenLocal(string path, bool forceNew = false);
 
+    /// <summary>以远程位置来源新建标签（无当前标签时打开远程位置的兜底入口）。</summary>
+    void OpenRemoteTab(RemoteLocationDefinition location, string path);
+
     /// <summary>关闭指定标签。</summary>
     void CloseTab(MountTabViewModel? tab);
 

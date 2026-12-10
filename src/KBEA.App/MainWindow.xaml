@@ -250,15 +250,20 @@
                                     <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Padding" Value="23,5" /></Style></ListBox.ItemContainerStyle>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
-                                            <StackPanel ToolTip="{Binding Address}">
+                                            <Grid ToolTip="{Binding Address}">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                                 <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="165" />
                                                     <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="5,1" Margin="7,0,0,0">
-                                                        <TextBlock Text="{Binding Kind}" FontSize="10" Foreground="{DynamicResource AccentBrush}" />
+                                                        <TextBlock Text="{Binding KindLabel}" FontSize="10" Foreground="{DynamicResource AccentBrush}" />
                                                     </Border>
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding Address}" MaxWidth="205" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0" />
-                                            </StackPanel>
+                                                <Button Grid.Column="1" Content="✕" Style="{StaticResource IconButton}" FontSize="11" Padding="3,0" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                        ToolTip="删除该登记（不删除远程文件本身）" AutomationProperties.Name="删除远程位置登记"
+                                                        Command="{Binding DataContext.RemoveRemoteLocationCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" />
+                                                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Address}" MaxWidth="205" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0" />
+                                            </Grid>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
@@ -279,6 +284,26 @@
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>
+                                <!-- 添加远程位置入口：虚框按钮，点开 UNC / WebDAV / FTP / SFTP 添加面板 -->
+                                <Button Height="34" Margin="23,10,8,4" Cursor="Hand" Click="AddRemoteLocation_Click"
+                                        ToolTip="添加 UNC / WebDAV / FTP / SFTP 远程位置" AutomationProperties.Name="添加远程位置">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Grid>
+                                                <Rectangle x:Name="DashBox" Fill="Transparent" Stroke="{DynamicResource SecondaryTextBrush}" StrokeThickness="1" StrokeDashArray="3 2" RadiusX="4" RadiusY="4" />
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                    <TextBlock Text="＋" Margin="0,0,6,0" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                    <TextBlock Text="添加远程位置" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="DashBox" Property="Stroke" Value="{DynamicResource AccentBrush}" />
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
                             </StackPanel>
                         </ScrollViewer>
                     </Grid>
@@ -290,63 +315,78 @@
                                 <Button Content="↻ 同步团队" Style="{StaticResource ToolbarButton}" HorizontalAlignment="Left" Margin="8,0,0,0" Command="{Binding RefreshTeamCommand}" />
                             </StackPanel>
                         </Border>
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Margin="8,0">
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="8,0,8,8">
                                 <StackPanel.Resources>
-                                    <!-- 行悬浮高亮样式（团队/成员/空间行共用） -->
+                                    <!-- 行悬浮高亮样式（团队/成员/空间行共用）：行高与其它侧栏条目一致（3,5 + 1px 间距） -->
                                     <Style x:Key="TeamShareRowBorder" TargetType="Border">
                                         <Setter Property="Background" Value="Transparent" />
-                                        <Setter Property="CornerRadius" Value="4" />
-                                        <Setter Property="Padding" Value="4,3" />
+                                        <Setter Property="CornerRadius" Value="5" />
+                                        <Setter Property="Padding" Value="6,5" />
+                                        <Setter Property="Margin" Value="0,1" />
                                         <Style.Triggers>
                                             <Trigger Property="IsMouseOver" Value="True">
                                                 <Setter Property="Background" Value="{DynamicResource HoverBrush}" />
                                             </Trigger>
                                         </Style.Triggers>
                                     </Style>
-                                    <!-- 团队共享树节点模板：团队 → 有共享的成员 → 该成员共享的空间 -->
+                                    <!-- 团队共享树节点模板：团队 → 有共享的成员 → 该成员共享的空间。
+                                         每行都是「图标列 + 伸缩文本列 + 徽标列」网格，文本过长自动省略号，
+                                         与知识库树 / 本地目录列表的排布一致。 -->
                                     <DataTemplate x:Key="TeamShareNodeTemplate">
-                                        <StackPanel Margin="2,6,0,2" ToolTip="{Binding TeamId}">
+                                        <StackPanel Margin="0,2" ToolTip="{Binding TeamId}">
                                             <Border Style="{StaticResource TeamShareRowBorder}">
-                                                <StackPanel Orientation="Horizontal">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
                                                     <TextBlock Text="▾" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" MaxWidth="104" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding MemberSummary}" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding MemberSummary}" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" Margin="8,0,0,0" VerticalAlignment="Center" />
                                                     <!-- 团队级状态：仅提示还有成员未同步（loading 落在成员节点） -->
-                                                    <TextBlock Text="{Binding SyncHint}" FontSize="10"
+                                                    <TextBlock Grid.Column="3" Text="{Binding SyncHint}" FontSize="11"
                                                                Foreground="{DynamicResource SecondaryTextBrush}"
                                                                Margin="6,0,0,0" VerticalAlignment="Center" />
-                                                </StackPanel>
+                                                </Grid>
                                             </Border>
-                                            <ItemsControl ItemsSource="{Binding Members}" Margin="16,2,0,0">
+                                            <ItemsControl ItemsSource="{Binding Members}" Margin="20,1,0,0">
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate>
-                                                        <StackPanel Margin="0,2,0,0" ToolTip="{Binding StatusText}">
+                                                        <StackPanel ToolTip="{Binding StatusText}">
                                                             <Border Style="{StaticResource TeamShareRowBorder}">
-                                                                <StackPanel Orientation="Horizontal">
-                                                                    <TextBlock Text="{Binding StatusDot}" FontSize="10" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                        <ColumnDefinition Width="*" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{Binding StatusDot}" FontSize="11" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
                                                                     <!-- 名称 + 机器短码 -->
-                                                                    <TextBlock Text="{Binding DisplayName}" FontSize="12" TextTrimming="CharacterEllipsis" MaxWidth="140" VerticalAlignment="Center" />
+                                                                    <TextBlock Grid.Column="1" Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                                                     <!-- 离线文字标识（不只靠圆点颜色） -->
-                                                                    <Border Background="{DynamicResource WarningSoftBrush}" CornerRadius="3" Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center"
-                                                    Visibility="{Binding OfflineHint, Converter={StaticResource StringToVisibility}}">
+                                                                    <Border Grid.Column="2" Background="{DynamicResource WarningSoftBrush}" CornerRadius="3" Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                                            Visibility="{Binding OfflineHint, Converter={StaticResource StringToVisibility}}">
                                                                         <TextBlock Text="{Binding OfflineHint}" FontSize="10" Foreground="{DynamicResource WarningBrush}" />
                                                                     </Border>
                                                                     <!-- 该成员的同步状态（loading 落在成员节点） -->
-                                                                    <StackPanel Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                                    <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center"
                                                                                 Visibility="{Binding SyncHint, Converter={StaticResource StringToVisibility}}">
                                                                         <toolbar:SyncSpinner Width="10" Height="10" VerticalAlignment="Center"
                                                                                              Active="{Binding ShowSyncSpinner}" />
-                                                                        <TextBlock Text="{Binding SyncHint}" FontSize="10"
+                                                                        <TextBlock Text="{Binding SyncHint}" FontSize="11"
                                                                                    Foreground="{DynamicResource AccentBrush}"
                                                                                    VerticalAlignment="Center" Margin="3,0,0,0" />
                                                                     </StackPanel>
-                                                                </StackPanel>
+                                                                </Grid>
                                                             </Border>
-                                                            <ItemsControl ItemsSource="{Binding Shares}" Margin="14,1,0,0">
+                                                            <ItemsControl ItemsSource="{Binding Shares}" Margin="20,1,0,0">
                                                                 <ItemsControl.ItemTemplate>
                                                                     <DataTemplate>
-                                                                        <Grid Margin="0,1" ToolTip="{Binding ToolTip}">
+                                                                        <Grid ToolTip="{Binding ToolTip}">
                                                                             <Border Cursor="Hand"
                                                                                     MouseLeftButtonDown="SharedSpace_MouseLeftButtonDown">
                                                                                 <Border.Style>
@@ -358,14 +398,18 @@
                                                                                         </Style.Triggers>
                                                                                     </Style>
                                                                                 </Border.Style>
-                                                                                <StackPanel Orientation="Horizontal">
-                                                                                    <TextBlock Text="{Binding Entry.SpaceName}" FontSize="12" TextTrimming="CharacterEllipsis" MaxWidth="106"
+                                                                                <Grid>
+                                                                                    <Grid.ColumnDefinitions>
+                                                                                        <ColumnDefinition Width="*" />
+                                                                                        <ColumnDefinition Width="Auto" />
+                                                                                    </Grid.ColumnDefinitions>
+                                                                                    <TextBlock Text="{Binding Entry.SpaceName}" TextTrimming="CharacterEllipsis"
                                                                                                VerticalAlignment="Center" FontWeight="{Binding RowWeight}" Opacity="{Binding RowOpacity}" />
-                                                                                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                                                    <Border Grid.Column="1" Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center"
                                                                                             Visibility="{Binding LevelText, Converter={StaticResource StringToVisibility}}">
                                                                                         <TextBlock Text="{Binding LevelText}" FontSize="10" Foreground="{DynamicResource AccentBrush}" />
                                                                                     </Border>
-                                                                                </StackPanel>
+                                                                                </Grid>
                                                                             </Border>
                                                                         </Grid>
                                                                     </DataTemplate>
@@ -379,10 +423,11 @@
                                     </DataTemplate>
                                 </StackPanel.Resources>
                                 <ToggleButton Content="我的团队" IsChecked="True" Style="{StaticResource SidebarGroupHeader}" />
-                                <ItemsControl ItemsSource="{Binding MyTeamTree}" Margin="0,0,0,10" ItemTemplate="{StaticResource TeamShareNodeTemplate}" />
+                                <ItemsControl ItemsSource="{Binding MyTeamTree}" Margin="0,0,0,2" ItemTemplate="{StaticResource TeamShareNodeTemplate}" />
+                                <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="5,8" />
                                 <ToggleButton Content="加入的团队" IsChecked="True" Style="{StaticResource SidebarGroupHeader}" />
-                                <ItemsControl ItemsSource="{Binding JoinedTeamTree}" Margin="0,0,0,6" ItemTemplate="{StaticResource TeamShareNodeTemplate}" />
-                                <TextBlock Text="还未加入其他团队" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" Margin="14,4,0,6"
+                                <ItemsControl ItemsSource="{Binding JoinedTeamTree}" Margin="0,0,0,2" ItemTemplate="{StaticResource TeamShareNodeTemplate}" />
+                                <TextBlock Text="还未加入其他团队" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" Margin="8,4,0,6"
                                            Visibility="{Binding JoinedTeamEmpty, Converter={StaticResource BoolToVisibility}}" />
                             </StackPanel>
                         </ScrollViewer>

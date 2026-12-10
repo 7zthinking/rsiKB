@@ -252,10 +252,10 @@ public class MountTabViewModelTests
         using var host = new AppTestHost();
         var tab = CreateLocalTab(host.Files, host.MakeDirectory("本地"));
 
-        // SwitchLocal 期望真实目录路径：传 ComputerPath 会在 FolderNodeViewModel.EnsureDummy
-        // 里对空路径枚举抛 ArgumentException。「我的电脑」只能经构造函数进入，
-        // NavigateComputer 是 private——这是当前设计现状，重构时不要误以为有公开入口。
-        Assert.Throws<ArgumentException>(() => tab.SwitchLocal(MountTabViewModel.ComputerPath));
+        // SwitchLocal 期望真实目录路径：传 ComputerPath（相对名）没有根，FolderNodeViewModel.EnsureDummy
+        // 枚举会失败但已改为静默吞掉（远程 URI 树节点也需要容错），不再抛异常。
+        // 「我的电脑」只能经构造函数进入，NavigateComputer 是 private——这是当前设计现状，重构时不要误以为有公开入口。
+        tab.SwitchLocal(MountTabViewModel.ComputerPath); // 不抛出即为通过
     }
 
     // ==================== 文件列表与选择 ====================

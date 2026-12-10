@@ -1,65 +1,65 @@
 using System.IO;
 using KBEA.App.Services;
-using KBEA.Core.Git;
-using KBEA.Core.Knowledge;
+using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Models;
-using KBEA.Core.Storage;
 
 namespace KBEA.App.ViewModels;
 
 /// <summary>
-/// 远程位置协作者：远程位置 CRUD / 本地缓存准备 / 挂接为工作空间 / 标签来源切换。
+/// 远程位置协作者：远程位置 CRUD（UNC / WebDAV / FTP / SFTP）/ 连接准备 / 标签来源切换。
 ///
 /// 不持有任何「当前选中」状态——全部经 <see cref="IShellContext"/> 从主窗口状态枢纽读写。
 /// 标签来源切换后调用 <c>shell.SyncSidebarToTab()</c>，让左侧栏跟随到「远程位置」类别，
 /// 保持综合视图的同步语义不变。
 ///
-/// Git 克隆能力来自 kbea-plugin-git；插件未加载时 Git 类远程位置给出明确提示。
+/// UNC/WebDAV 走系统本地路径直连；FTP/SFTP 注册协议客户端后以虚拟 URI（ftp:// sftp://）浏览。
 /// </summary>
-internal sealed class RemoteLocationController(IShellContext shell, IDialogService dialogs, IWorkerClient worker)
+internal sealed class RemoteLocationController(IShellContext shell, IDialogService dialogs)
 {
-    private static string CreateCachePath() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KBEA", "RemoteCache", Guid.NewGuid().ToString("N"));
-
-    /// <summary>把旧配置里带 RemoteUrl 的空间补记为远程位置（历史数据迁移）。</summary>
-    public void MigrateRemoteLocations()
-    {
-        var before = shell.Configuration.RemoteLocations.Count;
-        foreach (var space in shell.Configuration.Spaces.Where(x => !string.IsNullOrWhiteSpace(x.RemoteUrl)))
-            RememberRemoteLocation(new RemoteLocationDefinition
-            {
-                Name = space.Name,
-                Kind = space.RemoteKind,
-                Address = space.RemoteUrl,
-                LocalPath = space.Path
-            });
-        if (shell.Configuration.RemoteLocations.Count != before) shell.SaveConfiguration();
-    }
-
-    /// <summary>按「类型 + 地址」去重登记远程位置；已存在时补齐本地路径后返回既有项。</summary>
+    /// <summary>按「类型 + 地址」去重登记远程位置；已存在时刷新凭据字段后返回既有项。</summary>
     public RemoteLocationDefinition RememberRemoteLocation(RemoteLocationDefinition location)
     {
         var existing = shell.Configuration.RemoteLocations.FirstOrDefault(x => x.Kind == location.Kind
             && x.Address.Equals(location.Address, StringComparison.OrdinalIgnoreCase));
         if (existing is not null)
         {
-            if (string.IsNullOrWhiteSpace(existing.LocalPath) && !string.IsNullOrWhiteSpace(location.LocalPath))
-                existing.LocalPath = location.LocalPath;
+            existing.Port = location.Port;
+            existing.Username = location.Username;
+            existing.Password = location.Password;
             return existing;
         }
         shell.Configuration.RemoteLocations.Add(location);
         return location;
     }
 
-    /// <summary>弹窗新增远程位置并落盘。</summary>
+    /// <summary>弹窗新增远程位置并落盘（对话框内已要求测试连接成功）。</summary>
     public void AddRemoteLocation()
     {
         var location = dialogs.ShowRemoteLocation();
         if (location is null) return;
-        RememberRemoteLocation(location);
+        location = RememberRemoteLocation(location);
         shell.SaveConfiguration();
         shell.RefreshRemoteLocations();
         shell.GlobalStatus = $"已保存远程位置“{location.Name}”。";
+    }
+
+    /// <summary>
+    /// 删除远程位置登记：只摘掉这条挂载记录，不删除远程服务器上的任何文件。
+    /// </summary>
+    public void RemoveRemoteLocation(RemoteLocationDefinition? location)
+    {
+        if (location is null) return;
+        if (!dialogs.Confirm(
+                $"要删除远程位置“{location.Name}”的登记吗？\n\n只摘掉这里的挂载记录，不会删除远程服务器上的文件。",
+                "删除远程位置"))
+            return;
+        shell.Configuration.RemoteLocations.Remove(location);
+        // 该位置的协议连接一并注销（FTP/SFTP）
+        TryReleaseClient(location);
+        if (shell.SelectedRemoteLocation == location) shell.SelectedRemoteLocation = null;
+        shell.SaveConfiguration();
+        shell.RefreshRemoteLocations();
+        shell.GlobalStatus = $"已删除远程位置“{location.Name}”的登记。";
     }
 
     /// <summary>把当前标签切换到指定远程位置。</summary>
@@ -68,15 +68,13 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
         if (location is null || shell.SelectedTab is null || shell.IsBusy) return;
         shell.IsBusy = true;
         shell.ExitSearchIfActive(); // 点左边栏其他位置 → 自动取消检索结果
-        shell.GlobalStatus = $"正在准备远程位置 {location.Name}…";
+        shell.GlobalStatus = $"正在连接远程位置 {location.Name}…";
         try
         {
             var path = await Task.Run(() => PrepareRemoteLocation(location));
             shell.SaveConfiguration();
             shell.SelectedTab.SwitchRemote(location, path);
-            shell.GlobalStatus = location.Kind == RemoteLocationKind.Rsync
-                ? $"已切换到 {location.Name} 的本地缓存；尚未执行实时 rsync 浏览。"
-                : $"已切换到远程位置 {location.Name}：{path}";
+            shell.GlobalStatus = $"已切换到远程位置 {location.Name}：{path}";
             shell.SyncSidebarToTab();
         }
         catch (Exception ex)
@@ -87,7 +85,7 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
         finally { shell.IsBusy = false; }
     }
 
-    /// <summary>打开远程位置：有标签则切来源，没有标签则准备后按本地目录打开。</summary>
+    /// <summary>打开远程位置：有标签则切来源，没有标签则准备后按远程位置打开。</summary>
     public async Task OpenRemoteAsync(RemoteLocationDefinition? location)
     {
         if (location is null || shell.IsBusy) return;
@@ -98,15 +96,13 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
             return;
         }
         shell.IsBusy = true;
-        shell.GlobalStatus = $"正在打开远程位置 {location.Name}…";
+        shell.GlobalStatus = $"正在连接远程位置 {location.Name}…";
         try
         {
             var path = await Task.Run(() => PrepareRemoteLocation(location));
             shell.SaveConfiguration();
-            shell.OpenLocal(path);
-            shell.GlobalStatus = location.Kind == RemoteLocationKind.Rsync
-                ? $"已打开 {location.Name} 的本地缓存；尚未执行实时 rsync 浏览。"
-                : $"已打开 {location.Name}：{path}";
+            shell.OpenRemoteTab(location, path);
+            shell.GlobalStatus = $"已打开远程位置 {location.Name}：{path}";
         }
         catch (Exception ex)
         {
@@ -131,66 +127,51 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
         shell.SelectedRemoteLocation = location;
     }
 
-    /// <summary>准备远程位置的本地路径：网络位置直连；rsync 建缓存目录；Git 克隆或复用已有克隆。</summary>
-    private string PrepareRemoteLocation(RemoteLocationDefinition location)
+    /// <summary>
+    /// 准备远程位置的浏览入口：
+    /// UNC → UNC 路径直连；WebDAV → URL 转 UNC（走 Windows WebClient 服务）；
+    /// FTP/SFTP → 注册凭据后返回虚拟根 URI（ftp:// sftp://），浏览走协议客户端。
+    /// </summary>
+    private static string PrepareRemoteLocation(RemoteLocationDefinition location)
     {
-        if (location.Kind == RemoteLocationKind.Network)
+        switch (location.Kind)
         {
-            if (!Directory.Exists(location.Address)) throw new DirectoryNotFoundException("网络位置当前不可用，请检查地址、网络连接和访问权限。");
-            return location.Address;
+            case RemoteLocationKind.Unc:
+            {
+                if (!Directory.Exists(location.Address))
+                    throw new DirectoryNotFoundException("共享路径当前不可用，请检查地址、网络连接和访问权限。");
+                return location.Address;
+            }
+            case RemoteLocationKind.WebDav:
+            {
+                if (!WebDavPath.TryToUnc(location.Address, out var unc))
+                    throw new ArgumentException("WebDAV 地址不是合法的 http/https URL。");
+                if (!Directory.Exists(unc))
+                    throw new DirectoryNotFoundException(
+                        "WebDAV 位置当前不可用。请确认已启用 Windows 的 WebClient 服务（WebClient），"
+                        + "且该地址的凭据已可用（可在 Windows 凭据管理器中添加）。");
+                return unc;
+            }
+            case RemoteLocationKind.Ftp:
+            case RemoteLocationKind.Sftp:
+            {
+                RemoteClientRegistry.Register(location);
+                var scheme = RemoteUri.SchemeOf(location.Kind);
+                var root = RemoteUri.Build(scheme, location.Username, location.Address, location.Port, "/");
+                var client = RemoteClientRegistry.Find(root)
+                    ?? throw new InvalidOperationException("远程客户端注册失败。");
+                client.TestConnection(root);
+                return root;
+            }
+            default:
+                throw new NotSupportedException($"远程位置类型 {location.Kind} 不受支持。");
         }
-        if (string.IsNullOrWhiteSpace(location.LocalPath)) location.LocalPath = CreateCachePath();
-        if (location.Kind == RemoteLocationKind.Rsync)
-        {
-            Directory.CreateDirectory(location.LocalPath);
-            return location.LocalPath;
-        }
-        if (Directory.Exists(location.LocalPath) && Directory.EnumerateFileSystemEntries(location.LocalPath).Any())
-            return location.LocalPath;
-        return GitOperationsProvider.Instance?.CloneRepository(location.Address, location.LocalPath)
-            ?? throw new InvalidOperationException("Git 插件未加载，无法克隆远程仓库。");
     }
 
-    /// <summary>把远程位置挂接为工作空间：建元数据目录 + 投递索引任务 + 打开浏览。</summary>
-    public async Task MountRemoteAsync()
+    /// <summary>删除登记后释放协议客户端（UNC/WebDAV 没有，忽略失败）。</summary>
+    private static void TryReleaseClient(RemoteLocationDefinition location)
     {
-        var location = dialogs.ShowRemoteLocation();
-        if (location is null) return;
-        location = RememberRemoteLocation(location);
-        shell.SaveConfiguration();
-        shell.RefreshRemoteLocations();
-        shell.IsBusy = true;
-        shell.GlobalStatus = $"正在挂接远程位置 {location.Name}…";
-        try
-        {
-            var path = await Task.Run(() => PrepareRemoteLocation(location));
-            if (shell.Configuration.Spaces.Any(x => x.Path.Equals(path, StringComparison.OrdinalIgnoreCase)))
-            {
-                dialogs.Info("这个远程位置已经是空间了，无需重复添加。");
-                return;
-            }
-            var space = new SpaceDefinition
-            {
-                Name = location.Name,
-                Path = path,
-                RemoteUrl = location.Kind == RemoteLocationKind.Git ? location.Address : string.Empty,
-                RemoteKind = location.Kind
-            };
-            if (shell.SelectedNode is { Kind: WorkspaceNodeKind.Directory, Directory: { } parent }) space.DirectoryId = parent.Id;
-            // 索引同样交给 Worker 队列异步跑（大目录不让挂接流程干等）
-            await Task.Run(() => { var metadata = new MetadataStore(path); metadata.Initialize(); });
-            worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Index, "remote-mounted");
-            shell.Configuration.Spaces.Add(space);
-            shell.SaveConfiguration();
-            shell.RebuildTree();
-            shell.OpenSpace(space);
-            shell.GlobalStatus = $"已挂接 {space.Name}，隐藏元数据目录已建立，文件名索引正在后台生成…";
-        }
-        catch (Exception ex)
-        {
-            shell.GlobalStatus = "远程位置挂接失败";
-            dialogs.Info($"远程位置挂接失败：{ex.Message}");
-        }
-        finally { shell.IsBusy = false; }
+        if (location.Kind is RemoteLocationKind.Ftp or RemoteLocationKind.Sftp)
+            RemoteClientRegistry.Release(RemoteUri.Build(RemoteUri.SchemeOf(location.Kind), location.Username, location.Address, location.Port, "/"));
     }
 }
