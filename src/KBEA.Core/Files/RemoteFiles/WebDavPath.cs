@@ -4,14 +4,37 @@ using System.Net.Http;
 namespace KBEA.Core.Files.RemoteFiles;
 
 /// <summary>
-/// WebDAV 地址工具：URL ↔ Windows WebClient 服务可直连的 UNC 路径转换 + HTTP Basic 连接探测。
-/// 浏览 UNC 路径走系统 WebClient（mrxdav），账密由 Windows 凭据管理器提供；
-/// 这里的探测用账密只验证可达性，不参与实际浏览。
+/// WebDAV 地址工具：HTTP(S) URL 解析、URL ↔ Windows WebClient UNC 路径转换 + HTTP 探测。
+/// 浏览现在由 <see cref="WebDavFileClient"/> 直接走 WebDAV(PROPFIND)，不再依赖 WebClient 服务；
+/// UNC 转换仅保留给诊断/旧配置显示。
 /// </summary>
 public static class WebDavPath
 {
+    /// <summary>把登记里的 WebDAV URL 拆成协议客户端能用的各段。</summary>
+    public static bool TryParseUrl(string? url, out WebDavUrlInfo info)
+    {
+        info = default;
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)) return false;
+        var scheme = uri.Scheme.ToLowerInvariant();
+        if (scheme is not ("http" or "https")) return false;
+        if (string.IsNullOrWhiteSpace(uri.Host)) return false;
+        var path = uri.AbsolutePath;
+        if (string.IsNullOrWhiteSpace(path)) path = "/";
+        info = new WebDavUrlInfo(scheme == "https", uri.Host, uri.Port, path);
+        return true;
+    }
+
+    /// <summary>构建虚拟根 URI（用户名放进权威段，供客户端注册表按凭据定位）。</summary>
+    public static string BuildVirtualRoot(string url, string username)
+    {
+        if (!TryParseUrl(url, out var info)) return string.Empty;
+        var scheme = info.IsHttps ? RemoteUri.SchemeWebDavs : RemoteUri.SchemeWebDav;
+        return RemoteUri.Build(scheme, username, info.Host, info.Port, info.BasePath);
+    }
+
     /// <summary>
-    /// 把 WebDAV URL 转成 UNC：
+    /// 把 WebDAV URL 转成 UNC（仅诊断用）：
     /// <c>https://host:8443/a/b</c> → <c>\\host@SSL@8443\DavWWWRoot\a\b</c>；
     /// <c>http://host/a/b</c> → <c>\\host\DavWWWRoot\a\b</c>。
     /// </summary>
@@ -87,3 +110,6 @@ public static class WebDavPath
         }
     }
 }
+
+/// <summary>WebDAV URL 的解析结果；端口总是具体值（缺省端口按协议补全）。</summary>
+public readonly record struct WebDavUrlInfo(bool IsHttps, string Host, int Port, string BasePath);

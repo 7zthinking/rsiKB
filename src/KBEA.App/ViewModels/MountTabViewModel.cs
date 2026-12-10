@@ -855,9 +855,11 @@ public sealed partial class MountTabViewModel : ObservableObject
             default:
                 LeaveSearchView();
                 if (location.Path.Equals(ComputerPath, StringComparison.OrdinalIgnoreCase)) NavigateComputer(false);
-                else if (RemoteUri.IsRemoteUri(location.Path))
+                else if (location.Kind == KBEA.Core.Models.NavLocationKind.RemoteFile)
                 {
-                    if (RemoteClientRegistry.Find(location.Path) is not null) Navigate(location.Path, recordHistory: false);
+                    // RemoteFile 的 Path 只有子路径，必须还原成完整虚拟 URI 才能找到客户端并导航。
+                    var uri = location.ToAddress();
+                    if (RemoteClientRegistry.Find(uri) is not null) Navigate(uri, recordHistory: false);
                 }
                 else if (Directory.Exists(location.Path)) Navigate(location.Path, recordHistory: false);
                 break;

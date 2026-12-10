@@ -129,8 +129,8 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
 
     /// <summary>
     /// 准备远程位置的浏览入口：
-    /// UNC → UNC 路径直连；WebDAV → URL 转 UNC（走 Windows WebClient 服务）；
-    /// FTP/SFTP → 注册凭据后返回虚拟根 URI（ftp:// sftp://），浏览走协议客户端。
+    /// UNC → UNC 路径直连；
+    /// WebDAV/FTP/SFTP → 注册凭据后返回虚拟根 URI（webdav[s]:// / ftp:// / sftp://），浏览走内置协议客户端。
     /// </summary>
     private static string PrepareRemoteLocation(RemoteLocationDefinition location)
     {
@@ -144,13 +144,17 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
             }
             case RemoteLocationKind.WebDav:
             {
-                if (!WebDavPath.TryToUnc(location.Address, out var unc))
+                // 内置 WebDAV 客户端直接走 PROPFIND，不再依赖 Windows WebClient 服务与凭据管理器：
+                // 登记里的账密同时用于测试和浏览，避免「测试 200 OK、打开却找不到 UNC」。
+                if (!WebDavPath.TryParseUrl(location.Address, out var url))
                     throw new ArgumentException("WebDAV 地址不是合法的 http/https URL。");
-                if (!Directory.Exists(unc))
-                    throw new DirectoryNotFoundException(
-                        "WebDAV 位置当前不可用。请确认已启用 Windows 的 WebClient 服务（WebClient），"
-                        + "且该地址的凭据已可用（可在 Windows 凭据管理器中添加）。");
-                return unc;
+                RemoteClientRegistry.Register(location);
+                var scheme = url.IsHttps ? RemoteUri.SchemeWebDavs : RemoteUri.SchemeWebDav;
+                var root = RemoteUri.Build(scheme, location.Username, url.Host, url.Port, url.BasePath);
+                var client = RemoteClientRegistry.Find(root)
+                    ?? throw new InvalidOperationException("WebDAV 客户端注册失败。");
+                client.TestConnection(root);
+                return root;
             }
             case RemoteLocationKind.Ftp:
             case RemoteLocationKind.Sftp:
@@ -168,10 +172,18 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
         }
     }
 
-    /// <summary>删除登记后释放协议客户端（UNC/WebDAV 没有，忽略失败）。</summary>
+    /// <summary>删除登记后释放协议客户端（UNC 没有，忽略失败）。</summary>
     private static void TryReleaseClient(RemoteLocationDefinition location)
     {
-        if (location.Kind is RemoteLocationKind.Ftp or RemoteLocationKind.Sftp)
-            RemoteClientRegistry.Release(RemoteUri.Build(RemoteUri.SchemeOf(location.Kind), location.Username, location.Address, location.Port, "/"));
+        switch (location.Kind)
+        {
+            case RemoteLocationKind.Ftp:
+            case RemoteLocationKind.Sftp:
+                RemoteClientRegistry.Release(RemoteUri.Build(RemoteUri.SchemeOf(location.Kind), location.Username, location.Address, location.Port, "/"));
+                break;
+            case RemoteLocationKind.WebDav:
+                RemoteClientRegistry.Release(WebDavPath.BuildVirtualRoot(location.Address, location.Username));
+                break;
+        }
     }
 }

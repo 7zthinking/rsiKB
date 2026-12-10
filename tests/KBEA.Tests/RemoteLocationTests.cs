@@ -203,4 +203,98 @@ public sealed class RemoteLocationTests
         Assert.Equal("alice@host:2222", parsed.Authority);
         Assert.Equal("/dir/sub", parsed.Path);
     }
+
+    // ==================== WebDAV 内置客户端 ====================
+
+    [Fact]
+    public void WebDavUrl_ParsesSchemePortAndBasePath()
+    {
+        Assert.True(WebDavPath.TryParseUrl("https://dav.example.com:8443/team/dav", out var secure));
+        Assert.True(secure.IsHttps);
+        Assert.Equal("dav.example.com", secure.Host);
+        Assert.Equal(8443, secure.Port);
+        Assert.Equal("/team/dav", secure.BasePath);
+        Assert.Equal("webdavs://alice@dav.example.com:8443/team/dav",
+            WebDavPath.BuildVirtualRoot("https://dav.example.com:8443/team/dav", "alice"));
+
+        Assert.True(WebDavPath.TryParseUrl("http://host/dav", out var plain));
+        Assert.False(plain.IsHttps);
+        Assert.Equal(80, plain.Port);
+        Assert.Equal("webdav://host/dav", WebDavPath.BuildVirtualRoot("http://host/dav", ""));
+        Assert.False(WebDavPath.TryParseUrl("file:///C:/dav", out _));
+    }
+
+    [Fact]
+    public void RemoteUri_RecognizesWebDavSchemes()
+    {
+        Assert.True(RemoteUri.IsRemoteUri("webdav://user@host/dav"));
+        Assert.True(RemoteUri.IsRemoteUri("webdavs://user@host:8443/dav"));
+        Assert.True(RemoteUri.TryParse("webdavs://alice@host:8443/dav/sub", out var info));
+        Assert.Equal(RemoteLocationKind.WebDav, info.Kind);
+        Assert.True(info.IsSecure);
+        Assert.Equal("https://host:8443/dav/sub", info.ToHttpUrl());
+    }
+
+    [Fact]
+    public void WebDavClient_RegistryKeyMatchesVirtualUriAuthority()
+    {
+        var location = new RemoteLocationDefinition
+        {
+            Kind = RemoteLocationKind.WebDav,
+            Address = "https://host:8443/dav",
+            Username = "alice",
+            Password = "secret",
+        };
+        var root = WebDavPath.BuildVirtualRoot(location.Address, location.Username);
+        RemoteClientRegistry.Register(location);
+        try { Assert.NotNull(RemoteClientRegistry.Find(root)); }
+        finally { RemoteClientRegistry.Release(root); }
+        Assert.Null(RemoteClientRegistry.Find(root));
+    }
+
+    [Fact]
+    public void WebDavClient_ParsePropfindSkipsSelfAndDecodesEntries()
+    {
+        const string xml = """
+            <D:multistatus xmlns:D="DAV:">
+              <D:response>
+                <D:href>/dav/</D:href>
+                <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+              </D:response>
+              <D:response>
+                <D:href>/dav/my%20notes.txt</D:href>
+                <D:propstat><D:prop>
+                  <D:getcontentlength>12</D:getcontentlength>
+                  <D:getlastmodified>Wed, 10 Dec 2026 03:00:00 GMT</D:getlastmodified>
+                  <D:resourcetype/>
+                </D:prop></D:propstat>
+              </D:response>
+              <D:response>
+                <D:href>/dav/sub/</D:href>
+                <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat>
+              </D:response>
+            </D:multistatus>
+            """;
+        var parent = RemoteUri.Parse("webdavs://alice@host:443/dav");
+        var entries = WebDavFileClient.ParsePropfind(xml, "https://host:443/dav/", parent);
+
+        Assert.Equal(2, entries.Count);
+        Assert.Equal("my notes.txt", entries[0].Name);
+        Assert.False(entries[0].IsDirectory);
+        Assert.Equal(12, entries[0].Size);
+        Assert.Equal("webdavs://alice@host/dav/my notes.txt", entries[0].FullUri);
+        Assert.Equal("sub", entries[1].Name);
+        Assert.True(entries[1].IsDirectory);
+    }
+
+    [Fact]
+    public void NavLocation_WebDavRoundTrip()
+    {
+        var location = NavLocation.RemoteFile("webdavs", "alice@host:8443", "/dav/sub");
+        Assert.True(NavLocation.TryParse(location.ToAddress(), out var parsed));
+        Assert.Equal("webdavs", parsed.Scheme);
+        Assert.Equal("WebDAV", parsed.ChipText);
+        Assert.Equal("/dav/sub", parsed.Path);
+        Assert.Equal("alice@host:8443/dav/sub", parsed.EditableText);
+    }
 }

@@ -19,6 +19,7 @@ public static class RemoteClientRegistry
         {
             RemoteLocationKind.Ftp => new FtpFileClient(location.Username, location.Password),
             RemoteLocationKind.Sftp => new SftpFileClient(location.Address, location.Port, location.Username, location.Password),
+            RemoteLocationKind.WebDav => new WebDavFileClient(location),
             _ => throw new NotSupportedException($"远程位置类型 {location.Kind} 不需要协议客户端。"),
         };
         lock (Sync)
@@ -47,6 +48,11 @@ public static class RemoteClientRegistry
 
     private static string BuildKey(RemoteLocationDefinition location)
     {
+        if (location.Kind == RemoteLocationKind.WebDav)
+        {
+            var root = WebDavPath.BuildVirtualRoot(location.Address, location.Username);
+            return RemoteUri.TryParse(root, out var info) ? info.AuthorityKey : root;
+        }
         var port = location.Port > 0 ? location.Port : RemoteUri.DefaultPort(location.Kind);
         return string.IsNullOrWhiteSpace(location.Username)
             ? $"{location.Address}:{port}"

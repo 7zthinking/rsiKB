@@ -2,29 +2,58 @@ using KBEA.Core.Models;
 
 namespace KBEA.Core.Files.RemoteFiles;
 
-/// <summary>ftp/sftp 虚拟 URI 的解析与构建（例如 <c>ftp://user@host:21/docs</c>）。</summary>
+/// <summary>ftp/sftp/webdav 虚拟 URI 的解析与构建（例如 <c>ftp://user@host:21/docs</c>）。</summary>
 public static class RemoteUri
 {
     public const string SchemeFtp = "ftp";
     public const string SchemeSftp = "sftp";
+    public const string SchemeWebDav = "webdav";
+    public const string SchemeWebDavs = "webdavs";
 
-    /// <summary>路径是否为 FTP/SFTP 虚拟 URI（浏览栈据此走协议客户端而不是本地 IO）。</summary>
-    public static bool IsRemoteUri(string? path) =>
-        !string.IsNullOrEmpty(path)
-        && (path.StartsWith(SchemeFtp + "://", StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith(SchemeSftp + "://", StringComparison.OrdinalIgnoreCase));
+    /// <summary>路径是否为协议虚拟 URI（浏览栈据此走协议客户端而不是本地 IO）。</summary>
+    public static bool IsRemoteUri(string? path)
+    {
+        if (string.IsNullOrEmpty(path)) return false;
+        return IsScheme(path, SchemeFtp) || IsScheme(path, SchemeSftp)
+            || IsScheme(path, SchemeWebDav) || IsScheme(path, SchemeWebDavs);
+    }
 
-    public static RemoteLocationKind KindOf(string scheme) =>
-        scheme.Equals(SchemeFtp, StringComparison.OrdinalIgnoreCase) ? RemoteLocationKind.Ftp : RemoteLocationKind.Sftp;
+    private static bool IsScheme(string path, string scheme) =>
+        path.StartsWith(scheme + "://", StringComparison.OrdinalIgnoreCase);
 
+    public static RemoteLocationKind KindOf(string scheme) => scheme.ToLowerInvariant() switch
+    {
+        SchemeFtp => RemoteLocationKind.Ftp,
+        SchemeSftp => RemoteLocationKind.Sftp,
+        SchemeWebDav or SchemeWebDavs => RemoteLocationKind.WebDav,
+        _ => throw new NotSupportedException($"未知的远程协议：{scheme}"),
+    };
+
+    /// <summary>协议默认虚拟 URI 方案；WebDAV 默认按 https（具体 http/https 由地址解析决定）。</summary>
     public static string SchemeOf(RemoteLocationKind kind) => kind switch
     {
         RemoteLocationKind.Ftp => SchemeFtp,
         RemoteLocationKind.Sftp => SchemeSftp,
+        RemoteLocationKind.WebDav => SchemeWebDavs,
         _ => string.Empty,
     };
 
-    public static int DefaultPort(RemoteLocationKind kind) => kind == RemoteLocationKind.Ftp ? 21 : 22;
+    public static int DefaultPort(string scheme) => scheme.ToLowerInvariant() switch
+    {
+        SchemeFtp => 21,
+        SchemeSftp => 22,
+        SchemeWebDav => 80,
+        SchemeWebDavs => 443,
+        _ => 0,
+    };
+
+    public static int DefaultPort(RemoteLocationKind kind) => kind switch
+    {
+        RemoteLocationKind.Ftp => 21,
+        RemoteLocationKind.Sftp => 22,
+        RemoteLocationKind.WebDav => 443,
+        _ => 0,
+    };
 
     /// <summary>解析虚拟 URI；path 以 '/' 开头（根为 '/'）。</summary>
     public static bool TryParse(string? uri, out RemoteUriInfo parsed)
@@ -34,7 +63,7 @@ public static class RemoteUri
         var index = uri.IndexOf("://", StringComparison.Ordinal);
         if (index <= 0) return false;
         var scheme = uri[..index].ToLowerInvariant();
-        if (scheme is not (SchemeFtp or SchemeSftp)) return false;
+        if (scheme is not (SchemeFtp or SchemeSftp or SchemeWebDav or SchemeWebDavs)) return false;
 
         var rest = uri[(index + 3)..];
         var slash = rest.IndexOf('/');
@@ -51,7 +80,7 @@ public static class RemoteUri
             username = Uri.UnescapeDataString(authority[..atIndex]);
             hostPort = authority[(atIndex + 1)..];
         }
-        var port = DefaultPort(KindOf(scheme));
+        var port = DefaultPort(scheme);
         var host = hostPort;
         var colon = hostPort.LastIndexOf(':');
         if (colon > 0 && int.TryParse(hostPort[(colon + 1)..], out var value) && value > 0)
@@ -71,11 +100,11 @@ public static class RemoteUri
     /// <summary>构建虚拟 URI；用户名为空时省略权威段里的用户部分，端口为协议默认值时省略。</summary>
     public static string Build(string scheme, string username, string host, int port, string remotePath)
     {
-        var effectivePort = port > 0 ? port : DefaultPort(KindOf(scheme));
+        var defaultPort = DefaultPort(scheme);
+        var effectivePort = port > 0 ? port : defaultPort;
         var authority = string.IsNullOrWhiteSpace(username)
             ? host
             : $"{Uri.EscapeDataString(username)}@{host}";
-        var defaultPort = DefaultPort(KindOf(scheme));
         if (effectivePort != defaultPort) authority += $":{effectivePort}";
         var path = remotePath.Replace('\\', '/').TrimEnd('/');
         return string.IsNullOrEmpty(path) ? $"{scheme}://{authority}/" : $"{scheme}://{authority}/{path.TrimStart('/')}";
@@ -89,6 +118,16 @@ public readonly record struct RemoteUriInfo(string Scheme, string Username, stri
     public string AuthorityKey => Username.Length > 0 ? $"{Username}@{Host}:{Port}" : $"{Host}:{Port}";
 
     public RemoteLocationKind Kind => RemoteUri.KindOf(Scheme);
+
+    /// <summary>WebDAV 的 http/https 由虚拟方案区分。</summary>
+    public bool IsSecure => Scheme == RemoteUri.SchemeWebDavs;
+
+    /// <summary>转换为真实 HTTP(S) 地址（协议客户端据此发请求）。</summary>
+    public string ToHttpUrl()
+    {
+        var scheme = IsSecure ? "https" : "http";
+        return $"{scheme}://{Host}:{Port}{Path}";
+    }
 
     /// <summary>在当前 URI 下拼接子路径（child 为名称或含 / 的子路径），返回完整虚拟 URI。</summary>
     public string Combine(string child) =>

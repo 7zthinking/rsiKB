@@ -40,6 +40,7 @@ pm/
 tools/IconProbe/
 tools/ScrollProbe/
 tools/MascotProbe/
+tools/WebDavProbe/
 tools/scroll-probe.ps1
 tools/MetaQuery/
 # 本地 UI 验证截图（不进仓库）

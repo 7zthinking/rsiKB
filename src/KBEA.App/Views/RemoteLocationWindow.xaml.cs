@@ -70,7 +70,7 @@ public partial class RemoteLocationWindow : Window
             AddressHint.Text = kind switch
             {
                 RemoteLocationKind.Unc => @"填写局域网共享路径，例如 \\服务器\共享目录；使用 Windows 已有访问权限，无需账号密码。",
-                RemoteLocationKind.WebDav => "填写完整地址，例如 https://服务器/dav；浏览走 Windows WebClient 服务。",
+                RemoteLocationKind.WebDav => "填写完整地址，例如 https://服务器/dav；浏览走内置 WebDAV 客户端，无需启用 Windows WebClient 服务。",
                 RemoteLocationKind.Ftp => "填写服务器地址，端口默认 21；用户名留空按匿名登录。",
                 _ => "填写服务器地址，端口默认 22；需要用户名和密码。",
             };
@@ -211,9 +211,18 @@ public partial class RemoteLocationWindow : Window
                         : (false, "无法访问该路径，请检查地址、网络和访问权限。");
                 case RemoteLocationKind.WebDav:
                 {
-                    if (!WebDavPath.TryToUnc(address, out _))
-                        return (false, "地址不是合法的 http/https URL。");
-                    return WebDavPath.TestAsync(address, username, password).GetAwaiter().GetResult();
+                    // 测试和浏览必须走同一条链路（PROPFIND），否则 HEAD 200 但目录打不开。
+                    var location = new RemoteLocationDefinition
+                    {
+                        Kind = RemoteLocationKind.WebDav,
+                        Address = address,
+                        Username = username,
+                        Password = password,
+                    };
+                    var root = WebDavPath.BuildVirtualRoot(address, username);
+                    using var client = new WebDavFileClient(location);
+                    client.TestConnection(root);
+                    return (true, $"连接成功（{root}）。");
                 }
                 case RemoteLocationKind.Ftp:
                 {

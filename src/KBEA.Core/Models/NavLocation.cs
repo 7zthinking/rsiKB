@@ -42,6 +42,8 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
     public const string SchemeCatalog = "catalog";
     public const string SchemeFtp = "ftp";
     public const string SchemeSftp = "sftp";
+    public const string SchemeWebDav = "webdav";
+    public const string SchemeWebDavs = "webdavs";
 
     /// <summary>协议的中文标签（地址栏 chip 的说明部分）。</summary>
     public static string LabelOf(string scheme) => scheme switch
@@ -53,6 +55,7 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
         SchemeCatalog => "编目",
         SchemeFtp => "FTP",
         SchemeSftp => "SFTP",
+        SchemeWebDav or SchemeWebDavs => "WebDAV",
         _ => scheme,
     };
 
@@ -181,6 +184,8 @@ public sealed record NavLocation(string Scheme, string? Authority, string Path, 
 
             case SchemeFtp:
             case SchemeSftp:
+            case SchemeWebDav:
+            case SchemeWebDavs:
             {
                 // ftp://user@host:port/dir/sub：权威段到第一个 / 为止，路径保留前导 /
                 var slash = rest.IndexOf('/');
