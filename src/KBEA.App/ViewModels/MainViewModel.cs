@@ -465,8 +465,18 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
                     SelectWorkspaceNode(tab.WorkspaceSpace);
                     break;
                 case TabSourceKind.Remote:
-                    SidebarSection = SidebarSection.Remote;
-                    SelectRemoteLocation(tab.RemoteLocation);
+                    // 远程知识库空间（SwitchRemote 绑定了 Space）：侧栏留在知识库树并选中该空间，
+                    // 不按 SourceKind=Remote 拽去团队共享面板（团队共享标签走 UNC、不绑空间，不受影响）。
+                    if (tab.WorkspaceSpace is { } remoteSpace)
+                    {
+                        SidebarSection = SidebarSection.Workspace;
+                        SelectWorkspaceNode(remoteSpace);
+                    }
+                    else
+                    {
+                        SidebarSection = SidebarSection.Remote;
+                        SelectRemoteLocation(tab.RemoteLocation);
+                    }
                     break;
                 default:
                     SidebarSection = SidebarSection.Local;
