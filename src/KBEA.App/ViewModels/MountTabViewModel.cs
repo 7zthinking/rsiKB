@@ -197,7 +197,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         _sourceKind = TabSourceKind.Workspace;
         RootPath = space.Path;
         _files = files;
-        _metadata = new MetadataStore(space.Path);
+        _metadata = new MetadataStore(SpaceMount.Of(space));
         _currentPath = space.Path;
         Initialize();
     }
@@ -618,7 +618,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         IsLocal = false;
         RemoteLocation = null;
         RootPath = space.Path;
-        _metadata = new MetadataStore(space.Path);
+        _metadata = new MetadataStore(SpaceMount.Of(space));
         Directories.Clear();
         Directories.Add(new FolderNodeViewModel(this, RootPath, space.Name, _files));
         _back.Clear();
@@ -662,16 +662,17 @@ public sealed partial class MountTabViewModel : ObservableObject
     }
 
     /// <summary>让当前标签切换到远程位置（本地缓存路径）。</summary>
-    public void SwitchRemote(RemoteLocationDefinition location, string localPath)
+    public void SwitchRemote(RemoteLocationDefinition location, string localPath, SpaceDefinition? space = null)
     {
         CatalogDirectoryName = null;
-        _workspaceSpace = null;
+        // 远程知识库：保留空间绑定与本地元数据挂载点（.7z 在镜像目录，资料仍在远程）
+        _workspaceSpace = space;
         IsLocal = true;
         RemoteLocation = location;
         RootPath = localPath;
         _transientSpace.Name = location.Name;
         _transientSpace.Path = localPath;
-        _metadata = null;
+        _metadata = space is null ? null : new MetadataStore(SpaceMount.Of(space));
         Directories.Clear();
         Directories.Add(new FolderNodeViewModel(this, RootPath, location.Name, _files));
         _back.Clear();
@@ -681,6 +682,16 @@ public sealed partial class MountTabViewModel : ObservableObject
 
         NotifyModeChanged();
         _ = RefreshGitStatusAsync();
+    }
+
+    /// <summary>给远程浏览标签绑定知识库空间（用于编目与 WIKI 元数据，不改变当前浏览位置）。</summary>
+    public void AttachWorkspaceSpace(SpaceDefinition space)
+    {
+        _workspaceSpace = space;
+        _metadata = new MetadataStore(SpaceMount.Of(space));
+        OnPropertyChanged(nameof(WorkspaceSpace));
+        OnPropertyChanged(nameof(Space));
+        NotifyModeChanged();
     }
 
     /// <summary>切换来源后统一刷新受影响的 UI 状态。</summary>
@@ -999,7 +1010,10 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     public void SelectCatalogFile(string fullPath)
     {
-        var directory = File.Exists(fullPath) ? Path.GetDirectoryName(fullPath)! : fullPath;
+        // 远程知识库的编目结果是虚拟 URI：用 URI 的父节点导航，不能用 Path.GetDirectoryName
+        var directory = RemoteUri.IsRemoteUri(fullPath)
+            ? RemoteUri.Parse(fullPath).Parent ?? fullPath
+            : (File.Exists(fullPath) ? Path.GetDirectoryName(fullPath)! : fullPath);
         Navigate(directory);
         SelectedFile = Files.FirstOrDefault(x => x.FullPath.Equals(fullPath, StringComparison.OrdinalIgnoreCase));
     }
@@ -1407,7 +1421,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         var path = SelectedFile?.FullPath;
         if (string.IsNullOrEmpty(path) || _disposed) return;
 
-        if (SourceKind != TabSourceKind.Workspace)
+        if (_workspaceSpace is null)
         {
             WikiStatusText = "当前是本地/远程目录，没有知识索引。WIKI 元数据只在知识库（工作空间）中生成。";
             return;
@@ -1417,13 +1431,14 @@ public sealed partial class MountTabViewModel : ObservableObject
             WikiStatusText = "文件夹不参与内容索引。选中具体文件可查看它的 WIKI 元数据。";
             return;
         }
-        if (!File.Exists(path))
+        if (!File.Exists(path) && !RemoteUri.IsRemoteUri(path))
         {
             WikiStatusText = "文件已不存在，无法读取 WIKI 元数据。";
             return;
         }
 
-        var spaceRoot = RootPath;
+        // 远程知识库的 .7z 在本地镜像目录，内容哈希则读取远程文件字节
+        var spaceRoot = SpaceMount.Of(_workspaceSpace);
         var data = await System.Threading.Tasks.Task.Run(() => ReadWikiPanelData(path, spaceRoot));
 
         // 回填前校验：选中文件未变、标签未关闭
@@ -1460,8 +1475,17 @@ public sealed partial class MountTabViewModel : ObservableObject
                 return WikiPanelData.Empty("该空间还没有知识索引。点击工具栏「知识WIKI」运行一次整理后，这里会显示摘要与元数据。");
 
             byte[] hashBytes;
-            using (var stream = File.OpenRead(path))
+            if (RemoteUri.IsRemoteUri(path))
+            {
+                var client = RemoteClientRegistry.Find(path)
+                    ?? throw new IOException("远程位置未连接，无法读取元数据。");
+                hashBytes = System.Security.Cryptography.SHA256.HashData(client.DownloadFile(path));
+            }
+            else
+            {
+                using var stream = File.OpenRead(path);
                 hashBytes = System.Security.Cryptography.SHA256.HashData(stream);
+            }
             var hash = Convert.ToHexString(hashBytes);
 
             var entry = new KBEA.Core.Knowledge.CatalogStore(metadataPath, spaceRoot).Load(hash);

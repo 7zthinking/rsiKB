@@ -132,7 +132,8 @@ internal static class Program
             KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(configuration);
             return configuration.Spaces
                 .Where(s => !string.IsNullOrWhiteSpace(s.Path))
-                .Select(s => new SpaceDefinitionLite(s.Name, s.Path))
+                // 远程空间的 .7z/计划在本机镜像目录；Worker 的定时元数据任务同样落在镜像上
+                .Select(s => new SpaceDefinitionLite(s.Name, SpaceMount.Of(s)))
                 .ToList();
         }
         catch (Exception ex)

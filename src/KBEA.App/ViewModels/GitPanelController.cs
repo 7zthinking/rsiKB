@@ -128,7 +128,7 @@ internal sealed class GitPanelController(IShellContext shell, IDialogService dia
             if (space is not null)
             {
                 space.LastSyncAt = DateTimeOffset.Now;
-                new MetadataStore(space.Path).RecordSync(operation, "成功", message);
+                new MetadataStore(SpaceMount.Of(space)).RecordSync(operation, "成功", message);
             }
             shell.SaveConfiguration();
             tab.Refresh();
@@ -139,7 +139,7 @@ internal sealed class GitPanelController(IShellContext shell, IDialogService dia
             var detail = ex is GitCommandException gce ? gce.Message : $"{operation}失败：{ex.Message}";
             progress.Report($"✖ {detail}");
             progress.Done(false, detail);
-            try { if (tab.WorkspaceSpace is { } s) new MetadataStore(s.Path).RecordSync(operation, "失败", ex.Message); } catch { }
+            try { if (tab.WorkspaceSpace is { } s) new MetadataStore(SpaceMount.Of(s)).RecordSync(operation, "失败", ex.Message); } catch { }
             shell.GlobalStatus = $"{tab.Title}：{operation}失败";
         }
         finally { shell.IsBusy = false; }

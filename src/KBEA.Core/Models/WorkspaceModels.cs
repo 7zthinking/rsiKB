@@ -80,6 +80,9 @@ public sealed class SpaceDefinition
     public DateTimeOffset? LastSyncAt { get; set; }
     public bool IsRemote => !string.IsNullOrWhiteSpace(RemoteUrl);
 
+    /// <summary>远程知识库来源登记的 Id（对应 AppConfiguration.RemoteLocations），本地空间为 null。</summary>
+    public Guid? RemoteLocationId { get; set; }
+
     /// <summary>空间类型：本地空间 / 团队引用空间（来自团队共享的目录）。</summary>
     public SpaceKind Kind { get; set; } = SpaceKind.Local;
 

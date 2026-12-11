@@ -329,4 +329,31 @@ public sealed class RemoteLocationTests
         Assert.Throws<NotSupportedException>(() => client.Delete("sftp://h/a.txt", false));
         Assert.Throws<NotSupportedException>(() => client.Rename("sftp://h/a.txt", "b.txt"));
     }
+
+    [Fact]
+    public void SpaceMount_RemoteUriUsesLocalShadow()
+    {
+        var space = new SpaceDefinition { Id = Guid.NewGuid(), Name = "DAV 库", Path = "webdavs://alice@host:443/dav" };
+        Assert.True(SpaceMount.IsRemoteUri(space));
+        var mount = SpaceMount.Of(space);
+        Assert.StartsWith(Path.GetTempPath()[..1], mount, StringComparison.Ordinal); // 绝对路径
+        Assert.Contains(space.Id.ToString("D"), mount);
+        Assert.DoesNotContain("webdav", mount, StringComparison.OrdinalIgnoreCase);
+
+        var local = new SpaceDefinition { Id = Guid.NewGuid(), Path = Path.Combine(Path.GetTempPath(), "kbea-space") };
+        Assert.False(SpaceMount.IsRemoteUri(local));
+        Assert.Equal(local.Path, SpaceMount.Of(local));
+    }
+
+    [Fact]
+    public void SpaceMount_FindSpaceByBrowsedUri()
+    {
+        var remote = new SpaceDefinition { Id = Guid.NewGuid(), Name = "根库", Path = "sftp://alice@host/docs" };
+        var nested = new SpaceDefinition { Id = Guid.NewGuid(), Name = "子库", Path = "sftp://alice@host/docs/sub" };
+        var spaces = new[] { remote, nested };
+
+        Assert.Equal(nested.Id, SpaceMount.FindSpace("sftp://alice@host/docs/sub/a.txt", spaces)!.Id);
+        Assert.Equal(remote.Id, SpaceMount.FindSpace("sftp://alice@host/docs/a.txt", spaces)!.Id);
+        Assert.Null(SpaceMount.FindSpace("sftp://bob@other/docs/a.txt", spaces));
+    }
 }

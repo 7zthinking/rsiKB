@@ -15,9 +15,13 @@ public sealed class DialogService : IDialogService
     // GitService 已迁入 kbea-plugin-git（P2）：经 GitOperationsProvider 解析，插件未加载时相关对话框降级
     private static IGitOperations? Git => GitOperationsProvider.Instance;
     private List<DirectoryDefinition> _directories = [];
+    private List<RemoteLocationDefinition> _remoteLocations = [];
 
     /// <summary>供空间对话框展示“归属目录”候选项，由 MainViewModel 在启动时提供。</summary>
     public void SetDirectories(List<DirectoryDefinition> directories) => _directories = directories;
+
+    /// <summary>供空间对话框展示已登记的远程位置；远程位置增减时同步刷新。</summary>
+    public void SetRemoteLocations(List<RemoteLocationDefinition> locations) => _remoteLocations = locations;
 
     public string? Prompt(string title, string label, string defaultValue = "")
     {
@@ -48,13 +52,13 @@ public sealed class DialogService : IDialogService
 
     public SpaceDialogResult? ShowNewSpace(Guid? preselectDirectoryId = null)
     {
-        var dialog = new SpaceWindow(git: Git, directories: _directories, preselectDirectoryId: preselectDirectoryId) { Owner = Application.Current.MainWindow };
+        var dialog = new SpaceWindow(directories: _directories, preselectDirectoryId: preselectDirectoryId, remoteLocations: _remoteLocations) { Owner = Application.Current.MainWindow };
         return dialog.ShowDialog() == true ? dialog.Value : null;
     }
 
     public SpaceDialogResult? ShowEditSpace(string name, string? currentPath = null, Guid? preselectDirectoryId = null)
     {
-        var dialog = new SpaceWindow(name, Git, _directories, preselectDirectoryId, currentPath) { Owner = Application.Current.MainWindow };
+        var dialog = new SpaceWindow(name, _directories, preselectDirectoryId, currentPath, _remoteLocations) { Owner = Application.Current.MainWindow };
         return dialog.ShowDialog() == true ? dialog.Value : null;
     }
 

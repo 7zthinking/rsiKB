@@ -6,7 +6,7 @@ using KBEA.Core.Team;
 
 namespace KBEA.App.Services;
 
-public sealed record SpaceDialogResult(string Name, string Path = "", string RemoteUrl = "", RemoteLocationKind RemoteKind = RemoteLocationKind.Unc, Guid? DirectoryId = null, bool DeleteRequested = false, string? NewPath = null);
+public sealed record SpaceDialogResult(string Name, string Path = "", string RemoteUrl = "", RemoteLocationKind RemoteKind = RemoteLocationKind.Unc, Guid? DirectoryId = null, bool DeleteRequested = false, string? NewPath = null, Guid? RemoteLocationId = null, RemoteLocationDefinition? NewRemoteLocation = null);
 public sealed record GitDialogResult(string RepositoryPath, string RemoteUrl);
 
 /// <summary>Git 操作进度面板：Begin 返回一个 IGitProgress，后台 Report 实时追加到面板，结束时 Done 设最终状态。</summary>
@@ -18,6 +18,7 @@ public interface IGitProgress : IProgress<string>, IDisposable
 public interface IDialogService
 {
     void SetDirectories(List<DirectoryDefinition> directories);
+    void SetRemoteLocations(List<RemoteLocationDefinition> locations) { }
     string? Prompt(string title, string label, string defaultValue = "");
     string? SelectFolder(string title);
     void Info(string message, string title = "");

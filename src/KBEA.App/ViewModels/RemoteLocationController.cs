@@ -2,6 +2,7 @@ using System.IO;
 using KBEA.App.Services;
 using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Models;
+using KBEA.Core.Storage;
 
 namespace KBEA.App.ViewModels;
 
@@ -73,7 +74,7 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
         {
             var path = await Task.Run(() => PrepareRemoteLocation(location));
             shell.SaveConfiguration();
-            shell.SelectedTab.SwitchRemote(location, path);
+            shell.SelectedTab.SwitchRemote(location, path, SpaceMount.FindSpace(path, shell.Configuration.Spaces));
             shell.GlobalStatus = $"已切换到远程位置 {location.Name}：{path}";
             shell.SyncSidebarToTab();
         }
@@ -102,6 +103,11 @@ internal sealed class RemoteLocationController(IShellContext shell, IDialogServi
             var path = await Task.Run(() => PrepareRemoteLocation(location));
             shell.SaveConfiguration();
             shell.OpenRemoteTab(location, path);
+            if (SpaceMount.FindSpace(path, shell.Configuration.Spaces) is { } boundSpace)
+            {
+                shell.SelectedTab?.AttachWorkspaceSpace(boundSpace);
+                shell.RefreshCommands(); // 编目按钮随空间绑定立即生效
+            }
             shell.GlobalStatus = $"已打开远程位置 {location.Name}：{path}";
         }
         catch (Exception ex)

@@ -10,6 +10,7 @@ using KBEA.App.Branding;
 using KBEA.App.Services;
 using KBEA.Core.Archive;
 using KBEA.Core.Files;
+using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Git;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Models;
@@ -105,7 +106,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _tree = new WorkspaceTreeController(this, _dialogs, _worker, _monitor, _teamShare.RemoveSpaceShares);
         NewSpaceCommand = new AsyncRelayCommand(_tree.NewSpaceAsync);
         NewDirectoryCommand = new AsyncRelayCommand(_tree.NewDirectoryAsync);
-        AssignCategoryCommand = new RelayCommand(_tree.AssignCategory, () => SelectedTab?.IsLocal == false && SelectedTab.SelectedFile is not null);
+        // 编目按钮：空间标签 + 绑定到知识库的远程浏览标签都可用
+        AssignCategoryCommand = new RelayCommand(_tree.AssignCategory,
+            () => SelectedTab is { SelectedFile: not null } tab && (!tab.IsLocal || tab.WorkspaceSpace is not null));
         BindGitCommand = new AsyncRelayCommand(_git.BindGitAsync, () => SelectedTab?.IsOnline == true && !IsBusy);
         PullCommand = new AsyncRelayCommand(_git.PullAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
         SavePushCommand = new AsyncRelayCommand(_git.SavePushAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
@@ -560,9 +563,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         OnPropertyChanged(nameof(PluginSummary));
         // git 插件可能在标签初始化之后才注册完成 → 补一次 Git 状态刷新（避免首启标签漏掉 Git 标记）
         _ = SelectedTab?.RefreshGitStatusAsync();
-        foreach (var space in _configuration.Spaces.Where(x => Directory.Exists(x.Path)))
+        foreach (var space in _configuration.Spaces.Where(x => SpaceMount.IsRemoteUri(x) || Directory.Exists(x.Path)))
         {
-            try { new MetadataStore(space.Path).Initialize(); }
+            try { new MetadataStore(SpaceMount.Of(space)).Initialize(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { GlobalStatus = $"元数据初始化失败：{ex.Message}"; }
         }
         // 启动不自动打开空间：侧栏默认停在「工作空间」，主面板显示欢迎页，内容由用户自己点。
@@ -636,7 +639,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         try
         {
             IsBusy = true;
-            var metadataPath = Path.Combine(space.Path, ".7z");
+            var metadataPath = Path.Combine(SpaceMount.Of(space), ".7z");
             var catalogDirectory = Path.Combine(metadataPath, "catalog");
 
             // 尚未整理过索引时给出明确指引，而不是返回空结果
@@ -705,6 +708,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         RemoteLocations.Clear();
         foreach (var location in _configuration.RemoteLocations) RemoteLocations.Add(location);
+        _dialogs.SetRemoteLocations(_configuration.RemoteLocations);
 
         // 插件贡献项：宿主启动早期 _pluginHost 尚未创建，此时没有贡献方可问
         ContributedRemoteLocations.Clear();
@@ -888,7 +892,26 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
 
     public void OpenSpace(SpaceDefinition space, bool forceNew = false)
     {
-        if (!Directory.Exists(space.Path)) { _dialogs.Info("该位置当前离线。重新连接磁盘或网络后即可使用。"); return; }
+        var isRemoteUri = RemoteUri.IsRemoteUri(space.Path);
+        RemoteLocationDefinition? location = null;
+        if (isRemoteUri)
+        {
+            location = _configuration.RemoteLocations.FirstOrDefault(x => x.Id == space.RemoteLocationId)
+                ?? _configuration.RemoteLocations.FirstOrDefault(x =>
+                    RemoteSpaceMirror.VirtualRoot(x).TrimEnd('/').Equals(space.Path.TrimEnd('/'), StringComparison.Ordinal));
+            if (location is null)
+            {
+                _dialogs.Info("该远程位置的登记不存在，请重新添加远程位置后再打开。");
+                return;
+            }
+            try { RemoteSpaceMirror.EnsureClient(location); }
+            catch (Exception ex) { _dialogs.Info($"远程位置连接失败：{ex.Message}"); return; }
+        }
+        else if (!Directory.Exists(space.Path))
+        {
+            _dialogs.Info("该位置当前离线。重新连接磁盘或网络后即可使用。");
+            return;
+        }
         IsCatalogView = false;
         ExitSearchIfActive(); // 点左边栏其他位置 → 自动取消检索结果
         // 不清除 SelectedNode，保持树节点选中态
@@ -896,20 +919,22 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 标签为主：优先复用当前标签（让它切换空间），只有 forceNew 或没有标签时才新建
         if (!forceNew && SelectedTab is not null)
         {
-            SelectedTab.SwitchSpace(space);
-            if (_configuration.AutoDetect) _monitor.Start(space.Path);
+            if (isRemoteUri) SelectedTab.SwitchRemote(location!, space.Path, space);
+            else SelectedTab.SwitchSpace(space);
+            if (_configuration.AutoDetect && !isRemoteUri) _monitor.Start(space.Path);
             return;
         }
 
         var tab = Tabs.FirstOrDefault(x => x.WorkspaceSpace?.Id == space.Id);
         if (tab is null)
         {
-            tab = new MountTabViewModel(space, _files);
+            tab = isRemoteUri ? new MountTabViewModel(location!, space.Path, _files) : new MountTabViewModel(space, _files);
+            if (isRemoteUri) tab.AttachWorkspaceSpace(space);
             AttachTab(tab);
             AddTab(tab);
         }
         SelectedTab = tab;
-        if (_configuration.AutoDetect) _monitor.Start(space.Path);
+        if (_configuration.AutoDetect && !isRemoteUri) _monitor.Start(space.Path);
     }
 
     private void AttachTab(MountTabViewModel tab)

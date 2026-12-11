@@ -3,6 +3,7 @@ using KBEA.Core.Knowledge;
 using KBEA.Core.Mcp;
 using KBEA.Core.Models;
 using KBEA.Core.Plugins;
+using KBEA.Core.Storage;
 
 namespace KBEA.App.Services;
 
@@ -174,7 +175,7 @@ public sealed class AssistantSearchService
         foreach (var space in config.Spaces)
         {
             if (string.IsNullOrWhiteSpace(space.Path)) continue;
-            var metadataPath = Path.Combine(space.Path, ".7z");
+            var metadataPath = Path.Combine(SpaceMount.Of(space), ".7z");
             if (!Directory.Exists(Path.Combine(metadataPath, "catalog"))) continue;
 
             try

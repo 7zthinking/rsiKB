@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using KBEA.App.Services;
 using KBEA.Core.Files;
+using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Models;
 using KBEA.Core.Storage;
@@ -51,37 +52,52 @@ internal sealed class WorkspaceTreeController(
         var preselectDirId = shell.SelectedNode?.Kind == WorkspaceNodeKind.Directory && shell.SelectedNode.Directory is { } d ? d.Id : (Guid?)null;
         var result = dialogs.ShowNewSpace(preselectDirectoryId: preselectDirId);
         if (result is null) return;
+        // 对话框里新建的远程位置先落登记，侧栏目录树与空间共用同一份定义
+        if (result.NewRemoteLocation is { } added && !shell.Configuration.RemoteLocations.Any(x => x.Id == added.Id))
+        {
+            shell.Configuration.RemoteLocations.Add(added);
+            shell.RefreshRemoteLocations();
+        }
+        var location = shell.Configuration.RemoteLocations.FirstOrDefault(x => x.Id == result.RemoteLocationId);
         var space = new SpaceDefinition
         {
             Name = result.Name.Trim(),
             Path = result.Path,
             RemoteUrl = result.RemoteUrl,
-            RemoteKind = result.RemoteKind
+            RemoteKind = result.RemoteKind,
+            RemoteLocationId = location?.Id
         };
         if (!string.IsNullOrWhiteSpace(space.Path))
         {
-            var duplicated = shell.Configuration.Spaces.Any(x => x.Path.Equals(space.Path, StringComparison.OrdinalIgnoreCase));
+            var comparison = KBEA.Core.Files.RemoteFiles.RemoteUri.IsRemoteUri(space.Path)
+                ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            var duplicated = shell.Configuration.Spaces.Any(x => x.Path.Equals(space.Path, comparison));
             if (duplicated)
             {
                 dialogs.Info("这个位置已经是空间了，无需重复添加。");
                 return;
             }
             if (result.DirectoryId is { } directoryId && shell.Configuration.Directories.Any(x => x.Id == directoryId)) space.DirectoryId = directoryId;
+            var isRemoteUri = SpaceMount.IsRemoteUri(space);
+            var mountPath = SpaceMount.Of(space);
             // 元数据全部交给后台 Worker 队列执行（含 SQLite 文件清单索引）：
-            // 大目录首次全量扫描不再占用 App 进程，UI 立即可用；失败自动重试 3 次
+            // 远程空间先把资料镜像到影子目录，再按本地目录走同一条 .7z / Ingest 流水线
             _ = Task.Run(async () =>
             {
                 for (var attempt = 1; attempt <= 3; attempt++)
                 {
                     try
                     {
-                        // 先建库（表结构），再把全量索引交给 Worker（异步，不卡 UI）
-                        var metadata = new MetadataStore(space.Path);
-                        metadata.Initialize();
-                        worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Index, "space-created");
-                        worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Basic, "space-created");
-                        worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Type, "space-created");
-                        worker.EnqueueJob(space.Path, space.Name, MetadataJobKind.Semantic, "space-created");
+                        if (isRemoteUri)
+                        {
+                            if (location is null) throw new InvalidOperationException("远程位置登记不存在，无法镜像资料。");
+                            RemoteSpaceMirror.Sync(space, location, message => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => shell.GlobalStatus = message));
+                        }
+                        new MetadataStore(mountPath).Initialize();
+                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Index, "space-created");
+                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Basic, "space-created");
+                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Type, "space-created");
+                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Semantic, "space-created");
                         Application.Current?.Dispatcher.BeginInvoke(() =>
                             shell.GlobalStatus = $"空间“{space.Name}”元数据已就绪。");
                         return;
@@ -199,11 +215,12 @@ internal sealed class WorkspaceTreeController(
     /// <summary>删除空间：清 .7z 元数据目录 + 关标签 + 移出配置；资料文件不动。</summary>
     private void DeleteSpace(SpaceDefinition space)
     {
-        if (!dialogs.Confirm($"删除空间“{space.Name}”？\n\n将删除该位置中的 .7z 元数据目录，但不会删除资料文件。")) return;
+        var remoteUri = SpaceMount.IsRemoteUri(space);
+        if (!dialogs.Confirm($"删除空间“{space.Name}”？\n\n将删除该知识库的 .7z 元数据目录{(remoteUri ? "（保存在本机镜像目录，远程资料不受影响）" : "")}，但不会删除资料文件。")) return;
         monitor.Stop(space.Path);
         try
         {
-            var metadataPath = Path.Combine(space.Path, ".7z");
+            var metadataPath = Path.Combine(SpaceMount.Of(space), ".7z");
             if (Directory.Exists(metadataPath)) Directory.Delete(metadataPath, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -241,7 +258,7 @@ internal sealed class WorkspaceTreeController(
         if (directory is null) { dialogs.Info("找不到这个目录。"); return; }
         try
         {
-            var metadata = new MetadataStore(space.Path);
+            var metadata = new MetadataStore(SpaceMount.Of(space));
             metadata.AddLink(space.Id, directory.Id, file.RelativePath);
             metadata.ExportCatalogSnapshot(space, shell.Configuration.Directories);
             shell.GlobalStatus = $"已将“{file.Name}”编入“{directory.Name}”。";
@@ -254,15 +271,21 @@ internal sealed class WorkspaceTreeController(
     {
         shell.CatalogResults.Clear();
         shell.ExitSearchIfActive(); // 点左边栏其他位置 → 自动取消检索结果
-        foreach (var space in shell.Configuration.Spaces.Where(x => x.DirectoryId == directory.Id && Directory.Exists(x.Path)))
+        foreach (var space in shell.Configuration.Spaces.Where(x => x.DirectoryId == directory.Id
+                     && (SpaceMount.IsRemoteUri(x) ? System.IO.Directory.Exists(SpaceMount.Of(x)) : Directory.Exists(x.Path))))
         {
             try
             {
-                var metadata = new MetadataStore(space.Path);
+                var metadata = new MetadataStore(SpaceMount.Of(space));
                 // 列出该空间已索引的全部文件资料（file_index 有真实数据；catalog_links 从未写入，
                 // 且其中的 DirectoryId 是编目时的归属目录，与选中节点无关）
                 foreach (var file in metadata.GetAllFiles())
-                    shell.CatalogResults.Add(new CatalogResult(space.Id, space.Name, space.Path, file.RelativePath, file.FullPath, file.DisplaySize, file.LastWriteTime.ToString("yyyy-MM-dd HH:mm")));
+                {
+                    var displayPath = SpaceMount.IsRemoteUri(space)
+                        ? RemoteUri.Parse(space.Path).Combine(file.RelativePath)
+                        : file.FullPath;
+                    shell.CatalogResults.Add(new CatalogResult(space.Id, space.Name, space.Path, file.RelativePath, displayPath, file.DisplaySize, file.LastWriteTime.ToString("yyyy-MM-dd HH:mm")));
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { shell.GlobalStatus = $"读取编目失败：{ex.Message}"; }
             // SQLite 层的失败（库损坏、被占用、.7z 不可写）同样不能冒泡杀进程
@@ -293,9 +316,31 @@ internal sealed class WorkspaceTreeController(
     public void RunSpaceMetadata(WorkspaceNodeViewModel? node)
     {
         if (node?.Space is not { } space) return;
+        var mountPath = SpaceMount.Of(space);
+        if (SpaceMount.IsRemoteUri(space))
+        {
+            var location = shell.Configuration.RemoteLocations.FirstOrDefault(x => x.Id == space.RemoteLocationId);
+            if (location is null) { dialogs.Info("该空间的远程位置登记不存在，无法重新同步。"); return; }
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    RemoteSpaceMirror.Sync(space, location);
+                    foreach (var kind in new[] { MetadataJobKind.Basic, MetadataJobKind.Type })
+                        worker.EnqueueJob(mountPath, space.Name, kind, "manual");
+                    Application.Current?.Dispatcher.BeginInvoke(() => shell.GlobalStatus = $"已同步远程资料并为“{space.Name}”投递元数据任务。");
+                }
+                catch (Exception ex)
+                {
+                    Application.Current?.Dispatcher.BeginInvoke(() => shell.GlobalStatus = $"远程同步失败：{ex.Message}");
+                }
+            });
+            shell.GlobalStatus = $"正在同步“{space.Name}”的远程资料…";
+            return;
+        }
         foreach (var kind in new[] { MetadataJobKind.Basic, MetadataJobKind.Type })
         {
-            worker.EnqueueJob(space.Path, space.Name, kind, "manual");
+            worker.EnqueueJob(mountPath, space.Name, kind, "manual");
         }
         shell.GlobalStatus = $"已为“{space.Name}”投递元数据任务，后台处理中。";
     }
