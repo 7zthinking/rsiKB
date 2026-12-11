@@ -22,6 +22,8 @@ public sealed class SignedHttpChannel
     {
         var handler = new SocketsHttpHandler
         {
+            // 自动协商 gzip/deflate/br 并透明解压：元数据是纯文本，传输量能降到 1/5~1/8
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
             SslOptions = new System.Net.Security.SslClientAuthenticationOptions
             {
                 RemoteCertificateValidationCallback = (_, cert, _, _) =>

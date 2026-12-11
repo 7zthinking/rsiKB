@@ -19,6 +19,7 @@ public sealed class TeamShareClient : IDisposable
     private readonly TeamStore _store;
     private readonly MachineIdentity _identity;
     private readonly TeamClient _client;
+    private readonly TeamMetadataIndex _index = new();
     private readonly DiscoveryService _discovery;
     private readonly TeamSpaceMirror _mirror;
     private readonly ContentCache _cache;
@@ -420,16 +421,19 @@ public sealed class TeamShareClient : IDisposable
         var result = new List<(MetadataEntry, SharedEntry)>();
         foreach (var team in Teams)
         {
+            var teamId = team.Definition.TeamId;
             foreach (var member in team.Members)
             {
                 if (member.MachineCode == _identity.MachineCode) continue;
                 var peer = GetPeer(member.MachineCode);
                 var online = peer is { Online: true };
-                foreach (var share in _store.ReadShares(team.Definition.TeamId, member.MachineCode))
+                // 兜底导入：Worker 同步落盘后已导入过，这里只在索引缺失/过期时才真正干活
+                _index.Import(teamId, member.MachineCode, _store.SyncDir(teamId, member.MachineCode), _log);
+                foreach (var share in _store.ReadShares(teamId, member.MachineCode))
                 {
                     var source = new SharedEntry
                     {
-                        TeamId = team.Definition.TeamId,
+                        TeamId = teamId,
                         TeamName = team.Definition.Name,
                         OwnerMachineCode = member.MachineCode,
                         OwnerNickname = member.Nickname,
@@ -438,11 +442,11 @@ public sealed class TeamShareClient : IDisposable
                         Level = share.Level,
                         Online = online
                     };
-                    foreach (var entry in _store.ReadPeerMetadata(team.Definition.TeamId, member.MachineCode, team.Definition.Name, member.Nickname))
+                    foreach (var entry in _index.Search(teamId, member.MachineCode, share.SpaceId, keywords, 200 - result.Count))
                     {
-                        if (entry.SpaceId != share.SpaceId) continue;
-                        if (keywords.Any(entry.Matches))
-                            result.Add((entry, source));
+                        entry.TeamId = teamId;
+                        entry.TeamName = team.Definition.Name;
+                        result.Add((entry, source));
                         if (result.Count >= 200) return result;
                     }
                 }

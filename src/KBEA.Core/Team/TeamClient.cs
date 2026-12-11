@@ -15,6 +15,8 @@ public sealed class TeamClient
     {
         var handler = new SocketsHttpHandler
         {
+            // 自动协商 gzip/deflate/br 并透明解压：成员表与空间文件清单都是 JSON
+            AutomaticDecompression = System.Net.DecompressionMethods.All,
             SslOptions = new System.Net.Security.SslClientAuthenticationOptions
             {
                 RemoteCertificateValidationCallback = (_, cert, _, _) =>

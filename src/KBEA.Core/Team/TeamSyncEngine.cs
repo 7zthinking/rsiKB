@@ -21,6 +21,7 @@ public sealed class TeamSyncEngine
     private readonly Func<string, PeerInfo?> _peerLookup;
     private readonly Action<string> _log;
     private readonly SignedHttpChannel _http;
+    private readonly TeamMetadataIndex _index = new();
 
     public TeamSyncEngine(TeamStore store, MachineIdentity identity, Func<string, PeerInfo?> peerLookup, Action<string>? log = null)
     {
@@ -215,6 +216,16 @@ public sealed class TeamSyncEngine
 
         TeamStore.WriteJson(localManifestPath, remote);
         _log($"[同步] {peer.DisplayName} 更新 {downloaded} 个文件（version {remote.Version}）");
+
+        // 落盘后导入本地检索索引（按文件哈希增量，未变化即跳过）
+        try
+        {
+            _index.Import(teamId, peer.MachineCode, localDir, _log);
+        }
+        catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            _log($"[索引] {peer.DisplayName} 导入失败（检索将回退到下次同步）：{ex.Message}");
+        }
     }
 
     // ---------- HTTP ----------

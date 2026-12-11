@@ -9,6 +9,7 @@ using KBEA.Core.Team;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -89,6 +90,17 @@ public sealed class TeamShareServer : IDisposable
         return 0;
     }
 
+    /// <summary>
+    /// 同步目录文件的 Content-Type：压缩中间件只压白名单里的类型，
+    /// JSON/NDJSON 走压缩，其它（未来的二进制）保持原样直传。
+    /// </summary>
+    private static string SyncContentType(string fullPath) => Path.GetExtension(fullPath).ToLowerInvariant() switch
+    {
+        ".json" => "application/json",
+        ".jsonl" or ".ndjson" => "application/x-ndjson",
+        _ => "application/octet-stream"
+    };
+
     private void StartOn(int port, int httpsPort)
     {
         var builder = WebApplication.CreateBuilder();
@@ -102,7 +114,17 @@ public sealed class TeamShareServer : IDisposable
             builder.WebHost.ConfigureKestrel(options =>
                 options.ConfigureHttpsDefaults(https => https.ServerCertificate = identityCertificate));
         }
+        // 同步内容是 JSON/NDJSON 纯文本，gzip 后体积降到 1/5~1/8（11MB 的空间元数据 → 约 2MB）。
+        // 压缩中间件随 Microsoft.AspNetCore.App 共享框架提供，不引入新依赖。
+        builder.Services.AddResponseCompression(options =>
+        {
+            options.EnableForHttps = true;
+            options.MimeTypes = ResponseCompressionDefaults.MimeTypes
+                .Concat(new[] { "application/json", "application/x-ndjson" });
+        });
+
         var app = builder.Build();
+        app.UseResponseCompression();
 
         // ---- WebDAV Basic 认证中间件 ----
         // 仅作用于 WebDAV 路径（非 /t/ 前缀）；OPTIONS 放行（WebDAV 客户端协商阶段不带凭据）。
@@ -188,7 +210,7 @@ public sealed class TeamShareServer : IDisposable
             var fullPath = Path.GetFullPath(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)));
             if (!fullPath.StartsWith(Path.GetFullPath(root), StringComparison.Ordinal)) return Results.StatusCode(403);
             if (!File.Exists(fullPath)) return Results.NotFound();
-            return Results.File(fullPath, "application/octet-stream");
+            return Results.File(fullPath, SyncContentType(fullPath));
         });
 
         app.MapGet("/t/spaces/{spaceId}/list", (string spaceId, HttpContext ctx) =>
