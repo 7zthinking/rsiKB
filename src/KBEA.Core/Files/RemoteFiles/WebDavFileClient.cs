@@ -106,7 +106,9 @@ public sealed class WebDavFileClient : IRemoteFileClient
         var info = RemoteUri.Parse(entryUri);
         var parent = info.Parent ?? throw new ArgumentException("根目录不支持重命名。");
         using var request = new HttpRequestMessage(new HttpMethod("MOVE"), info.ToHttpUrl());
-        request.Headers.TryAddWithoutValidation("Destination", RemoteUri.Parse(RemoteUri.Parse(parent).Combine(newName)).ToHttpUrl());
+        // Destination 是请求头，必须全 ASCII：Uri 会把路径里的中文/空格转成百分号编码
+        var destinationUrl = RemoteUri.Parse(RemoteUri.Parse(parent).Combine(newName)).ToHttpUrl();
+        request.Headers.TryAddWithoutValidation("Destination", new Uri(destinationUrl).AbsoluteUri);
         request.Headers.TryAddWithoutValidation("Overwrite", "T");
         using var response = Send(request);
         EnsureWriteStatus(response, "WebDAV 重命名");

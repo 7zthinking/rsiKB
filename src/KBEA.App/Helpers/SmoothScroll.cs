@@ -86,6 +86,19 @@ public static class SmoothScroll
             if (e.StagingItem?.Input is not MouseWheelEventArgs { Delta: var delta } args || delta == 0 || args.Handled) return;
             if (Mouse.DirectlyOver is not DependencyObject direct) return;
 
+            // Shift/Ctrl + 滚轮 → 横向滚动（侧栏横向滚动条已隐藏，这是唯一的横向滚动入口）
+            var horizontalModifiers = Keyboard.Modifiers & (ModifierKeys.Shift | ModifierKeys.Control);
+            if (horizontalModifiers != ModifierKeys.None)
+            {
+                if (TryScrollHorizontal(direct, delta))
+                {
+                    args.Handled = true;
+                    CloseOpenToolTip();
+                    DiagLog.Write($"[wheel-h] d={delta} t={args.Timestamp} src={direct.GetType().Name} mod={horizontalModifiers}");
+                }
+                return;
+            }
+
             var viewer = FindScrollable(direct, delta);
             var redirected = false;
             if (viewer is null)
@@ -125,8 +138,46 @@ public static class SmoothScroll
     private static void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (e.Handled) return;
+        // Shift/Ctrl + 滚轮 → 横向滚动（兜底路径，与全局钩子行为一致）
+        var horizontalModifiers = Keyboard.Modifiers & (ModifierKeys.Shift | ModifierKeys.Control);
+        if (horizontalModifiers != ModifierKeys.None)
+        {
+            if (TryScrollHorizontal(e.OriginalSource as DependencyObject, e.Delta)) e.Handled = true;
+            return;
+        }
         DiagLog.Write($"[wheelW] d={e.Delta} t={e.Timestamp} src={e.OriginalSource?.GetType().Name} route");
         if (TryScroll(e.OriginalSource as DependencyObject, e.Delta, out _) is not null) e.Handled = true;
+    }
+
+    /// <summary>横向滚动一格（wheel 下滚=向右）；弹层内也重定向。返回是否实际滚动了。</summary>
+    private static bool TryScrollHorizontal(DependencyObject? source, int delta)
+    {
+        if (source is null || delta == 0) return false;
+        var viewer = FindHorizontallyScrollable(source);
+        if (viewer is null)
+        {
+            var owner = RedirectOutOfPopup(source);
+            if (owner is null) return false;
+            viewer = FindHorizontallyScrollable(owner);
+            if (viewer is null) return false;
+        }
+        var target = Math.Clamp(viewer.HorizontalOffset - delta, 0, viewer.ScrollableWidth);
+        if (Math.Abs(target - viewer.HorizontalOffset) < 0.1) return false;
+        viewer.ScrollToHorizontalOffset(target);
+        return true;
+    }
+
+    /// <summary>从命中元素向上找第一个横向还能滚的 ScrollViewer（横向滚动条被 Disabled 的容器不接管，Hidden 可以）。</summary>
+    private static ScrollViewer? FindHorizontallyScrollable(DependencyObject source)
+    {
+        for (var node = source; node is not null; node = GetParentSafe(node))
+        {
+            if (node is not ScrollViewer viewer) continue;
+            if (viewer.ScrollableWidth <= 0) continue;
+            if (viewer.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled) continue;
+            return viewer;
+        }
+        return null;
     }
 
     /// <summary>

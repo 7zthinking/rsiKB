@@ -186,10 +186,10 @@
                     </Border>
                     <Grid Grid.Row="2" Visibility="{Binding IsWorkspaceSidebar, Converter={StaticResource BoolToVisibility}}">
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PreviewMouseLeftButtonDown="WorkspaceTreeArea_PreviewMouseLeftButtonDown">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Hidden" PreviewMouseLeftButtonDown="WorkspaceTreeArea_PreviewMouseLeftButtonDown">
                             <StackPanel Margin="8,0,8,8">
                                 <TreeView x:Name="WorkspaceTree" ItemsSource="{Binding Workspaces}" SelectedItemChanged="WorkspaceTree_SelectedItemChanged" AllowDrop="True"
-                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Hidden"
                                           PreviewMouseLeftButtonDown="WorkspaceTree_PreviewMouseLeftButtonDown" PreviewMouseMove="WorkspaceTree_PreviewMouseMove_Drag"
                                           DragOver="WorkspaceTree_DragOver" Drop="WorkspaceTree_Drop" MouseDoubleClick="WorkspaceTree_MouseDoubleClick">
                                     <TreeView.ItemTemplate>
@@ -215,18 +215,27 @@
                         </ScrollViewer>
                     </Grid>
                     <Grid Grid.Row="2" Visibility="{Binding IsLocalSidebar, Converter={StaticResource BoolToVisibility}}">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <!-- 横向滚动条隐藏（内容仍可滚动，Shift/Ctrl+滚轮横向）；长名称一律裁切省略 -->
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Hidden">
                             <StackPanel Margin="8,0">
+                                <StackPanel.Resources>
+                                    <Style TargetType="ListBox" BasedOn="{StaticResource {x:Type ListBox}}">
+                                        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Hidden" />
+                                    </Style>
+                                    <Style TargetType="TreeView" BasedOn="{StaticResource {x:Type TreeView}}">
+                                        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Hidden" />
+                                    </Style>
+                                </StackPanel.Resources>
                                 <ToggleButton x:Name="QuickGroup" Content="常用位置" IsChecked="True" Style="{StaticResource SidebarGroupHeader}" />
                                 <ListBox x:Name="QuickList" ItemsSource="{Binding QuickFolders}" Visibility="{Binding IsChecked, ElementName=QuickGroup, Converter={StaticResource BoolToVisibility}}" SelectionChanged="LocalLocationList_SelectionChanged">
                                     <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Padding" Value="23,5" /></Style></ListBox.ItemContainerStyle>
-                                    <ListBox.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal"><Image Source="{Binding Converter={StaticResource FileIconConverter}}" Width="18" Height="18" Margin="0,0,8,0"/><TextBlock Text="{Binding Name}"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
+                                    <ListBox.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal"><Image Source="{Binding Converter={StaticResource FileIconConverter}}" Width="18" Height="18" Margin="0,0,8,0"/><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" /></StackPanel></DataTemplate></ListBox.ItemTemplate>
                                 </ListBox>
                                 <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="5,8" />
                                 <ToggleButton x:Name="RecentGroup" Content="最近访问" IsChecked="True" Style="{StaticResource SidebarGroupHeader}" />
                                 <ListBox x:Name="RecentList" ItemsSource="{Binding RecentFolders}" Visibility="{Binding IsChecked, ElementName=RecentGroup, Converter={StaticResource BoolToVisibility}}" SelectionChanged="LocalLocationList_SelectionChanged">
                                     <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}"><Setter Property="Padding" Value="23,5" /></Style></ListBox.ItemContainerStyle>
-                                    <ListBox.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal" ToolTip="{Binding FullPath}"><Image Source="{Binding Converter={StaticResource FileIconConverter}}" Width="18" Height="18" Margin="0,0,8,0"/><TextBlock Text="{Binding Name}"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
+                                    <ListBox.ItemTemplate><DataTemplate><StackPanel Orientation="Horizontal" ToolTip="{Binding FullPath}"><Image Source="{Binding Converter={StaticResource FileIconConverter}}" Width="18" Height="18" Margin="0,0,8,0"/><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" /></StackPanel></DataTemplate></ListBox.ItemTemplate>
                                 </ListBox>
                                 <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="5,8" />
                                 <ToggleButton x:Name="ComputerGroup" Content="我的电脑" IsChecked="True" Style="{StaticResource SidebarGroupHeader}" />
@@ -235,7 +244,7 @@
                                         <Style TargetType="TreeViewItem" BasedOn="{StaticResource {x:Type TreeViewItem}}"><EventSetter Event="TreeViewItem.Expanded" Handler="LocalNode_Expanded" /><EventSetter Event="TreeViewItem.Selected" Handler="LocalTree_ItemSelected" /></Style>
                                     </TreeView.ItemContainerStyle>
                                     <TreeView.ItemTemplate>
-                                        <HierarchicalDataTemplate ItemsSource="{Binding Children}"><StackPanel Orientation="Horizontal" Margin="0,3"><Image Source="{Binding Converter={StaticResource FileIconConverter}}" Width="18" Height="18" Margin="0,0,8,0"/><TextBlock Text="{Binding Name}" /></StackPanel></HierarchicalDataTemplate>
+                                        <HierarchicalDataTemplate ItemsSource="{Binding Children}"><StackPanel Orientation="Horizontal" Margin="0,3"><Image Source="{Binding Converter={StaticResource FileIconConverter}}" Width="18" Height="18" Margin="0,0,8,0"/><TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" /></StackPanel></HierarchicalDataTemplate>
                                     </TreeView.ItemTemplate>
                                 </TreeView>
                                 <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="5,8" />
@@ -315,7 +324,7 @@
                                 <Button Content="↻ 同步团队" Style="{StaticResource ToolbarButton}" HorizontalAlignment="Left" Margin="8,0,0,0" Command="{Binding RefreshTeamCommand}" />
                             </StackPanel>
                         </Border>
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Hidden">
                             <StackPanel Margin="8,0,8,8">
                                 <StackPanel.Resources>
                                     <!-- 行悬浮高亮样式（团队/成员/空间行共用）：行高与其它侧栏条目一致（3,5 + 1px 间距） -->

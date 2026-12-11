@@ -276,7 +276,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         PasteCommand = new RelayCommand(Paste, () => CanPasteTo(CurrentPath));
         DeleteCommand = new RelayCommand(DeleteSelected, () => SelectedFile is not null);
         PermanentDeleteCommand = new RelayCommand(PermanentDeleteSelected, () => SelectedFile is not null);
-        RenameCommand = new RelayCommand(RenameSelected, () => SelectedFile is not null && !SelectedFile.IsDirectory);
+        RenameCommand = new RelayCommand(RenameSelected, () => SelectedFile is not null);
         OpenWithCommand = new RelayCommand(OpenSelectedWithShell, () => SelectedFile is not null);
         ShowInExplorerCommand = new RelayCommand(ShowSelectedInExplorer, () => SelectedFile is not null);
         AddToWorkspaceCommand = new RelayCommand(AddSelectedToWorkspace, () => SelectedFile is not null && IsLocal && RemoteLocation is null);
