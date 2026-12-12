@@ -372,6 +372,7 @@
                                                                         <ColumnDefinition Width="*" />
                                                                         <ColumnDefinition Width="Auto" />
                                                                         <ColumnDefinition Width="Auto" />
+                                                                        <ColumnDefinition Width="Auto" />
                                                                     </Grid.ColumnDefinitions>
                                                                     <TextBlock Text="{Binding StatusDot}" FontSize="11" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
                                                                     <!-- 名称 + 机器短码 -->
@@ -381,15 +382,28 @@
                                                                             Visibility="{Binding OfflineHint, Converter={StaticResource StringToVisibility}}">
                                                                         <TextBlock Text="{Binding OfflineHint}" FontSize="10" Foreground="{DynamicResource WarningBrush}" />
                                                                     </Border>
-                                                                    <!-- 该成员的同步状态（loading 落在成员节点） -->
-                                                                    <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center"
-                                                                                Visibility="{Binding SyncHint, Converter={StaticResource StringToVisibility}}">
-                                                                        <toolbar:SyncSpinner Width="10" Height="10" VerticalAlignment="Center"
-                                                                                             Active="{Binding ShowSyncSpinner}" />
-                                                                        <TextBlock Text="{Binding SyncHint}" FontSize="11"
-                                                                                   Foreground="{DynamicResource AccentBrush}"
-                                                                                   VerticalAlignment="Center" Margin="3,0,0,0" />
+                                                                    <!-- 该成员的同步状态（loading 落在成员节点） / 元数据同步概况 -->
+                                                                    <StackPanel Grid.Column="3" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center">
+                                                                        <StackPanel Orientation="Horizontal"
+                                                                                    Visibility="{Binding SyncHint, Converter={StaticResource StringToVisibility}}">
+                                                                            <toolbar:SyncSpinner Width="10" Height="10" VerticalAlignment="Center"
+                                                                                                 Active="{Binding ShowSyncSpinner}" />
+                                                                            <TextBlock Text="{Binding SyncHint}" FontSize="11"
+                                                                                       Foreground="{DynamicResource AccentBrush}"
+                                                                                       VerticalAlignment="Center" Margin="3,0,0,0" />
+                                                                        </StackPanel>
+                                                                        <TextBlock Text="{Binding SyncSummary}" FontSize="10"
+                                                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                                                   VerticalAlignment="Center" Margin="6,0,0,0"
+                                                                                   Visibility="{Binding SyncSummary, Converter={StaticResource StringToVisibility}}" />
                                                                     </StackPanel>
+                                                                    <!-- 手动刷新：检查该成员元数据更新（加入的团队在线对端显示） -->
+                                                                    <Button Grid.Column="4" Content="⟳" FontSize="11" Padding="3,0" Margin="4,0,0,0"
+                                                                            VerticalAlignment="Center" BorderThickness="0" Background="Transparent"
+                                                                            ToolTip="检查该成员的元数据更新"
+                                                                            Command="{Binding DataContext.RefreshTeamMemberCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                            CommandParameter="{Binding}"
+                                                                            Visibility="{Binding ShowRefresh, Converter={StaticResource BoolToVisibility}}" />
                                                                 </Grid>
                                                             </Border>
                                                             <ItemsControl ItemsSource="{Binding Shares}" Margin="20,1,0,0">

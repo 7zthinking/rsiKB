@@ -157,6 +157,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         SwitchTabRemoteCommand = new AsyncRelayCommand<RemoteLocationDefinition>(_remote.SwitchTabSourceToRemote);
         ShowTeamManagerCommand = new RelayCommand(_teamShare.ShowTeamManager);
         RefreshTeamCommand = new AsyncRelayCommand(_teamShare.RefreshTeamAsync);
+        RefreshTeamMemberCommand = new AsyncRelayCommand<TeamShareMemberNode>(_teamShare.RefreshMemberAsync);
         OpenSharedItemCommand = new RelayCommand<SharedSpaceItem>(_teamShare.OpenSharedItem, item => item is not null);
         OpenTeamShareNodeCommand = new RelayCommand<SharedSpaceItem>(_teamShare.OpenTeamShareNode, item => item is not null);
         KnowledgeSearch.OpenRequested = OpenSearchHit;
@@ -275,6 +276,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public AsyncRelayCommand<RemoteLocationDefinition> SwitchTabRemoteCommand { get; }
     public RelayCommand ShowTeamManagerCommand { get; }
     public AsyncRelayCommand RefreshTeamCommand { get; }
+    /// <summary>成员行「刷新」按钮：手动检查该成员的元数据更新（Worker 一轮增量同步）。</summary>
+    public AsyncRelayCommand<TeamShareMemberNode> RefreshTeamMemberCommand { get; }
     public RelayCommand<SharedSpaceItem> OpenSharedItemCommand { get; }
     /// <summary>侧栏团队树点击共享空间行（我的团队→开空间；加入的团队→开 WebDAV）。</summary>
     public RelayCommand<SharedSpaceItem> OpenTeamShareNodeCommand { get; }

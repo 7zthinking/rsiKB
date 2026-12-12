@@ -14,6 +14,12 @@ namespace KBEA.Core.Files.RemoteFiles;
 public sealed class WebDavFileClient : IRemoteFileClient
 {
     private static readonly HttpMethod Propfind = new("PROPFIND");
+
+    /// <summary>
+    /// 可选的自签证书信任回调（团队共享：对端 HTTPS 是自签证书，按成员表公钥钉扎，见 TeamTrustStore）。
+    /// null = 走系统默认证书验证（普通 WebDAV 登记），设置后仅影响本客户端的 HTTPS 握手。
+    /// </summary>
+    public static Func<System.Security.Cryptography.X509Certificates.X509Certificate2?, bool>? CustomCertificateValidator { get; set; }
     private const string PropfindBody =
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
         "<D:propfind xmlns:D=\"DAV:\"><D:prop>" +
@@ -28,6 +34,11 @@ public sealed class WebDavFileClient : IRemoteFileClient
             throw new ArgumentException("WebDAV 地址不是合法的 http/https URL。", nameof(location));
 
         var handler = new HttpClientHandler { PreAuthenticate = true };
+        if (CustomCertificateValidator is not null)
+        {
+            handler.ServerCertificateCustomValidationCallback = (_, cert, _, errors) =>
+                CustomCertificateValidator(cert) || errors == System.Net.Security.SslPolicyErrors.None;
+        }
         if (!string.IsNullOrWhiteSpace(location.Username))
         {
             handler.Credentials = new NetworkCredential(location.Username, location.Password);

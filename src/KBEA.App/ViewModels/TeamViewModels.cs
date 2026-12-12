@@ -131,6 +131,8 @@ public sealed class TeamShareMemberNode : ObservableObject
     public string MachineCode { get; init; } = string.Empty;
     public string Nickname { get; init; } = string.Empty;
     public bool Online { get; init; }
+    /// <summary>true = 本机自己（不显示刷新按钮）。</summary>
+    public bool IsMe { get; init; }
     public string StatusDot => Online ? "●" : "○";
     public string StatusText => Online ? "在线" : "离线";
     public List<SharedSpaceItem> Shares { get; init; } = [];
@@ -140,6 +142,12 @@ public sealed class TeamShareMemberNode : ObservableObject
 
     /// <summary>成员显示名：名称 + 短码，如「qizic (9fba29b3)」。</summary>
     public string DisplayName => string.IsNullOrEmpty(ShortCode) ? Nickname : $"{Nickname} ({ShortCode})";
+
+    /// <summary>手动刷新按钮：仅对「加入的团队里的在线对端成员」显示。</summary>
+    public bool ShowRefresh => !IsMe && Online;
+
+    /// <summary>对端元数据同步概况（manifest 汇总，构建树时读本机 sync 目录；空串 = 不显示）。</summary>
+    public string SyncSummary { get; init; } = string.Empty;
 
     private bool _isSyncing;
     /// <summary>true = 该成员的共享元数据正在同步（loading 动画显示在成员节点上）。</summary>

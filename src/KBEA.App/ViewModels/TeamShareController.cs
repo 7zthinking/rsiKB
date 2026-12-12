@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media.Imaging;
 using KBEA.App.Services;
 using KBEA.Core.Files;
+using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Models;
 using KBEA.Core.Team;
@@ -53,6 +54,38 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         SharedSpacesTree(team.Peers.ToDictionary(p => p.MachineCode, p => p.Online));
     }
 
+    /// <summary>
+    /// 成员节点的元数据同步概况（读本机 sync 目录里对端的 manifest，小文件读取可忽略）。
+    /// 空 manifest / 无 manifest 都要给明确文案——这是「两机互见却同步挂空」时最直接的诊断线索。
+    /// </summary>
+    private string DescribePeerManifest(string teamId, string machineCode, bool isMe)
+    {
+        try
+        {
+            var manifestPath = team.Store.ManifestPath(teamId, machineCode);
+            if (!File.Exists(manifestPath)) return isMe ? string.Empty : "尚无元数据（对方从未导出）";
+            var json = File.ReadAllText(manifestPath);
+            var manifest = System.Text.Json.JsonSerializer.Deserialize<KBEA.Core.Team.TeamManifest>(json);
+            if (manifest is null || manifest.Files.Count == 0) return isMe ? "尚未导出（没有共享空间或空间不可用）" : "对方尚未导出元数据";
+            var totalBytes = manifest.Files.Sum(f => f.Size);
+            return isMe
+                ? $"已导出 {manifest.Files.Count} 个文件 · {FormatBytes(totalBytes)}"
+                : $"元数据 {manifest.Files.Count} 个文件 · {FormatBytes(totalBytes)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string FormatBytes(long bytes) => bytes switch
+    {
+        >= 1024 * 1024 => $"{bytes / 1024.0 / 1024.0:F1} MB",
+        >= 1024 => $"{bytes / 1024.0:F0} KB",
+        > 0 => $"{bytes} B",
+        _ => "空"
+    };
+
     /// <summary>侧栏团队共享树：团队 → 有共享空间的成员 → 该成员共享的空间（无共享的成员不显示）。</summary>
     private void SharedSpacesTree(Dictionary<string, bool> peers)
     {
@@ -82,8 +115,10 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
                     MachineCode = member.MachineCode,
                     Nickname = member.Nickname,
                     Online = online,
+                    IsMe = isMe,
                     IsSyncing = !isMe && syncing && !peerSynced,
                     IsPending = memberPending,
+                    SyncSummary = DescribePeerManifest(teamDefinition.Definition.TeamId, member.MachineCode, isMe),
                     Shares = shares.Select(s => new SharedSpaceItem(new SharedEntry
                     {
                         TeamId = teamDefinition.Definition.TeamId,
@@ -131,9 +166,28 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         shell.GlobalStatus = "后台服务将自动同步团队共享，完成后列表自动刷新";
     }
 
+    /// <summary>
+    /// 手动检查某成员的元数据更新（成员行「刷新」按钮）：touch .sync-request 让 Worker
+    /// 立即执行一轮同步（导出有缓存、拉取按 manifest 哈希增量，开销可忽略）；
+    /// 同步落盘后 teams 目录 watcher → SharesChanged → 树自动重建为最新状态。
+    /// </summary>
+    public async Task RefreshMemberAsync(TeamShareMemberNode? node)
+    {
+        if (node is null || node.IsMe) return;
+        if (!node.Online)
+        {
+            shell.GlobalStatus = $"{node.DisplayName} 不在线，无法检查更新。";
+            return;
+        }
+        node.IsSyncing = true; // 立即反馈；Worker 落盘后树重建会以最新状态替换节点
+        shell.GlobalStatus = $"正在检查 {node.DisplayName} 的元数据更新…";
+        await Task.Run(() => team.RequestSync()).ConfigureAwait(true);
+    }
+
     /// <summary>侧栏团队树点击共享空间行：
     /// 我创建的团队 → 直接打开对应本地空间（与工作空间浏览一致）；
-    /// 加入的团队 → 打开对端 WebDAV UNC 目录（\\ip@端口\空间名，凭据已由 cmdkey 自动写入，走 HTTP WebDAV），右侧即文件夹浏览视图。</summary>
+    /// 加入的团队 → 内置 WebDAV 客户端在 App 内浏览对端共享空间（不再走系统 UNC/WebClient——
+    /// WebClient 服务不可靠是既知坑，内置 PROPFIND 客户端凭据动态签发）。</summary>
     public void OpenTeamShareNode(SharedSpaceItem? item)
     {
         if (item is null) return;
@@ -154,19 +208,97 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
             }
             else
             {
-                var peer = team.GetPeer(item.Entry.OwnerMachineCode);
-                if (peer is not { Online: true })
+                try
                 {
-                    shell.GlobalStatus = $"对方（{item.Entry.OwnerNickname}）不在线，暂无法打开 WebDAV 目录";
-                    return;
+                    var tab = EnsurePeerSpaceTab(item.Entry.OwnerMachineCode, item.Entry.OwnerNickname, item.Entry.SpaceName);
+                    if (tab is null)
+                        shell.GlobalStatus = $"对方（{item.Entry.OwnerNickname}）不在线，暂无法打开（元数据同步的文件仍可从检索取回）";
                 }
-                shell.OpenLocal($"\\\\{peer.Ip}@{peer.Port}\\{item.Entry.SpaceName}");
+                catch (Exception ex)
+                {
+                    shell.GlobalStatus = "对端共享空间打开失败";
+                    dialogs.Info($"对端共享空间打开失败：{ex.Message}");
+                }
             }
         }
         finally
         {
             shell.SetSidebarSyncSuppressed(false);
         }
+    }
+
+    /// <summary>
+    /// 连接在线对端的共享空间（内置 WebDAV）：构造临时登记 + 协议客户端 + 浏览根 URI。
+    /// 凭据：user=本机机器码、pass=本机签发的 WebDAV 令牌（24h，每次连接重新 Register 即滚动续期）；
+    /// 对端 HTTPS 是自签证书 → 按成员表公钥钉扎（TeamTrustStore），握手失败自动降级 HTTP。
+    /// </summary>
+    private (RemoteLocationDefinition Location, string BrowseRoot) ConnectPeerSpace(
+        string ownerMachineCode, string ownerNickname, string spaceName)
+    {
+        var peer = team.GetPeer(ownerMachineCode)
+            ?? throw new InvalidOperationException("对方不在线或不可达。");
+        WebDavFileClient.CustomCertificateValidator = KBEA.Core.Team.TeamTrustStore.IsTrusted;
+        var useHttps = peer.HttpsPort > 0;
+        var port = useHttps ? peer.HttpsPort : peer.Port;
+        RemoteLocationDefinition BuildLocation(int p, bool https)
+        {
+            var url = $"http{(https ? "s" : "")}://{peer.Ip}:{p}";
+            return new RemoteLocationDefinition
+            {
+                Name = $"{ownerNickname}·{spaceName}",
+                Kind = RemoteLocationKind.WebDav,
+                Address = url,
+                Username = team.Identity.MachineCode,
+                Password = team.Identity.CreateWebDavToken(),
+            };
+        }
+
+        var location = BuildLocation(port, useHttps);
+        var root = RemoteSpaceMirror.VirtualRoot(location);
+        try
+        {
+            RemoteClientRegistry.Register(location);
+            RemoteClientRegistry.Find(root)!.TestConnection(root);
+        }
+        catch (Exception ex) when (useHttps && (ex is System.Net.Http.HttpRequestException or System.Security.Authentication.AuthenticationException))
+        {
+            // HTTPS 握手失败（对端旧版本只有 HTTP / 钉扎不匹配）→ 降级 HTTP 重试一次
+            location = BuildLocation(peer.Port, https: false);
+            root = RemoteSpaceMirror.VirtualRoot(location);
+            RemoteClientRegistry.Register(location);
+            RemoteClientRegistry.Find(root)!.TestConnection(root);
+        }
+
+        // 浏览根定位到共享空间段：服务端把各共享空间挂在 WebDAV 根路径下（/{空间名}/…）
+        var scheme = location.Address.StartsWith("https", StringComparison.Ordinal) ? "webdavs" : "webdav";
+        var browseRoot = RemoteUri.Build(scheme, location.Username, peer.Ip, port, Uri.EscapeDataString(spaceName));
+        return (location, browseRoot);
+    }
+
+    /// <summary>
+    /// 在线对端共享空间 → App 内置 WebDAV 浏览标签（复用已有标签，不重复新建）。
+    /// </summary>
+    private MountTabViewModel? EnsurePeerSpaceTab(string ownerMachineCode, string ownerNickname, string spaceName)
+    {
+        if (team.GetPeer(ownerMachineCode) is not { Online: true }) return null;
+        var tabName = $"{ownerNickname}·{spaceName}";
+        var existing = shell.Tabs.FirstOrDefault(t =>
+            t.SourceKind == TabSourceKind.Remote && t.RemoteLocation?.Name == tabName);
+        if (existing is not null)
+        {
+            shell.SelectedTab = existing;
+            return existing;
+        }
+        shell.IsBusy = true;
+        shell.GlobalStatus = $"正在连接 {tabName}…";
+        try
+        {
+            var (location, browseRoot) = ConnectPeerSpace(ownerMachineCode, ownerNickname, spaceName);
+            shell.OpenRemoteTab(location, browseRoot);
+            shell.GlobalStatus = $"已打开 {tabName}（内置 WebDAV 在线浏览）";
+            return shell.SelectedTab;
+        }
+        finally { shell.IsBusy = false; }
     }
 
     /// <summary>侧栏共享行单选：点击行高亮，其余行取消。</summary>
@@ -267,9 +399,44 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         }
     }
 
-    /// <summary>打开检索命中的团队共享文件：取回到缓存后用系统默认程序打开。</summary>
+    /// <summary>打开检索命中的团队共享文件：
+    /// 对端在线 → 打开/复用内置 WebDAV 浏览标签并定位到文件所在目录（与本地命中「定位所在文件夹」一致）；
+    /// 离线/连接失败 → 取回到内容缓存后用系统默认程序打开（兜底）。</summary>
     public void OpenTeamHit(TeamHitRef teamRef)
     {
+        // 在线优先：内置 WebDAV 在线浏览（不走下载等待，体验与本地一致）
+        if (team.GetPeer(teamRef.OwnerMachineCode) is { Online: true })
+        {
+            try
+            {
+                var tab = EnsurePeerSpaceTab(teamRef.OwnerMachineCode, teamRef.OwnerNickname, teamRef.SpaceName);
+                if (tab is not null)
+                {
+                    // 定位到命中文件的所在目录：浏览根（/空间名）+ 命中相对路径的父段
+                    var parsed = RemoteUri.Parse(tab.RootPath);
+                    var segments = teamRef.Path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+                    var parentUri = segments.Length <= 1
+                        ? tab.RootPath
+                        : parsed.Combine(string.Join('/', segments.Take(segments.Length - 1)));
+                    var name = Path.GetFileName(teamRef.Path);
+                    if (name.Length == 0)
+                    {
+                        tab.Navigate(parentUri);
+                        shell.GlobalStatus = $"已定位 {teamRef.OwnerNickname}·{teamRef.SpaceName} 中的目录";
+                    }
+                    else
+                    {
+                        tab.Navigate(parentUri);
+                        shell.GlobalStatus = $"已定位到「{name}」所在目录（{teamRef.OwnerNickname}·{teamRef.SpaceName} · 在线浏览）";
+                    }
+                    return;
+                }
+            }
+            catch (Exception)
+            {
+                // 连接失败 → 落到下面的缓存取回兜底
+            }
+        }
         shell.GlobalStatus = $"正在取回 {teamRef.Path}…";
         _ = Task.Run(() =>
         {

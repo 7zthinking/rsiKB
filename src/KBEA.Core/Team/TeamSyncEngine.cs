@@ -45,25 +45,37 @@ public sealed class TeamSyncEngine
         Directory.CreateDirectory(metadataDir);
         var exporter = new MetadataExporter();
         var validFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var exportedSpaces = 0;
+        var skippedSpaces = new List<string>();
 
         foreach (var share in team.MyShares)
         {
             var spacePath = spacePathResolver(share.SpaceId);
             if (spacePath is null || !Directory.Exists(spacePath))
             {
-                _log($"[导出] 空间不可用，跳过：{share.SpaceName}");
+                skippedSpaces.Add(share.SpaceName);
                 continue;
             }
             var count = exporter.Export(share.SpaceId, share.SpaceName, spacePath, metadataDir, team.Definition.TeamId);
             validFiles.Add($"metadata/{share.SpaceId:N}.ndjson");
             validFiles.Add("spaces.jsonl");
+            exportedSpaces++;
             _log($"[导出] {share.SpaceName} → {count} 条");
         }
+
+        // 空导出必须留痕：否则 manifest 空文件照样写、version 照样涨，
+        // 对端看起来「在同步」实际永远拉不到数据，无从排查（12-12 两机互见却同步挂空的根因）。
+        if (team.MyShares.Count == 0)
+            _log($"[导出] {team.Definition.Name}：本机没有共享任何空间，manifest 为空");
+        else if (skippedSpaces.Count > 0)
+            _log($"[导出] {team.Definition.Name}：{skippedSpaces.Count}/{team.MyShares.Count} 个共享空间当前不可用，已跳过：{string.Join("、", skippedSpaces)}");
 
         WriteManifest(team.Definition.TeamId, validFiles);
     }
 
-    /// <summary>重建并原子写本机 manifest.json；version 单调递增（时间戳兜底 +1）。</summary>
+    /// <summary>重建并原子写本机 manifest.json；version 单调递增（时间戳兜底 +1）。
+    /// 文件集与哈希完全没变时保留原 version：version 空转会逼对端每轮全量下载 manifest
+    /// 并做全量哈希清理扫描（3 万+条目 × 每 5 分钟），是同步空转开销的主因。</summary>
     private void WriteManifest(string teamId, HashSet<string> validFiles)
     {
         var syncDir = _store.SyncDir(teamId, _identity.MachineCode);
@@ -81,6 +93,13 @@ public sealed class TeamSyncEngine
                 files.Add(new ManifestEntry(relative, Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(), new FileInfo(fullPath).Length));
             }
             catch (IOException) { }
+        }
+
+        // 内容无变化 → version 不动，对端 diff 直接 early return
+        if (previous is not null && previous.Files.Count == files.Count && !files.Any(f =>
+                !previous.Files.Any(p => p.Path == f.Path && p.Hash == f.Hash && p.Size == f.Size)))
+        {
+            return;
         }
 
         var version = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
