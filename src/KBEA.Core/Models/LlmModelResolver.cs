@@ -1,3 +1,5 @@
+using KBEA.Core.Plugins;
+
 namespace KBEA.Core.Models;
 
 /// <summary>宿主内置的 LLM 功能 id（插件经 <see cref="KBEA.Core.Plugins.ILlmFeatureContribution"/> 追加自己的）。</summary>
@@ -20,13 +22,14 @@ public enum LlmModelSource
     Default = 1,
 }
 
-/// <summary>解析成功后的可调用模型（端点 + Token + 模型名 + 来源）。</summary>
+/// <summary>解析成功后的可调用模型（端点 + Token + 模型名 + 来源 + 声明能力）。</summary>
 public sealed record ResolvedLlmModel(
     string EndpointName,
     string Endpoint,
     string? Token,
     string Model,
-    LlmModelSource Source);
+    LlmModelSource Source,
+    LlmCapability Capabilities);
 
 /// <summary>
 /// 解析结果：<see cref="Model"/> 非空即成功；失败时 <see cref="Error"/> 是给用户看的原因
@@ -132,6 +135,7 @@ public static class LlmModelResolver
         if (string.IsNullOrWhiteSpace(endpoint.Model))
             return LlmModelResolution.Fail($"模型「{endpoint.Name}」未填写模型名");
         return LlmModelResolution.Success(new ResolvedLlmModel(
-            endpoint.Name.Trim(), endpoint.Endpoint.Trim(), endpoint.Token, endpoint.Model.Trim(), source));
+            endpoint.Name.Trim(), endpoint.Endpoint.Trim(), endpoint.Token, endpoint.Model.Trim(), source,
+            endpoint.Capabilities));
     }
 }

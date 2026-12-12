@@ -197,6 +197,7 @@ public partial class ModelPanel : UserControl
             Binding = new Binding(nameof(LlmEndpointConfig.Token)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
             Width = new DataGridLength(1.2, DataGridLengthUnitType.Star)
         });
+        grid.Columns.Add(BuildCapabilityColumn());
         grid.Columns.Add(new DataGridTemplateColumn
         {
             Header = "操作",
@@ -208,6 +209,43 @@ public partial class ModelPanel : UserControl
         grid.CellEditEnding += (_, _) => Dispatcher.BeginInvoke(new Action(RefreshDefaultModel));
 
         return grid;
+    }
+
+    /// <summary>
+    /// 模型能力勾选列：文本 / 识图 / 工具调用 / 思考推理。
+    /// 调度器据此判断扩展所需能力是否满足，不满足则跳过该扩展并提示（避免空转）。
+    /// </summary>
+    private DataGridTemplateColumn BuildCapabilityColumn()
+    {
+        var factory = new FrameworkElementFactory(typeof(StackPanel));
+        factory.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
+        factory.SetValue(StackPanel.VerticalAlignmentProperty, VerticalAlignment.Center);
+
+        void AddCheck(string label, string prop, double width)
+        {
+            var cbFactory = new FrameworkElementFactory(typeof(CheckBox));
+            cbFactory.SetValue(CheckBox.ContentProperty, label);
+            cbFactory.SetValue(CheckBox.WidthProperty, width);
+            cbFactory.SetValue(CheckBox.ToolTipProperty, $"勾选表示该模型具备「{label}」能力");
+            cbFactory.SetBinding(CheckBox.IsCheckedProperty, new Binding(prop)
+            {
+                Mode = BindingMode.TwoWay,
+                UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+            });
+            factory.AppendChild(cbFactory);
+        }
+
+        AddCheck("文本", nameof(LlmEndpointConfig.CanText), 44);
+        AddCheck("识图", nameof(LlmEndpointConfig.CanVision), 44);
+        AddCheck("工具", nameof(LlmEndpointConfig.CanToolCall), 44);
+        AddCheck("思考", nameof(LlmEndpointConfig.CanReasoning), 44);
+
+        return new DataGridTemplateColumn
+        {
+            Header = "能力",
+            Width = new DataGridLength(190),
+            CellTemplate = new DataTemplate { VisualTree = factory }
+        };
     }
 
     private DataTemplate BuildActionCellTemplate()
@@ -400,6 +438,7 @@ public partial class ModelPanel : UserControl
         });
         if (!string.IsNullOrWhiteSpace(feature.Description))
             text.Children.Add(SettingsUi.Hint(feature.Description, new Thickness(0, 2, 0, 0)));
+        text.Children.Add(SettingsUi.Hint($"所需能力：{feature.CapabilityText}（不满足时该功能自动跳过并提示）", new Thickness(0, 2, 0, 0)));
         text.Children.Add(SettingsUi.Mono(feature.FeatureId));
         Grid.SetColumn(text, 0);
         row.Children.Add(text);

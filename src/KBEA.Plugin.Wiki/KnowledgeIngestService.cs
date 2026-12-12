@@ -481,11 +481,12 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             entry.Properties.Remove("__summary_mode");
         }
 
-        // 按功能解析模型：功能指定 → 默认模型；未设默认模型时明确报错（不静默跳过）
-        var resolution = LlmSettingsProvider.Resolve(LlmFeatures.WikiSummary);
-        if (resolution.Model is not { } model)
+        // 按功能解析模型：功能指定 → 默认模型。能力门禁已在 Worker 调度侧重，
+        // 这里保留兜底（插件被直接调用时提示仍明确）
+        var decision = LlmCapabilityGuard.Check(LlmFeatures.WikiSummary, "专题层语义摘要", LlmCapability.Text);
+        if (!decision.CanRun || decision.Model is not { } model)
         {
-            progress?.Report($"跳过语义摘要：{resolution.Error}");
+            progress?.Report(decision.SkipReason ?? "跳过语义摘要：模型不可用");
             return;
         }
         var settings = new LlmSettings(model.Endpoint, model.Token, model.Model);

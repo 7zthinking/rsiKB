@@ -89,8 +89,12 @@ public partial class TeamManagerViewModel : ObservableObject
         Teams.Clear();
         foreach (var team in _team.Teams)
         {
+            // 本机自己恒在线：peers 是对端发现快照，不含本机；漏判会让「悬停显示在线、状态栏显示离线」自相矛盾
+            var myCode = _team.Identity.MachineCode;
             var members = team.Members
-                .Select(m => new TeamMemberItem(m, peers.GetValueOrDefault(m.MachineCode)))
+                .Select(m => new TeamMemberItem(m,
+                    string.Equals(m.MachineCode, myCode, StringComparison.OrdinalIgnoreCase)
+                    || peers.GetValueOrDefault(m.MachineCode)))
                 .OrderByDescending(m => m.Member.IsOwner)
                 .ToList();
             var ownerNickname = team.Members.FirstOrDefault(m => m.IsOwner)?.Nickname ?? team.Definition.OwnerMachineCode;

@@ -962,6 +962,61 @@ public sealed record LlmFeatureInfo
 
     /// <summary>一行说明（可空）。</summary>
     public string Description { get; init; } = string.Empty;
+
+    /// <summary>
+    /// 该功能正常运行所需的最小模型能力（见 <see cref="LlmCapability"/>）。
+    /// 调度器据此与端点声明的能力比对，不满足则跳过该扩展并给出明确提示，避免空转。
+    /// 默认 <see cref="LlmCapability.Text"/>：普通文本模型即可胜任。
+    /// </summary>
+    public LlmCapability RequiredCapabilities { get; init; } = LlmCapability.Text;
+
+    /// <summary>所需能力的展示文案（设置页「功能指定」列显示）。</summary>
+    public string CapabilityText => LlmCapabilityInfo.Describe(RequiredCapabilities);
+}
+
+/// <summary>
+/// 模型能力标记（按位组合）。端点在「模型配置」里声明自己支持的能力，
+/// 扩展（wiki 元数据层 / 插件 LLM 功能）声明所需能力；调度时按位比对，缺能力就跳过。
+/// </summary>
+[Flags]
+public enum LlmCapability
+{
+    /// <summary>纯文本对话（所有可用模型的基线；解析已保证端点+模型名齐全）。</summary>
+    Text = 1,
+
+    /// <summary>多模态识图：能理解图片输入（如图片内容摘要、OCR 兜底）。</summary>
+    Vision = 2,
+
+    /// <summary>工具调用：支持 function/tool calling（助手知识库检索依赖）。</summary>
+    ToolCall = 4,
+
+    /// <summary>思考/推理模型：带显式 reasoning 段（慢、贵，仅强语义任务需要）。</summary>
+    Reasoning = 8,
+}
+
+/// <summary>能力标记的展示与比对工具。</summary>
+public static class LlmCapabilityInfo
+{
+    public const LlmCapability All = LlmCapability.Text | LlmCapability.Vision | LlmCapability.ToolCall | LlmCapability.Reasoning;
+
+    /// <summary>所需能力是否为已声明能力的子集。</summary>
+    public static bool Satisfied(LlmCapability required, LlmCapability declared) =>
+        (required & ~declared) == 0;
+
+    /// <summary>missing = required 中 declared 未覆盖的位。</summary>
+    public static LlmCapability Missing(LlmCapability required, LlmCapability declared) => required & ~declared;
+
+    /// <summary>能力中文展示；空集合显示「无」。</summary>
+    public static string Describe(LlmCapability caps)
+    {
+        if (caps == 0) return "无";
+        var parts = new List<string>();
+        if (caps.HasFlag(LlmCapability.Text)) parts.Add("文本");
+        if (caps.HasFlag(LlmCapability.Vision)) parts.Add("识图");
+        if (caps.HasFlag(LlmCapability.ToolCall)) parts.Add("工具调用");
+        if (caps.HasFlag(LlmCapability.Reasoning)) parts.Add("思考推理");
+        return string.Join(" · ", parts);
+    }
 }
 
 /// <summary>

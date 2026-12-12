@@ -1,3 +1,4 @@
+using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 using KBEA.Core.Storage;
 
@@ -47,6 +48,21 @@ public sealed class MetadataScheduler
             // 与元数据整理同在 Worker 进程执行——App 侧不再同步跑全量扫描（大目录会卡 UI）。
             if (job.Kind == MetadataJobKind.Index)
                 return RunIndexJob(job, log);
+
+            // LLM 能力门禁：专题层依赖模型语义摘要。未配模型 / 模型能力不足时直接跳过，
+            // 不再全量扫描后空转（基础层、类型层、索引层为本地计算，不受影响）。
+            if (job.Kind == MetadataJobKind.Semantic)
+            {
+                var decision = LlmCapabilityGuard.Check(
+                    LlmFeatures.WikiSummary, "专题层语义摘要", LlmCapability.Text);
+                if (!decision.CanRun)
+                {
+                    _jobs.Complete(job.Id, MetadataJobState.Succeeded, decision.SkipReason ?? "已跳过");
+                    UpdatePlanState(job, decision.SkipReason ?? "已跳过", true);
+                    log?.Invoke($"[跳过] {job.SpaceName}：{decision.SkipReason}");
+                    return true;
+                }
+            }
 
             // Ingest 引擎已随 P3 迁入 kbea-plugin-wiki：调度器经 WikiOperationsProvider 解析，
             // 插件未加载时任务直接失败并给出可操作的提示

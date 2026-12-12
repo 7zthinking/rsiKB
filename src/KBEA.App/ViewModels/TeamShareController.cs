@@ -196,12 +196,21 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         shell.SetSidebarSyncSuppressed(true);
         try
         {
-            if (item.FromMyTeam)
+            // 本机自己共享的空间（无论团队是我创建的还是我加入的）都直接打开本地空间：
+            // 本机不在 peers 列表里，走 WebDAV 会因 GetPeer(自己)=null 而打不开。
+            // 判据用 Entry.IsMine（空间归属），不是 FromMyTeam（团队创建者）。
+            if (item.Entry.IsMine || item.FromMyTeam)
             {
                 var space = shell.Configuration.Spaces.FirstOrDefault(s => s.Id == item.Entry.SpaceId);
-                if (space is null || string.IsNullOrWhiteSpace(space.Path) || !Directory.Exists(space.Path))
+                if (space is null)
                 {
-                    shell.GlobalStatus = "空间不存在或目录不可用";
+                    shell.GlobalStatus = "本机已不在该空间列表中（共享声明可能已过期，请刷新团队共享）";
+                    return;
+                }
+                var localPath = KBEA.Core.Storage.SpaceMount.Of(space);
+                if (string.IsNullOrWhiteSpace(localPath) || !Directory.Exists(localPath))
+                {
+                    shell.GlobalStatus = "空间目录不可用（远程空间请先确保已镜像到本地）";
                     return;
                 }
                 shell.OpenSpace(space);
@@ -339,10 +348,29 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         return PreviewHelper.Load(cached, files, Services.PluginBridge.TryPluginPreview);
     }
 
+    /// <summary>
+    /// 本机自己共享出去的空间文件：直接从本地读取（本机不在 peers 里，不能走签名 HTTP 取回）。
+    /// 返回 null 表示不是本机文件或本地文件不可用。
+    /// </summary>
+    private string? ResolveLocalTeamHit(TeamHitRef teamRef)
+    {
+        if (!string.Equals(teamRef.OwnerMachineCode, team.Identity.MachineCode, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var space = shell.Configuration.Spaces.FirstOrDefault(s => s.Id == teamRef.SpaceId);
+        if (space is null) return null;
+        var root = KBEA.Core.Storage.SpaceMount.Of(space);
+        var relative = teamRef.Path.Replace('\\', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+        var full = Path.GetFullPath(Path.Combine(root, relative));
+        return !full.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !File.Exists(full) ? null : full;
+    }
+
     /// <summary>把团队命中文件取回内容缓存（LRU），返回本地缓存路径。</summary>
     public string? ResolveTeamHitFile(TeamHitRef teamRef, long maximumBytes)
     {
         if (teamRef.Size > maximumBytes) return null;
+        // 本机共享的文件：直接读本地路径，无需 HTTP 取回（本机不在 peers 列表）
+        var local = ResolveLocalTeamHit(teamRef);
+        if (local is not null) return local;
         var key = team.Cache.Key(teamRef.OwnerMachineCode, teamRef.SpaceId, teamRef.Path, teamRef.Size, teamRef.Mtime);
         var cached = team.Cache.TryGet(key);
         if (cached is not null) return cached;
@@ -404,6 +432,15 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
     /// 离线/连接失败 → 取回到内容缓存后用系统默认程序打开（兜底）。</summary>
     public void OpenTeamHit(TeamHitRef teamRef)
     {
+        // 本机共享的文件：直接定位到本地所在目录并高亮，不走 WebDAV/取回
+        var local = ResolveLocalTeamHit(teamRef);
+        if (local is not null)
+        {
+            shell.OpenLocal(Path.GetDirectoryName(local) ?? local);
+            shell.GlobalStatus = $"已定位到「{Path.GetFileName(local)}」所在目录（本机共享文件）";
+            return;
+        }
+
         // 在线优先：内置 WebDAV 在线浏览（不走下载等待，体验与本地一致）
         if (team.GetPeer(teamRef.OwnerMachineCode) is { Online: true })
         {

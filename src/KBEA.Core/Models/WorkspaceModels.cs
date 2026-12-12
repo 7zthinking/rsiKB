@@ -145,6 +145,48 @@ public sealed class LlmEndpointConfig
 
     /// <summary>该端点提供的模型名（如 qwen3.5:4b / gpt-4o-mini）。空 = 该行未配模型，不可被引用。</summary>
     public string Model { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 该模型具备的能力（文本 / 识图 / 工具调用 / 思考推理）。调度器按此比对扩展的
+    /// <see cref="KBEA.Core.Plugins.LlmFeatureInfo.RequiredCapabilities"/>，能力不足则跳过执行并提示。
+    /// 默认 Text | ToolCall（常见本地文本模型的基线）；旧配置反序列化为 0 时由迁移补默认值。
+    /// </summary>
+    public KBEA.Core.Plugins.LlmCapability Capabilities { get; set; }
+        = KBEA.Core.Plugins.LlmCapability.Text | KBEA.Core.Plugins.LlmCapability.ToolCall;
+
+    // ---- 能力勾选的绑定位（设置页 DataGrid 用；写回时同步 Capabilities） ----
+    [JsonIgnore]
+    public bool CanText
+    {
+        get => (Capabilities & KBEA.Core.Plugins.LlmCapability.Text) != 0;
+        set => SetCap(KBEA.Core.Plugins.LlmCapability.Text, value);
+    }
+
+    [JsonIgnore]
+    public bool CanVision
+    {
+        get => (Capabilities & KBEA.Core.Plugins.LlmCapability.Vision) != 0;
+        set => SetCap(KBEA.Core.Plugins.LlmCapability.Vision, value);
+    }
+
+    [JsonIgnore]
+    public bool CanToolCall
+    {
+        get => (Capabilities & KBEA.Core.Plugins.LlmCapability.ToolCall) != 0;
+        set => SetCap(KBEA.Core.Plugins.LlmCapability.ToolCall, value);
+    }
+
+    [JsonIgnore]
+    public bool CanReasoning
+    {
+        get => (Capabilities & KBEA.Core.Plugins.LlmCapability.Reasoning) != 0;
+        set => SetCap(KBEA.Core.Plugins.LlmCapability.Reasoning, value);
+    }
+
+    private void SetCap(KBEA.Core.Plugins.LlmCapability cap, bool enabled)
+    {
+        Capabilities = enabled ? Capabilities | cap : Capabilities & ~cap;
+    }
 }
 
 public sealed class RemoteLocationDefinition

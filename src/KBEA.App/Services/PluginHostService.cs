@@ -247,13 +247,15 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
         {
             FeatureId = KBEA.Core.Models.LlmFeatures.WikiSummary,
             Title = "语义摘要",
-            Description = "Wiki 专题层为文件生成语义摘要（重建索引时调用）。"
+            Description = "Wiki 专题层为文件生成语义摘要（重建索引时调用）。",
+            RequiredCapabilities = KBEA.Core.Plugins.LlmCapability.Text
         },
         new LlmFeatureInfo
         {
             FeatureId = KBEA.Core.Models.LlmFeatures.AssistantSearch,
             Title = "助手 · 知识库搜索",
-            Description = "右下角助手对话气泡：理解问题并调用知识库检索工具。"
+            Description = "右下角助手对话气泡：理解问题并调用知识库检索工具。",
+            RequiredCapabilities = KBEA.Core.Plugins.LlmCapability.Text | KBEA.Core.Plugins.LlmCapability.ToolCall
         },
     ];
 
