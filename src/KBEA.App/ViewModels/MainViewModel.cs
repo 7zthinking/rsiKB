@@ -109,7 +109,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 编目按钮：空间标签 + 绑定到知识库的远程浏览标签都可用
         AssignCategoryCommand = new RelayCommand(_tree.AssignCategory,
             () => SelectedTab is { SelectedFile: not null } tab && (!tab.IsLocal || tab.WorkspaceSpace is not null));
-        BindGitCommand = new AsyncRelayCommand(_git.BindGitAsync, () => SelectedTab?.IsOnline == true && !IsBusy);
+        // 关联 Git：在线 + 非远程 URI（FTP/SFTP/WebDAV 无本地工作副本，git 无法操作）即可初始化；远程位置灰掉
+        BindGitCommand = new AsyncRelayCommand(_git.BindGitAsync, () =>
+            SelectedTab is { IsOnline: true } bindTab && !bindTab.IsCurrentRemoteUri && !bindTab.IsRootRemoteUri && !IsBusy);
         PullCommand = new AsyncRelayCommand(_git.PullAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
         SavePushCommand = new AsyncRelayCommand(_git.SavePushAsync, () => SelectedTab?.CanUseGit == true && !IsBusy);
         HistoryCommand = new RelayCommand(_git.ShowHistory, () => SelectedTab?.CanUseGit == true);
@@ -142,11 +144,12 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         OpenTagPanelCommand = new RelayCommand(_tags.ShowTagPanel, () => SelectedTab?.SelectedFile is not null);
         OpenTagManagerCommand = new RelayCommand(_tags.ShowTagManager, () => SelectedTab?.WorkspaceSpace is not null);
         SetTagColorCommand = new RelayCommand<object?>(_tags.PickTagColor, _ => SelectedTab?.SelectedFile is not null);
-        AddIgnoreCommand = new RelayCommand(_git.AddIgnore, () => SelectedTab?.SelectedFile is not null);
-        ToggleIgnoreCommand = new RelayCommand(_git.ToggleIgnore, () => SelectedTab?.SelectedFile is not null);
-        OpenIgnoreConfigCommand = new RelayCommand(_git.OpenIgnoreConfig, () => SelectedTab is not null);
+        // 忽略/比对属于 Git 仓库语义：只在 Git 仓库内可用（远程 URI 永远不是仓库 → 灰掉）
+        AddIgnoreCommand = new RelayCommand(_git.AddIgnore, () => SelectedTab?.CanUseGit == true && SelectedTab.SelectedFile is not null);
+        ToggleIgnoreCommand = new RelayCommand(_git.ToggleIgnore, () => SelectedTab?.CanUseGit == true && SelectedTab.SelectedFile is not null);
+        OpenIgnoreConfigCommand = new RelayCommand(_git.OpenIgnoreConfig, () => SelectedTab?.CanUseGit == true);
         CompareConflictCommand = new RelayCommand(_git.CompareConflict, () =>
-            SelectedTab?.SelectedFile is { IsDirectory: false });
+            SelectedTab?.CanUseGit == true && SelectedTab.SelectedFile is { IsDirectory: false });
         // 按钮对任意选中文件可用（HEAD 基线 vs 工作区比对）；非 Git 目录时窗口内提示。
         // 早期只在 GitState=="冲突" 时可用，导致按钮长期灰着、被误认为未实现。
         ShowSpaceMetadataCommand = new RelayCommand<WorkspaceNodeViewModel>(ShowSpaceMetadata, node => node?.IsSpace == true && node.Space is not null);
