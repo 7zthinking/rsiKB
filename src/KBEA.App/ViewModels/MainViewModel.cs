@@ -1132,7 +1132,31 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             if (_configuration.AutoDetect) _monitor.Start(space.Path);
             else _monitor.Stop(space.Path);
         }
+        // 显示名称变更 → 同步团队共享里的自己（本机身份 + 各团队自己的成员表记录，
+        // 加入的团队签名通知 owner 改权威表，其他机器下一轮同步自动拉到新名）
+        var nickname = _configuration.MachineName?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(nickname)
+            && !string.Equals(_team.Identity.Nickname, nickname, StringComparison.Ordinal))
+        {
+            _ = PropagateNicknameAsync(nickname);
+        }
         GlobalStatus = "设置已保存。";
+    }
+
+    private async Task PropagateNicknameAsync(string nickname)
+    {
+        try
+        {
+            var (updated, notified, failed) = await _team.UpdateNicknameAsync(nickname).ConfigureAwait(true);
+            GlobalStatus = failed > 0
+                ? $"显示名称已更新（{updated} 个团队；{notified} 个已通知，{failed} 个待对端上线后同步）"
+                : $"显示名称已更新到 {updated} 个团队";
+            _teamShare.RefreshTeamUi();
+        }
+        catch (Exception ex)
+        {
+            GlobalStatus = $"显示名称已保存，但团队同步失败：{ex.Message}";
+        }
     }
 
     private async Task RefreshAsync()

@@ -108,6 +108,12 @@ public sealed class JoinRequest
     public string PublicKey { get; set; } = string.Empty;
 }
 
+/// <summary>成员改名通知（签名 POST /t/teams/{teamId}/nickname 的请求体）。</summary>
+public sealed class NicknameRequest
+{
+    public string Nickname { get; set; } = string.Empty;
+}
+
 /// <summary>加入团队响应：owner 返回完整成员表。</summary>
 public sealed class JoinResponse
 {

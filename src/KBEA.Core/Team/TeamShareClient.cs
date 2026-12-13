@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net.Http;
+using System.Text;
 using KBEA.Core.Models;
 using KBEA.Core.ServiceStatus;
 
@@ -302,6 +304,58 @@ public sealed class TeamShareClient : IDisposable
     {
         _store.LeaveTeam(teamId);
         ReloadTeams();
+    }
+
+    /// <summary>
+    /// 显示名称变更传播：更新本机身份（mDNS 广播名/profile.json），并把自己那条成员表记录改名同步到各团队。
+    /// 我创建的团队 → owner 独占写本地 members.jsonl，其他成员下一轮同步自动拉到新名；
+    /// 加入的团队 → 本地副本先改名（UI 立即生效），再经签名 POST 通知 owner 改权威表，owner 广播给全员。
+    /// </summary>
+    public async Task<(int Updated, int Notified, int Failed)> UpdateNicknameAsync(string nickname)
+    {
+        if (string.IsNullOrWhiteSpace(nickname)) return (0, 0, 0);
+        nickname = nickname.Trim();
+        var changed = !string.Equals(_identity.Nickname, nickname, StringComparison.Ordinal);
+        if (changed) _identity.SetNickname(nickname);
+
+        var updated = 0;
+        var notified = 0;
+        var failed = 0;
+        foreach (var team in Teams.ToList())
+        {
+            var teamId = team.Definition.TeamId;
+            var members = _store.ReadMembers(teamId);
+            var mine = members.FirstOrDefault(m => m.MachineCode == _identity.MachineCode);
+            if (mine is null) continue;
+            if (!string.Equals(mine.Nickname, nickname, StringComparison.Ordinal))
+            {
+                mine.Nickname = nickname;
+                _store.WriteMembers(teamId, members);
+            }
+            updated++;
+
+            if (team.IsOwner(_identity.MachineCode)) continue; // owner 本地即权威
+
+            var owner = GetPeer(team.Definition.OwnerMachineCode);
+            if (owner is not { Online: true }) { failed++; continue; }
+            try
+            {
+                var channel = new SignedHttpChannel(_identity, _log);
+                var json = System.Text.Json.JsonSerializer.Serialize(new { nickname });
+                using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                using var response = await channel.SendAsync(HttpMethod.Post, owner,
+                    $"/t/teams/{teamId}/nickname", content).ConfigureAwait(false);
+                if (response is not null && response.IsSuccessStatusCode) notified++;
+                else failed++;
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                _log($"[改名] 通知 owner {owner.DisplayName} 失败：{ex.Message}");
+            }
+        }
+        ReloadTeams();
+        return (updated, notified, failed);
     }
 
     /// <summary>邀请码解析：短码（KBEA-XXXX-XXXX）经 mDNS 找在线机器逐个 HTTP 换取完整载荷，本机 invite.json 兜底；长 base64 码直接本地解析。</summary>

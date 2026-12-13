@@ -156,6 +156,25 @@ public sealed class TeamShareServer : IDisposable
             return Results.Json(_store.ReadMembers(teamId));
         });
 
+        // 成员改名通知（加入的团队）：验签后只改请求者自己那条成员表记录，防冒名改他人。
+        // 本地副本已在成员端先改（UI 立即生效）；owner 改权威表 → 其他成员下一轮同步拉到新名。
+        app.MapPost("/t/teams/{teamId}/nickname", async (string teamId, HttpContext ctx) =>
+        {
+            if (!VerifyMemberSignature(ctx, teamId)) return Results.StatusCode(401);
+            var requester = ctx.Request.Headers["X-KBEA-Mc"].ToString();
+            NicknameRequest? request;
+            try { request = await ctx.Request.ReadFromJsonAsync<NicknameRequest>(); }
+            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException) { request = null; }
+            if (request is null || string.IsNullOrWhiteSpace(request.Nickname))
+                return Results.Json(new { success = false, message = "缺少显示名称" });
+            var members = _store.ReadMembers(teamId);
+            var mine = members.FirstOrDefault(m => m.MachineCode == requester);
+            if (mine is null) return Results.StatusCode(403);
+            mine.Nickname = request.Nickname.Trim();
+            _store.WriteMembers(teamId, members);
+            return Results.Json(new { success = true });
+        });
+
         app.MapGet("/t/teams/invite/{code}", (string code) =>
         {
             // joiner 尚非成员（无签名头），凭短码换取完整签名邀请载荷；短码匹配 + 未过期 + 验签由 ResolveShortInvite 完成
