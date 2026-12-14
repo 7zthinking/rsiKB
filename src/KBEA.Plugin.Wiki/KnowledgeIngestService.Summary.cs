@@ -111,6 +111,17 @@ public sealed partial class KnowledgeIngestService
         if (entry is null)
             return SummaryRefreshResult.Fail("该文件还没有被索引。先在「知识WIKI」运行基础层，再更新摘要。");
 
+        // 排除格式（设置 → 知识WIKI 可配置）：不调模型，直接落「格式 + 扩展名」的机械描述
+        if (WikiSemanticOptionsProvider.Current.IsFormatExcluded(entry.Format))
+        {
+            var extensionLabel = Path.GetExtension(entry.PrimaryPath);
+            entry.Properties["kb_summary"] = $"{DescribeFormat(entry.Format)}（{extensionLabel}）";
+            entry.Properties["summary_source"] = "mechanical";
+            entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
+            store.Save(entry);
+            return SummaryRefreshResult.Ok(entry.Properties["kb_summary"], "mechanical");
+        }
+
         var model = ResolveSummaryModel("更新语义摘要");
         if (model is null)
             return SummaryRefreshResult.Fail(SummaryModelSkipReason ?? "跳过更新：模型不可用。");

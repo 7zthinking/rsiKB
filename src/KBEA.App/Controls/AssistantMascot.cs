@@ -14,8 +14,11 @@ namespace KBEA.App.Controls;
 
 /// <summary>
 /// 知识助手形象（支持 branding 两种模式）：
-/// - <b>精灵图模式（sprite，默认）</b>：4 套动作（read/think/look/sleep）× 36 帧 6×6 精灵图，
+/// - <b>精灵图模式（sprite，默认）</b>：5 套动作（read/think/look/sleep/question）× 36 帧 6×6 精灵图，
 ///   用 CompositionTarget.Rendering + Stopwatch 按 12fps 裁切播放；静态 PNG 用于加载失败降级。
+///   帧尺寸按图集实际尺寸自适应（V1 256×256 方帧 / V2 640×512 的 5:4 帧都支持）。
+///   空闲时默认动作 look 之上，隔一段时间随机播放一个其他动作一轮（3 秒），播完回 look；
+///   宿主的业务动作（检索/推理）播放期间不打扰。
 /// - <b>简单替换模式（simple）</b>：保留原有「身体贴图（或内置矢量）+ 内置眼睛层 + 眼睛小动画」，
 ///   眼睛可整体平移、调间距、换色，动画可用 branding 关闭。
 /// 两模式由 branding 的 assistant-mode 切换；纯代码构建（不用 XAML Trigger）。
@@ -39,12 +42,13 @@ public sealed class AssistantMascot : ContentControl
     private const double EyeCenterY = 17;
     private const double EyesCenterX = 28;
 
-    // ---- 精灵图模式：4 套动作 × 36 帧，6 列 × 6 行，单帧 256×256，12fps ----
+    // ---- 精灵图模式：5 套动作 × 36 帧，6 列 × 6 行，12fps；单帧尺寸按图集实际尺寸计算 ----
     public const double SpriteDesignSize = 72;
     private const int SpriteFrameCount = 36;
     private const int SpriteColumns = 6;
-    private const int SpriteFrameSize = 256;
     private const double SpriteFps = 12;
+    /// <summary>一轮动画时长（36 帧 @12fps）：空闲随机动作播完一轮回默认。</summary>
+    private static readonly TimeSpan SpriteLoopDuration = TimeSpan.FromMilliseconds(SpriteFrameCount / SpriteFps * 1000);
 
     private enum AssistantMode { Sprite, Simple }
 
@@ -72,6 +76,9 @@ public sealed class AssistantMascot : ContentControl
 
     private readonly DispatcherTimer _idleTimer = new();
     private readonly DispatcherTimer _holdTimer = new();
+    /// <summary>精灵图模式的空闲随机动作：默认动作之上隔一段时间随机播一轮其他动作。</summary>
+    private readonly DispatcherTimer _spriteIdleTimer = new();
+    private string? _spriteBonusAction;
     private readonly Random _random = new();
     private bool _restWithDots;
     private bool _started;
@@ -168,6 +175,7 @@ public sealed class AssistantMascot : ContentControl
         ApplyMode();
 
         _idleTimer.Tick += (_, _) => PlayRandomIdle();
+        _spriteIdleTimer.Tick += OnSpriteIdleTick;
         _holdTimer.Tick += (_, _) =>
         {
             _holdTimer.Stop();
@@ -220,11 +228,15 @@ public sealed class AssistantMascot : ContentControl
         if (_mode == AssistantMode.Sprite && IsLoaded) SetAssistantAction(_currentAction, force: true);
     }
 
-    /// <summary>切换动作：read（检索）/ think（推理）/ look（空闲）/ sleep（休眠）。</summary>
+    /// <summary>
+    /// 切换动作：read（检索）/ think（推理）/ look（空闲）/ sleep（休眠）/ question（疑问）。
+    /// 宿主的业务动作优先：切换时取消空闲随机动作的恢复计划，避免覆盖宿主刚指定的状态。
+    /// </summary>
     public void SetAssistantAction(string action, bool force = false)
     {
         var normalized = string.IsNullOrWhiteSpace(action) ? "look" : action.Trim().ToLowerInvariant();
         if (!force && normalized == _currentAction && _spriteFrames.Length > 0) return;
+        if (normalized != _spriteBonusAction) _spriteBonusAction = null;
         _currentAction = normalized;
         if (_mode == AssistantMode.Sprite) LoadSpriteFrames(normalized);
     }
@@ -357,15 +369,25 @@ public sealed class AssistantMascot : ContentControl
             return;
         }
 
+        // 帧尺寸按图集实际尺寸自适应：V1 是 256×256 方帧，V2 是 640×512 的 5:4 帧（横向留白给阴影）。
+        // 非 6 列整除的图集按损坏处理，降级静态图。
+        if (bitmap.PixelWidth == 0 || bitmap.PixelWidth % SpriteColumns != 0 || bitmap.PixelHeight % SpriteColumns != 0)
+        {
+            FallbackToStatic();
+            return;
+        }
+        var frameWidth = bitmap.PixelWidth / SpriteColumns;
+        var frameHeight = bitmap.PixelHeight / SpriteColumns;
+
         try
         {
             var frames = new CroppedBitmap[SpriteFrameCount];
             for (var i = 0; i < SpriteFrameCount; i++)
             {
                 var rect = new Int32Rect(
-                    (i % SpriteColumns) * SpriteFrameSize,
-                    (i / SpriteColumns) * SpriteFrameSize,
-                    SpriteFrameSize, SpriteFrameSize);
+                    (i % SpriteColumns) * frameWidth,
+                    (i / SpriteColumns) * frameHeight,
+                    frameWidth, frameHeight);
                 var frame = new CroppedBitmap(bitmap, rect);
                 frame.Freeze();
                 frames[i] = frame;
@@ -377,7 +399,7 @@ public sealed class AssistantMascot : ContentControl
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
         {
-            // 精灵图尺寸不符合 6×6×256 时降级为静态图，不让助手消失
+            // 精灵图尺寸不符合 6×6 时降级为静态图，不让助手消失
             FallbackToStatic();
         }
     }
@@ -409,6 +431,7 @@ public sealed class AssistantMascot : ContentControl
         if (_spriteRenderingHooked) return;
         CompositionTarget.Rendering += OnSpriteRendering;
         _spriteRenderingHooked = true;
+        ScheduleSpriteIdle();
     }
 
     private void UnhookSpriteRendering()
@@ -416,6 +439,57 @@ public sealed class AssistantMascot : ContentControl
         if (!_spriteRenderingHooked) return;
         CompositionTarget.Rendering -= OnSpriteRendering;
         _spriteRenderingHooked = false;
+        _spriteIdleTimer.Stop();
+        _spriteBonusAction = null;
+    }
+
+    /// <summary>排下一次空闲随机动作：18–38 秒后触发（与 simple 模式的 idle 节奏一致量级）。</summary>
+    private void ScheduleSpriteIdle()
+    {
+        _spriteIdleTimer.Stop();
+        _spriteIdleTimer.Interval = TimeSpan.FromMilliseconds(_random.Next(18000, 38000));
+        _spriteIdleTimer.Start();
+    }
+
+    /// <summary>
+    /// 空闲随机动作：默认动作（look）之上，隔一段时间随机播放一个其他动作一轮（约 3 秒），播完回默认。
+    /// 业务动作（宿主指定的 read/think/sleep）播放期间不打扰；随机播放期间宿主切换动作则以宿主为准。
+    /// </summary>
+    private void OnSpriteIdleTick(object? sender, EventArgs e)
+    {
+        _spriteIdleTimer.Stop();
+
+        if (_mode != AssistantMode.Sprite || !IsVisible
+            || Window.GetWindow(this)?.WindowState == WindowState.Minimized)
+        {
+            ScheduleSpriteIdle();
+            return;
+        }
+
+        if (_spriteBonusAction is not null)
+        {
+            // 一轮播完：回默认动作；期间宿主若已切走则不强夺
+            var bonus = _spriteBonusAction;
+            _spriteBonusAction = null;
+            if (_currentAction == bonus) SetAssistantAction("look");
+            ScheduleSpriteIdle();
+            return;
+        }
+
+        // 只在默认空闲动作上做随机彩蛋；宿主的业务动作（read/think/sleep/question）不打扰
+        if (_currentAction != "look")
+        {
+            ScheduleSpriteIdle();
+            return;
+        }
+
+        // 缺席的动作（未配置 branding 覆盖且内置缺失）也能播（回落静态），但优先完整动作
+        var candidates = new List<string> { "read", "think", "question" };
+        var pick = candidates[_random.Next(candidates.Count)];
+        _spriteBonusAction = pick;
+        LoadSpriteFrames(pick);
+        _spriteIdleTimer.Interval = SpriteLoopDuration + TimeSpan.FromMilliseconds(150);
+        _spriteIdleTimer.Start();
     }
 
     private void OnSpriteRendering(object? sender, EventArgs e)

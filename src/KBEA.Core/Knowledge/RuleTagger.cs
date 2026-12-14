@@ -27,7 +27,9 @@ public static class RuleTagger
         [".zip"] = "archive", [".7z"] = "archive", [".rar"] = "archive",
         [".cs"] = "code", [".ts"] = "code", [".js"] = "code", [".py"] = "code",
         [".java"] = "code", [".c"] = "code", [".cpp"] = "code", [".h"] = "code",
-        [".sql"] = "code", [".sh"] = "code", [".ps1"] = "code"
+        [".sql"] = "code", [".sh"] = "code", [".ps1"] = "code",
+        [".db"] = "database", [".sqlite"] = "database", [".sqlite3"] = "database",
+        [".mdb"] = "database", [".accdb"] = "database"
     };
 
     /// <summary>归一化扩展名 → 格式标识；未知扩展名回退为 "other"。</summary>

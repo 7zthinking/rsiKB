@@ -30,17 +30,18 @@ success: ""
 warning: ""
 
 # ---- 小助手形象：两种模式 ----
-# sprite（默认）= 四套动作精灵图动画；simple = 原「身体贴图 + 内置眼睛层」简单替换模式
+# sprite（默认）= 五套动作精灵图动画；simple = 原「身体贴图 + 内置眼睛层」简单替换模式
 assistant-mode: sprite
 
-# sprite 模式：四套动作 + 静态降级图（相对 branding 目录；留空用程序内置素材）
-# 规格：6 列 × 6 行 = 36 帧，单帧 256×256，12fps，一轮 3 秒
+# sprite 模式：五套动作 + 静态降级图（相对 branding 目录；留空用程序内置素材）
+# 规格：6 列 × 6 行 = 36 帧，12fps，一轮 3 秒；单帧 256×256 方帧或 640×512 的 5:4 帧均支持
 # 动作：read=认真查看（检索/生成）、think=翻书思考（推理/索引）、
-#       look=左右看看（空闲等待）、sleep=睡觉（长时间无操作）
+#       look=左右看看（空闲等待）、sleep=睡觉（长时间无操作）、question=眨眼疑问（无结果/需要澄清）
 assistant-sprite-read: ""
 assistant-sprite-think: ""
 assistant-sprite-look: ""
 assistant-sprite-sleep: ""
+assistant-sprite-question: ""
 assistant-sprite-static: ""
 
 # simple 模式：身体贴图（透明 PNG，替换内置矢量形象）+ 内置眼睛层定制

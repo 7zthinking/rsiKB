@@ -40,11 +40,11 @@ public sealed class BrandingOptions
 
     // ---- 小助手形象：sprite（精灵图动画，默认）/ simple（贴图 + 内置眼睛层）----
 
-    /// <summary>助手模式：sprite = 四套动作精灵图动画；simple = 身体贴图 + 内置眼睛层（原模式）。
+    /// <summary>助手模式：sprite = 五套动作精灵图动画；simple = 身体贴图 + 内置眼睛层（原模式）。
     /// 大小写不敏感，其他值一律按 sprite 处理。</summary>
     public string AssistantMode { get; set; } = "sprite";
 
-    /// <summary>「认真查看」精灵图文件名（相对 branding 目录，6×6 共 36 帧、单帧 256×256）。留空用内置资源。</summary>
+    /// <summary>「认真查看」精灵图文件名（相对 branding 目录，6×6 共 36 帧；单帧 256×256 方帧或 640×512 的 5:4 帧均支持）。留空用内置资源。</summary>
     public string AssistantSpriteRead { get; set; } = string.Empty;
 
     /// <summary>「翻书思考」精灵图文件名。留空用内置资源。</summary>
@@ -55,6 +55,9 @@ public sealed class BrandingOptions
 
     /// <summary>「睡觉」（长时间无操作）精灵图文件名。留空用内置资源。</summary>
     public string AssistantSpriteSleep { get; set; } = string.Empty;
+
+    /// <summary>「眨眼疑问」（无结果 / 需要澄清）精灵图文件名。留空用内置资源。</summary>
+    public string AssistantSpriteQuestion { get; set; } = string.Empty;
 
     /// <summary>精灵图加载失败时显示的静态透明 PNG 文件名。留空用内置静态图。</summary>
     public string AssistantSpriteStatic { get; set; } = string.Empty;

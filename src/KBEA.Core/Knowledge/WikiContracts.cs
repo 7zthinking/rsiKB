@@ -1,3 +1,4 @@
+using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 
 namespace KBEA.Core.Knowledge;
@@ -49,6 +50,36 @@ public static class WikiOperationsProvider
 
     /// <summary>清空注册（仅供测试隔离用：进程内单实现，测试之间需要互不污染）。</summary>
     public static void Reset() => Instance = null;
+}
+
+/// <summary>
+/// 知识WIKI 语义摘要配置（设置 → 知识WIKI；App 加载/保存配置、Worker 启动时灌入）。
+/// 插件经 <see cref="WikiSemanticOptionsProvider"/> 读取，避免插件直接依赖 AppConfiguration。
+/// </summary>
+public sealed record WikiSemanticOptions(IReadOnlyList<string> ExcludedFormats, string PromptTemplate)
+{
+    /// <summary>该格式是否不做 LLM 语义摘要（只落「格式 + 扩展名」的机械描述）。</summary>
+    public bool IsFormatExcluded(string format) =>
+        !string.IsNullOrWhiteSpace(format) && ExcludedFormats.Contains(format, StringComparer.OrdinalIgnoreCase);
+}
+
+/// <summary>WikiSemanticOptions 的进程内注入点（仿 <see cref="WikiOperationsProvider"/> 模式）。</summary>
+public static class WikiSemanticOptionsProvider
+{
+    private static WikiSemanticOptions? _current;
+
+    /// <summary>当前配置；未灌入时给空配置（无排除格式 + 内置默认提示词）。</summary>
+    public static WikiSemanticOptions Current => _current ??= new WikiSemanticOptions([], string.Empty);
+
+    public static void Update(AppConfiguration? configuration) =>
+        _current = configuration is null
+            ? null
+            : new WikiSemanticOptions(
+                [.. configuration.WikiSemanticExcludedFormats],
+                configuration.WikiSemanticPromptTemplate);
+
+    /// <summary>清空（仅供测试隔离用）。</summary>
+    public static void Reset() => _current = null;
 }
 
 /// <summary>整理结果统计（原 KnowledgeIngestService.IngestReport，P3 随契约提升为 Core 类型）。</summary>

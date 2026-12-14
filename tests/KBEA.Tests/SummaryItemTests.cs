@@ -1,4 +1,5 @@
 using KBEA.Core.Knowledge;
+using KBEA.Core.Models;
 
 namespace KBEA.Tests;
 
@@ -152,5 +153,77 @@ public sealed class SummaryItemTests
         {
             Directory.Delete(outside, recursive: true);
         }
+    }
+
+    // ---------- 排除格式与提示词模板（设置 → 知识WIKI） ----------
+
+    private sealed class OptionsScope : IDisposable
+    {
+        public OptionsScope(string[] excluded, string template)
+        {
+            WikiSemanticOptionsProvider.Update(new AppConfiguration
+            {
+                WikiSemanticExcludedFormats = [.. excluded],
+                WikiSemanticPromptTemplate = template
+            });
+        }
+        public void Dispose() => WikiSemanticOptionsProvider.Reset();
+    }
+
+    [Fact]
+    public void RefreshItemSummary_排除格式不调模型_落机械描述()
+    {
+        using var temp = new TestDirectory();
+        Directory.CreateDirectory(Path.Combine(temp.Path, "docs"));
+        File.WriteAllText(Path.Combine(temp.Path, "docs", "a.py"), "print('hi')");
+        var store = new CatalogStore(Path.Combine(temp.Path, ".7z"), temp.Path);
+        store.Save(new CatalogEntry { Id = "sha256:CODE", Paths = ["docs\\a.py"], Format = "code" });
+
+        using var _ = new OptionsScope(["code", "database"], string.Empty);
+        var result = _wiki.RefreshItemSummary(temp.Path, Path.Combine(temp.Path, "docs", "a.py"));
+        Assert.True(result.Success, result.Error);
+        Assert.Equal("程序/脚本源代码文件（.py）", result.Summary);
+        Assert.Equal("mechanical", result.Source);
+
+        var entry = Assert.Single(store.LoadAll());
+        Assert.Equal("程序/脚本源代码文件（.py）", entry.Properties["kb_summary"]);
+        Assert.Equal("mechanical", entry.Properties["summary_source"]);
+    }
+
+    [Fact]
+    public void Ingest_专题层对排除格式落机械描述_不调模型()
+    {
+        using var temp = new TestDirectory();
+        var root = temp.SubDirectory("space");
+        File.WriteAllText(Path.Combine(root, "a.py"), "print('hi')");
+        File.WriteAllText(Path.Combine(root, "data.db"), "sqlite magic");
+
+        using var _ = new OptionsScope(["code", "database"], string.Empty);
+        var service = new KnowledgeIngestService();
+        service.IngestLayer(root, MetadataJobKind.Basic);
+        service.IngestLayer(root, MetadataJobKind.Semantic);
+
+        var store = new CatalogStore(Path.Combine(root, ".7z"), root);
+        var byPath = store.LoadAll().ToDictionary(e => e.PrimaryPath, e => e);
+        var py = byPath.Values.Single(e => e.PrimaryPath.EndsWith("a.py"));
+        Assert.Equal("程序/脚本源代码文件（.py）", py.Properties["kb_summary"]);
+        Assert.Equal("mechanical", py.Properties["summary_source"]);
+        var db = byPath.Values.Single(e => e.PrimaryPath.EndsWith("data.db"));
+        Assert.Equal("数据库数据文件（.db）", db.Properties["kb_summary"]);
+        Assert.Equal("database", db.Format);
+    }
+
+    [Fact]
+    public void BuildSummaryPrompt_自定义模板占位符替换()
+    {
+        using var _ = new OptionsScope([], "【{filename}】在{context}中的{input}→一句话");
+        var entry = new CatalogEntry { Id = "sha256:T", Paths = ["docs/报告.md"], Format = "markdown" };
+        var prompt = KnowledgeIngestService.BuildSummaryPrompt(entry, "正文开头", weak: true);
+        Assert.Contains("【报告.md】", prompt);
+        Assert.Contains("正文开头", prompt);
+        Assert.Contains("所在目录", prompt);
+        Assert.DoesNotContain("{filename}", prompt);
+        Assert.DoesNotContain("{context}", prompt);
+        Assert.DoesNotContain("{input}", prompt);
     }
 }

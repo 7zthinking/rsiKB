@@ -64,6 +64,7 @@ public partial class SettingsWindow : Window
         var dc = (AppConfiguration)DataContext;
         _panels["profile"] = new Settings.ProfilePanel(dc);
         _panels["kbaccess"] = new Settings.KnowledgeAccessPanel(dc);
+        _panels["wiki"] = new Settings.WikiPanel(dc);
         _panels["git"] = new Settings.GitPanel(dc);
         _panels["appearance"] = new Settings.AppearancePanel(dc);
         _panels["model"] = new Settings.ModelPanel(dc, LlmEndpoints, llmFeatures);
@@ -133,8 +134,12 @@ public partial class SettingsWindow : Window
         _configuration.McpEnabled = edited.McpEnabled;
         _configuration.McpPort = edited.McpPort;
         _configuration.McpToken = edited.McpToken;
+        _configuration.WikiSemanticExcludedFormats = edited.WikiSemanticExcludedFormats;
+        _configuration.WikiSemanticPromptTemplate = edited.WikiSemanticPromptTemplate;
         // LLM 配置即时更新进程内快照（按功能解析；Worker 进程重启后生效）
         KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(_configuration);
+        // 知识WIKI 语义摘要配置即时更新（排除格式 + 提示词模板；单条更新进程内直调，保存即生效）
+        KBEA.Core.Knowledge.WikiSemanticOptionsProvider.Update(_configuration);
         // P5：插件启用状态写回各自 plugin.json（失败只提示，不阻断其他设置保存）
         var pluginErrors = SavePluginEnableStates();
         // P4：先回调插件保存（插件自行持久化），再关闭窗口

@@ -51,6 +51,7 @@ public static class BrandingLoader
             "think" => options.AssistantSpriteThink,
             "look" => options.AssistantSpriteLook,
             "sleep" => options.AssistantSpriteSleep,
+            "question" => options.AssistantSpriteQuestion,
             "static" => options.AssistantSpriteStatic,
             _ => string.Empty
         };

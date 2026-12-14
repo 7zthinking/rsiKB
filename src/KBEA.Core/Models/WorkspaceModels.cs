@@ -53,6 +53,13 @@ public sealed class AppConfiguration
     /// <summary>被用户静音的推送源 id（插件声明的 <see cref="KBEA.Core.Plugins.AssistantNotification.Id"/>）。</summary>
     public List<string> AssistantMutedSources { get; set; } = [];
 
+    // ---- 知识WIKI（知识WIKI 设置页） ----
+    /// <summary>不做 LLM 语义摘要的文件格式（format 标识，如 code/database）；这些条目只落「格式 + 扩展名」的机械描述。</summary>
+    public List<string> WikiSemanticExcludedFormats { get; set; } = ["code", "database"];
+
+    /// <summary>语义摘要提示词模板；空 = 内置默认。可用占位符：{context} 背景信息、{filename} 文件名、{input} 正文输入。</summary>
+    public string WikiSemanticPromptTemplate { get; set; } = string.Empty;
+
     // ---- MCP 只读服务（AI 接入；改动重启后生效） ----
     /// <summary>是否启用内嵌 MCP 服务端（127.0.0.1 只读，供 Claude/Cursor 等接入）。</summary>
     public bool McpEnabled { get; set; } = true;

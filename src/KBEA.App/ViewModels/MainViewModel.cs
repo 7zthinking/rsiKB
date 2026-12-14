@@ -76,6 +76,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _configuration = store.Load();
         // LLM 配置进程内快照（按功能解析：功能指定 → 默认模型；设置保存时刷新）
         KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(_configuration);
+        // 知识WIKI 语义摘要配置（排除格式 + 提示词模板）：单条更新在 App 进程内直调插件，需要即时可用
+        KBEA.Core.Knowledge.WikiSemanticOptionsProvider.Update(_configuration);
         KBEA.Core.Models.LlmClient.Log = message => DiagLog.Write(message);
         // MCP 只读服务承载在 Worker 后台进程（GUI 关闭后仍可用）——本进程不再启动；
         // 状态在 设置 → 服务与进程 查看。确保 Worker 拉起（已运行则复用）。
@@ -486,7 +488,11 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         GlobalStatus = count == 0
             ? "助手检索未找到匹配文件。"
             : $"助手检索命中 {count} 项。";
+        if (count == 0) AssistantSearchNoResult?.Invoke();
     }
+
+    /// <summary>助手检索无结果（MainWindow 据此让小助手播放「疑问」表情：无结果、需要澄清）。</summary>
+    public event Action? AssistantSearchNoResult;
 
     /// <summary>取（或首次创建）复用型助手搜索标签及其独立 SearchSession。</summary>
     private (MountTabViewModel Tab, KnowledgeSearchViewModel Session) EnsureAssistantSearchTab()

@@ -432,6 +432,18 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         // 幂等：内容未变且上一轮已生成过摘要，直接沿用
         if (entry.Properties.ContainsKey("kb_summary")) return entry;
 
+        // 语义排除格式（设置 → 知识WIKI 可配置）：数据库数据文件、程序/脚本源码这类内容
+        // 很难有一两句统一语义，小模型只会瞎猜 → 直接落「格式 + 扩展名」的机械描述，不调模型。
+        // 单条「更新」对排除格式同样生效（RefreshItemSummary 走同一份排除清单）。
+        if (WikiSemanticOptionsProvider.Current.IsFormatExcluded(entry.Format))
+        {
+            var extensionLabel = Path.GetExtension(entry.PrimaryPath);
+            entry.Properties["kb_summary"] = $"{DescribeFormat(entry.Format)}（{extensionLabel}）";
+            entry.Properties["summary_source"] = "mechanical";
+            entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
+            return entry;
+        }
+
         var preview = ContentPreviewExtractor.Extract(filePath);
         if (preview is not null)
         {
@@ -582,6 +594,17 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     /// </remarks>
     internal static string BuildSummaryPrompt(CatalogEntry entry, string input, bool weak = false)
     {
+        // 自定义模板（设置 → 知识WIKI 可编辑）：占位符 {context} 背景信息、{filename} 文件名、{input} 正文输入。
+        // 模板一旦配置，强/弱信号模式共用（用户对输出形态负全责）；留空走内置默认。
+        var template = WikiSemanticOptionsProvider.Current.PromptTemplate;
+        if (!string.IsNullOrWhiteSpace(template))
+        {
+            return template
+                .Replace("{context}", BuildContextBlock(entry))
+                .Replace("{filename}", Path.GetFileName(entry.PrimaryPath))
+                .Replace("{input}", input ?? string.Empty);
+        }
+
         var context = BuildContextBlock(entry);
         var rules = weak
             ? """
@@ -642,7 +665,8 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         "text" => "纯文本",
         "json" or "xml" or "yaml" => "结构化数据文件",
         "html" => "网页",
-        "code" => "源代码文件",
+        "code" => "程序/脚本源代码文件",
+        "database" => "数据库数据文件",
         "archive" => "压缩包",
         "image" => "图片",
         "video" => "视频",

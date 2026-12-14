@@ -130,6 +130,8 @@ internal static class Program
             var configuration = store.Load();
             // 专题层（LLM 语义摘要）设置：按功能解析（功能指定 → 默认模型）
             KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(configuration);
+            // 知识WIKI 语义摘要配置：批量整理跑在 Worker，插件从这里读排除格式与提示词模板
+            KBEA.Core.Knowledge.WikiSemanticOptionsProvider.Update(configuration);
             return configuration.Spaces
                 .Where(s => !string.IsNullOrWhiteSpace(s.Path))
                 // 远程空间的 .7z/计划在本机镜像目录；Worker 的定时元数据任务同样落在镜像上

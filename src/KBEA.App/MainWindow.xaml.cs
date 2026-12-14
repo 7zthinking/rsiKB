@@ -53,12 +53,27 @@ public partial class MainWindow : Window
             if (args.PropertyName == nameof(AssistantViewModel.IsBusy))
                 _assistantMascot?.SetAssistantAction(ViewModel.Assistant.IsBusy ? "think" : "read");
         };
+        // 助手检索无结果 → 「眨眼疑问」一轮（约 3 秒），播完回当前场景的默认动作
+        ViewModel.AssistantSearchNoResult += () =>
+        {
+            _assistantMascot?.SetAssistantAction("question");
+            _questionRestoreTimer.Stop();
+            _questionRestoreTimer.Interval = TimeSpan.FromMilliseconds(3300);
+            _questionRestoreTimer.Start();
+        };
         // 长时间无操作（且气泡收起）→ sleep；任何输入恢复 look
         _assistantSleepTimer.Tick += (_, _) =>
         {
             if (!ViewModel.Assistant.IsOpen) _assistantMascot?.SetAssistantAction("sleep");
         };
         _assistantSleepTimer.Start();
+
+        // 疑问表情播完一轮后的恢复：气泡展开 → read（检索完成态），收起 → look
+        _questionRestoreTimer.Tick += (_, _) =>
+        {
+            _questionRestoreTimer.Stop();
+            _assistantMascot?.SetAssistantAction(ViewModel.Assistant.IsOpen ? "read" : "look");
+        };
         PreviewMouseDown += (_, _) => ResetAssistantIdle();
         PreviewKeyDown += (_, _) => ResetAssistantIdle();
         // 气泡顶部把手：Thumb 会把鼠标事件标记为已处理，双击恢复默认尺寸同样要 handledEventsToo
@@ -966,6 +981,8 @@ public partial class MainWindow : Window
     private bool _assistantOpenAtDown;
     private Controls.AssistantMascot? _assistantMascot;
     private readonly DispatcherTimer _assistantSleepTimer = new() { Interval = TimeSpan.FromMinutes(5) };
+    /// <summary>「眨眼疑问」表情播完一轮后的恢复定时器。</summary>
+    private readonly DispatcherTimer _questionRestoreTimer = new();
     // 气泡尺寸：默认高度 = 窗口 1/3；用户拖过把手后按用户尺寸保留（本次会话内）
     private double _assistantPopupWidth = 360;
     private double _assistantPopupHeight;
@@ -1040,7 +1057,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 小助手 branding 两种模式：sprite（默认）= 精灵图动画，branding 目录里的 4 套精灵图可覆盖内置资源；
+    /// 小助手 branding 两种模式：sprite（默认）= 精灵图动画，branding 目录里的 5 套精灵图可覆盖内置资源；
     /// simple = 身体贴图（透明 PNG 替换矢量形象）+ 内置眼睛层（动画开关 / 位置 / 间距 / 颜色）。
     /// 任何一步失败都静默回落内置形象，与 logo 的容错策略一致。
     /// </summary>
@@ -1054,7 +1071,7 @@ public partial class MainWindow : Window
         if (spriteMode)
         {
             var sheets = new Dictionary<string, ImageSource>();
-            foreach (var action in new[] { "read", "think", "look", "sleep" })
+            foreach (var action in new[] { "read", "think", "look", "sleep", "question" })
             {
                 var path = BrandingLoader.FindAssistantSpritePath(BrandingLoader.BrandingDirectory, branding, action);
                 if (path is null) continue;

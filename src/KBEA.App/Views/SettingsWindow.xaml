@@ -23,6 +23,7 @@
                          Background="Transparent" BorderThickness="0" Margin="6,0">
                     <ListBoxItem Content="个人信息" Tag="profile" />
                     <ListBoxItem Content="知识访问" Tag="kbaccess" />
+                    <ListBoxItem Content="知识WIKI" Tag="wiki" />
                     <ListBoxItem Content="模型配置" Tag="model" />
                     <ListBoxItem Content="智能助手" Tag="assistant" />
                     <ListBoxItem Content="外观与行为" Tag="appearance" />
