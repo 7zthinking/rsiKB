@@ -22,6 +22,26 @@ namespace KBEA.App.ViewModels;
 /// </summary>
 internal sealed class TeamShareController(IShellContext shell, IDialogService dialogs, TeamShareClient team, FileBrowserService files, bool ownsTeam)
 {
+    /// <summary>
+    /// 侧栏共享行的稳定选中标识（TeamId|OwnerMachineCode|SpaceId）。
+    /// 团队树会被 mDNS/watcher 每几秒 Clear+重建，节点对象随即失效；用稳定标识而非对象引用记住选中项，
+    /// 重建后按此恢复 IsSelected，避免用户高亮几秒后自己消失。
+    /// </summary>
+    private string? _selectedShareKey;
+
+    internal static string ShareKey(SharedEntry entry) =>
+        $"{entry.TeamId}|{entry.OwnerMachineCode}|{entry.SpaceId:N}";
+
+    /// <summary>按稳定标识构造共享行：重建团队树时用它恢复选中态，避免高亮被后台刷新清掉。</summary>
+    internal static SharedSpaceItem BuildShareItem(SharedEntry entry, bool fromMyTeam, string? selectedKey) =>
+        new(entry) { FromMyTeam = fromMyTeam, IsSelected = ShareKey(entry) == selectedKey };
+
+    /// <summary>
+    /// 是否按本地空间打开。判据只能是「空间归属」IsMine——
+    /// FromMyTeam（团队创建者）与空间归属无关：我创建的团队里别人共享的空间同样不在本机。
+    /// </summary>
+    internal static bool ShouldOpenLocalSpace(SharedEntry entry, bool fromMyTeam) => entry.IsMine;
+
     /// <summary>启动团队共享 UI 门面（listen-only mDNS 监听 + teams 目录 watcher；运行时在 Worker 进程）。</summary>
     public void Start()
     {
@@ -119,18 +139,23 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
                     IsSyncing = !isMe && syncing && !peerSynced,
                     IsPending = memberPending,
                     SyncSummary = DescribePeerManifest(teamDefinition.Definition.TeamId, member.MachineCode, isMe),
-                    Shares = shares.Select(s => new SharedSpaceItem(new SharedEntry
+                    Shares = shares.Select(s =>
                     {
-                        TeamId = teamDefinition.Definition.TeamId,
-                        TeamName = teamDefinition.Definition.Name,
-                        OwnerMachineCode = member.MachineCode,
-                        OwnerNickname = member.Nickname,
-                        SpaceId = s.SpaceId,
-                        SpaceName = s.SpaceName,
-                        Level = s.Level,
-                        Online = online,
-                        IsMine = isMe
-                    }) { FromMyTeam = isMyTeam }).ToList()
+                        var entry = new SharedEntry
+                        {
+                            TeamId = teamDefinition.Definition.TeamId,
+                            TeamName = teamDefinition.Definition.Name,
+                            OwnerMachineCode = member.MachineCode,
+                            OwnerNickname = member.Nickname,
+                            SpaceId = s.SpaceId,
+                            SpaceName = s.SpaceName,
+                            Level = s.Level,
+                            Online = online,
+                            IsMine = isMe
+                        };
+                        // 按稳定标识恢复选中态：整树重建后旧节点引用失效，只有标识能跨刷新存活
+                        return BuildShareItem(entry, isMyTeam, _selectedShareKey);
+                    }).ToList()
                 });
             }
             var node = new TeamShareTeamNode
@@ -199,7 +224,7 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
             // 本机自己共享的空间（无论团队是我创建的还是我加入的）都直接打开本地空间：
             // 本机不在 peers 列表里，走 WebDAV 会因 GetPeer(自己)=null 而打不开。
             // 判据用 Entry.IsMine（空间归属），不是 FromMyTeam（团队创建者）。
-            if (item.Entry.IsMine || item.FromMyTeam)
+            if (ShouldOpenLocalSpace(item.Entry, item.FromMyTeam))
             {
                 var space = shell.Configuration.Spaces.FirstOrDefault(s => s.Id == item.Entry.SpaceId);
                 if (space is null)
@@ -357,9 +382,10 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         finally { shell.IsBusy = false; }
     }
 
-    /// <summary>侧栏共享行单选：点击行高亮，其余行取消。</summary>
+    /// <summary>侧栏共享行单选：点击行高亮，其余行取消；并记住稳定标识供整树重建后恢复。</summary>
     private void SetShareSelection(SharedSpaceItem selected)
     {
+        _selectedShareKey = ShareKey(selected.Entry);
         foreach (var teamNode in shell.MyTeamTree)
             foreach (var member in teamNode.Members)
                 foreach (var share in member.Shares)
