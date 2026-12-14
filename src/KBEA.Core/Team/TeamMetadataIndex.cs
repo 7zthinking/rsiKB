@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using KBEA.Core.Knowledge;
 using KBEA.Core.Tags;
 using Microsoft.Data.Sqlite;
 
@@ -89,16 +90,107 @@ public sealed class TeamMetadataIndex
             log?.Invoke($"[索引] {machineCode} 空间 {spaceKey} 重建 {rebuilt} 条" + (vocabUpsert ? "（含词表）" : string.Empty));
         }
 
-        // 对端已删除的空间 / 成员被移出团队：清掉索引里不再存在的文件
-        var current = allMeta.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var stale in imported.Keys.Where(path => !current.Contains(path)).ToList())
-        {
-            using var transaction = connection.BeginTransaction();
-            RemoveFile(connection, transaction, machineCode, stale);
-            transaction.Commit();
+            // 对端已删除的空间 / 成员被移出团队：清掉索引里不再存在的文件
+            var current = allMeta.Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var stale in imported.Keys.Where(path => !current.Contains(path)).ToList())
+            {
+                using var transaction = connection.BeginTransaction();
+                RemoveFile(connection, transaction, machineCode, stale);
+                transaction.Commit();
+            }
+
+            // 对端取消共享的空间：manifest 里可能还留着最后一次导出的 metadata 文件，
+            // 光靠「文件是否还在」收敛不掉，必须拿对端当前共享声明对账清理。
+            var declared = ReadDeclaredSpaces(syncDir);
+            if (declared is not null)
+            {
+                var pruned = PruneStaleSpaces(connection, machineCode, declared);
+                if (pruned > 0) log?.Invoke($"[索引] {machineCode} 清理 {pruned} 个已不再共享的空间");
+            }
+            return count;
         }
-        return count;
-    }
+
+        /// <summary>
+        /// 读对端 sync 子目录里的 spaces.jsonl（当前共享声明）。
+        /// 文件不存在（老版本对端还没写过）返回 null —— 此时不做对账清理，避免误删。
+        /// </summary>
+        private static HashSet<Guid>? ReadDeclaredSpaces(string syncDir)
+        {
+            var path = Path.Combine(syncDir, "spaces.jsonl");
+            if (!File.Exists(path)) return null;
+            var result = new HashSet<Guid>();
+            try
+            {
+                foreach (var line in File.ReadLines(path))
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    try
+                    {
+                        var share = JsonSerializer.Deserialize<SpaceShareDeclaration>(line, JsonOptions);
+                        if (share is not null) result.Add(share.SpaceId);
+                    }
+                    catch (JsonException) { /* 坏行跳过 */ }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+            return result;
+        }
+
+        /// <summary>
+        /// 按对端当前共享声明清理本地索引：不在声明里的空间，连同目录条目、词表与导入记录一并删除。
+        /// 返回清理掉的空间数。
+        /// </summary>
+        public int PruneStaleSpaces(string teamId, string machineCode, IReadOnlyCollection<Guid> declaredSpaceIds)
+        {
+            using var connection = Open(teamId);
+            return PruneStaleSpaces(connection, machineCode, declaredSpaceIds);
+        }
+
+        private static int PruneStaleSpaces(SqliteConnection connection, string machineCode,
+            IReadOnlyCollection<Guid> declaredSpaceIds)
+        {
+            var declared = declaredSpaceIds.Select(id => id.ToString("N"))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var table in new[] { "peer_files", "peer_dirs", "imported_vocabs" })
+            {
+                using var query = connection.CreateCommand();
+                query.CommandText = $"SELECT DISTINCT space_id FROM {table} WHERE member_code = $m";
+                query.Parameters.AddWithValue("$m", machineCode);
+                using var reader = query.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (!reader.IsDBNull(0)) known.Add(reader.GetString(0));
+                }
+            }
+
+            var stale = known.Where(id => !declared.Contains(id)).ToList();
+            if (stale.Count == 0) return 0;
+
+            using var transaction = connection.BeginTransaction();
+            foreach (var spaceId in stale)
+            {
+                foreach (var table in new[] { "peer_files", "peer_dirs", "imported_vocabs" })
+                {
+                    using var delete = connection.CreateCommand();
+                    delete.Transaction = transaction;
+                    delete.CommandText = $"DELETE FROM {table} WHERE member_code = $m AND space_id = $s";
+                    delete.Parameters.AddWithValue("$m", machineCode);
+                    delete.Parameters.AddWithValue("$s", spaceId);
+                    delete.ExecuteNonQuery();
+                }
+                // 导入记录按「文件名第一个点号前」定位空间；<spaceId>.dirs.ndjson 这类多段扩展名也要清
+                using var imported = connection.CreateCommand();
+                imported.Transaction = transaction;
+                imported.CommandText = "DELETE FROM imported_files WHERE member_code = $m AND relative LIKE $prefix";
+                imported.Parameters.AddWithValue("$m", machineCode);
+                imported.Parameters.AddWithValue("$prefix", $"metadata/{spaceId}.%");
+                imported.ExecuteNonQuery();
+            }
+            transaction.Commit();
+            return stale.Count;
+        }
 
     /// <summary>
     /// 重建一个空间的 peer_files：读 ndjson（catalog tags/desc/facts）+ tags.json（path-tags tags/color），
@@ -111,27 +203,25 @@ public sealed class TeamMetadataIndex
         ManifestEntry? ndjsonFile = null;
         ManifestEntry? tagsFile = null;
         ManifestEntry? vocabFile = null;
+        ManifestEntry? dirsFile = null;
         foreach (var f in files)
         {
-            if (f.Path.EndsWith(".ndjson", StringComparison.OrdinalIgnoreCase)) ndjsonFile = f;
+            // .dirs.ndjson 必须先判：它同样以 .ndjson 结尾，顺序反了会被当成文件元数据
+            if (f.Path.EndsWith(".dirs.ndjson", StringComparison.OrdinalIgnoreCase)) dirsFile = f;
+            else if (f.Path.EndsWith(".ndjson", StringComparison.OrdinalIgnoreCase)) ndjsonFile = f;
             else if (f.Path.EndsWith(".tags.json", StringComparison.OrdinalIgnoreCase)) tagsFile = f;
             else if (f.Path.EndsWith(".vocab.json", StringComparison.OrdinalIgnoreCase)) vocabFile = f;
         }
 
-        // 空 ndjson（文件缺失）直接清空间，不算重建条目
-        if (ndjsonFile is null)
+        // 空 ndjson（文件缺失）直接清空间，不算重建条目；目录条目仍按 dirs.ndjson 现状重建
+        var ndjsonPath = ndjsonFile is null
+            ? null
+            : Path.Combine(syncDir, ndjsonFile.Path.Replace('/', Path.DirectorySeparatorChar));
+        if (ndjsonPath is null || !File.Exists(ndjsonPath))
         {
             using var t = connection.BeginTransaction();
             DeleteSpace(connection, t, machineCode, spaceId);
-            t.Commit();
-            return 0;
-        }
-
-        var ndjsonPath = Path.Combine(syncDir, ndjsonFile.Path.Replace('/', Path.DirectorySeparatorChar));
-        if (!File.Exists(ndjsonPath))
-        {
-            using var t = connection.BeginTransaction();
-            DeleteSpace(connection, t, machineCode, spaceId);
+            RebuildDirectories(connection, t, machineCode, spaceId, syncDir, dirsFile);
             t.Commit();
             return 0;
         }
@@ -166,6 +256,7 @@ public sealed class TeamMetadataIndex
         using var transaction = connection.BeginTransaction();
         DeleteSpace(connection, transaction, machineCode, spaceId);
         InsertEntries(connection, transaction, machineCode, spaceId, entries);
+        RebuildDirectories(connection, transaction, machineCode, spaceId, syncDir, dirsFile);
         transaction.Commit();
 
         // -------- vocab 单独存（空间唯一，哈希由 imported_files 跟踪） --------
@@ -268,6 +359,49 @@ public sealed class TeamMetadataIndex
     }
 
     /// <summary>
+    /// 列出某成员某空间已同步的全部目录条目（层级浏览用）。按路径排序。
+    /// 对端老版本没导目录元数据时返回空列表，调用方回退为按文件路径推导目录。
+    /// </summary>
+    public List<DirectoryMetadataEntry> ListDirectories(string teamId, string machineCode, Guid spaceId)
+    {
+        var result = new List<DirectoryMetadataEntry>();
+        using var connection = Open(teamId);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT space_id, space_name, path, name, parent_path, mtime, children,
+                   file_count, directory_count, total_size, truncated_children,
+                   type_highlights, summary, summary_source
+            FROM peer_dirs
+            WHERE member_code = $m AND space_id = $s
+            ORDER BY path
+            """;
+        command.Parameters.AddWithValue("$m", machineCode);
+        command.Parameters.AddWithValue("$s", spaceId.ToString("N"));
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) result.Add(ReadDirectoryEntry(reader));
+        return result;
+    }
+
+    /// <summary>取某成员某空间里指定路径的目录条目（不存在返回 null）。</summary>
+    public DirectoryMetadataEntry? GetDirectory(string teamId, string machineCode, Guid spaceId, string path)
+    {
+        using var connection = Open(teamId);
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT space_id, space_name, path, name, parent_path, mtime, children,
+                   file_count, directory_count, total_size, truncated_children,
+                   type_highlights, summary, summary_source
+            FROM peer_dirs
+            WHERE member_code = $m AND space_id = $s AND path = $p
+            """;
+        command.Parameters.AddWithValue("$m", machineCode);
+        command.Parameters.AddWithValue("$s", spaceId.ToString("N"));
+        command.Parameters.AddWithValue("$p", path ?? string.Empty);
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? ReadDirectoryEntry(reader) : null;
+    }
+
+    /// <summary>
     /// 取某成员某空间的 TagVocabulary（对端共享文件列表显示词表用）。
     /// 无 vocab（老同步版本或对端没导出）返回 null。
     /// </summary>
@@ -337,6 +471,24 @@ public sealed class TeamMetadataIndex
                     vocab_json TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (member_code, space_id)
                 );
+                CREATE TABLE IF NOT EXISTS peer_dirs (
+                    member_code TEXT NOT NULL,
+                    space_id TEXT NOT NULL,
+                    space_name TEXT NOT NULL DEFAULT '',
+                    path TEXT NOT NULL,
+                    name TEXT NOT NULL DEFAULT '',
+                    parent_path TEXT NOT NULL DEFAULT '',
+                    mtime INTEGER NOT NULL DEFAULT 0,
+                    children TEXT NOT NULL DEFAULT '[]',
+                    file_count INTEGER NOT NULL DEFAULT 0,
+                    directory_count INTEGER NOT NULL DEFAULT 0,
+                    total_size INTEGER NOT NULL DEFAULT 0,
+                    truncated_children INTEGER NOT NULL DEFAULT 0,
+                    type_highlights TEXT NOT NULL DEFAULT '[]',
+                    summary TEXT NOT NULL DEFAULT '',
+                    summary_source TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (member_code, space_id, path)
+                );
                 """;
             create.ExecuteNonQuery();
         }
@@ -399,18 +551,107 @@ public sealed class TeamMetadataIndex
     private static void DeleteSpace(SqliteConnection connection, SqliteTransaction transaction,
         string machineCode, Guid spaceId)
     {
+        foreach (var table in new[] { "peer_files", "peer_dirs" })
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = $"DELETE FROM {table} WHERE member_code = $m AND space_id = $s";
+            command.Parameters.AddWithValue("$m", machineCode);
+            command.Parameters.AddWithValue("$s", spaceId.ToString("N"));
+            command.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// 重建某空间的 peer_dirs：读 &lt;spaceId&gt;.dirs.ndjson（每个目录一条，含直接子项清单）。
+    /// 对端没导目录元数据（老版本）时不动表，层级浏览回退为「按文件路径推导目录」。
+    /// </summary>
+    private static void RebuildDirectories(SqliteConnection connection, SqliteTransaction transaction,
+        string machineCode, Guid spaceId, string syncDir, ManifestEntry? dirsFile)
+    {
+        if (dirsFile is null) return;
+        var dirsPath = Path.Combine(syncDir, dirsFile.Path.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(dirsPath)) return;
+
+        var entries = ReadDirectoryEntries(dirsPath);
+        if (entries.Count == 0) return;
+
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "DELETE FROM peer_files WHERE member_code = $m AND space_id = $s";
-        command.Parameters.AddWithValue("$m", machineCode);
-        command.Parameters.AddWithValue("$s", spaceId.ToString("N"));
-        command.ExecuteNonQuery();
+        command.CommandText = """
+            INSERT INTO peer_dirs (member_code, space_id, space_name, path, name, parent_path, mtime,
+                                   children, file_count, directory_count, total_size, truncated_children,
+                                   type_highlights, summary, summary_source)
+            VALUES ($m, $s, $sn, $p, $n, $pp, $mtime, $children, $fc, $dc, $ts, $tc, $th, $sum, $src)
+            ON CONFLICT (member_code, space_id, path) DO UPDATE SET
+                space_name = excluded.space_name, name = excluded.name, parent_path = excluded.parent_path,
+                mtime = excluded.mtime, children = excluded.children, file_count = excluded.file_count,
+                directory_count = excluded.directory_count, total_size = excluded.total_size,
+                truncated_children = excluded.truncated_children, type_highlights = excluded.type_highlights,
+                summary = excluded.summary, summary_source = excluded.summary_source
+            """;
+        var member = command.CreateParameter();
+        member.ParameterName = "$m";
+        member.Value = machineCode;
+        var space = command.CreateParameter();
+        space.ParameterName = "$s";
+        space.Value = spaceId.ToString("N");
+        var spaceName = command.CreateParameter();
+        spaceName.ParameterName = "$sn";
+        var pathParam = command.CreateParameter();
+        pathParam.ParameterName = "$p";
+        var name = command.CreateParameter();
+        name.ParameterName = "$n";
+        var parentPath = command.CreateParameter();
+        parentPath.ParameterName = "$pp";
+        var mtime = command.CreateParameter();
+        mtime.ParameterName = "$mtime";
+        var children = command.CreateParameter();
+        children.ParameterName = "$children";
+        var fileCount = command.CreateParameter();
+        fileCount.ParameterName = "$fc";
+        var directoryCount = command.CreateParameter();
+        directoryCount.ParameterName = "$dc";
+        var totalSize = command.CreateParameter();
+        totalSize.ParameterName = "$ts";
+        var truncated = command.CreateParameter();
+        truncated.ParameterName = "$tc";
+        var highlights = command.CreateParameter();
+        highlights.ParameterName = "$th";
+        var summary = command.CreateParameter();
+        summary.ParameterName = "$sum";
+        var source = command.CreateParameter();
+        source.ParameterName = "$src";
+        command.Parameters.AddRange([member, space, spaceName, pathParam, name, parentPath, mtime, children,
+            fileCount, directoryCount, totalSize, truncated, highlights, summary, source]);
+
+        foreach (var entry in entries)
+        {
+            spaceName.Value = entry.SpaceName ?? string.Empty;
+            pathParam.Value = entry.Path ?? string.Empty;
+            name.Value = entry.Name ?? string.Empty;
+            parentPath.Value = entry.ParentPath ?? string.Empty;
+            mtime.Value = entry.Mtime;
+            children.Value = JsonSerializer.Serialize(entry.Children ?? []);
+            fileCount.Value = entry.FileCount;
+            directoryCount.Value = entry.DirectoryCount;
+            totalSize.Value = entry.TotalSize;
+            truncated.Value = entry.TruncatedChildren;
+            highlights.Value = JsonSerializer.Serialize(entry.TypeHighlights ?? []);
+            summary.Value = entry.Summary ?? string.Empty;
+            source.Value = entry.SummarySource ?? string.Empty;
+            command.ExecuteNonQuery();
+        }
     }
 
     private static void RemoveFile(SqliteConnection connection, SqliteTransaction transaction,
         string machineCode, string relative)
     {
-        if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(relative), "N", out var spaceId))
+        // 空间键 = 文件名第一个点号前的 32 位 hex（<spaceId>.dirs.ndjson 这类多段扩展名同样适用）
+        var fileName = Path.GetFileName(relative);
+        var dot = fileName.IndexOf('.');
+        var spaceKey = dot >= 0 ? fileName[..dot] : fileName;
+        if (Guid.TryParseExact(spaceKey, "N", out var spaceId))
             DeleteSpace(connection, transaction, machineCode, spaceId);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
@@ -554,8 +795,28 @@ public sealed class TeamMetadataIndex
         return result;
     }
 
-    private static Dictionary<string, PathTagEntry> ReadPathTags(string path)
+    /// <summary>读目录元数据 NDJSON（每个目录一条；坏行跳过）。</summary>
+    private static List<DirectoryMetadataEntry> ReadDirectoryEntries(string path)
     {
+        var result = new List<DirectoryMetadataEntry>();
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                try
+                {
+                    var entry = JsonSerializer.Deserialize<DirectoryMetadataEntry>(line, JsonOptions);
+                    if (entry is not null) result.Add(entry);
+                }
+                catch (JsonException) { /* 坏行跳过，不阻断整体导入 */ }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return result;
+    }
+
+    private static Dictionary<string, PathTagEntry> ReadPathTags(string path)    {
         var result = new Dictionary<string, PathTagEntry>(StringComparer.OrdinalIgnoreCase);
         try
         {
@@ -601,6 +862,24 @@ public sealed class TeamMetadataIndex
         Description = reader.GetString(7),
         Facts = Deserialize<Dictionary<string, double>>(reader.GetString(8)) ?? [],
         Color = reader.IsDBNull(9) ? string.Empty : reader.GetString(9)
+    };
+
+    private static DirectoryMetadataEntry ReadDirectoryEntry(SqliteDataReader reader) => new()
+    {
+        SpaceId = Guid.ParseExact(reader.GetString(0), "N"),
+        SpaceName = reader.GetString(1),
+        Path = reader.GetString(2),
+        Name = reader.GetString(3),
+        ParentPath = reader.GetString(4),
+        Mtime = reader.GetInt64(5),
+        Children = Deserialize<List<DirectoryChild>>(reader.GetString(6)) ?? [],
+        FileCount = reader.GetInt32(7),
+        DirectoryCount = reader.GetInt32(8),
+        TotalSize = reader.GetInt64(9),
+        TruncatedChildren = reader.GetInt32(10),
+        TypeHighlights = Deserialize<List<string>>(reader.GetString(11)) ?? [],
+        Summary = reader.GetString(12),
+        SummarySource = reader.GetString(13)
     };
 
     private static T? Deserialize<T>(string json)

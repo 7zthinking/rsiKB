@@ -951,6 +951,13 @@ public partial class MainWindow : Window
             ViewModel.OpenCatalogResultCommand.Execute(null);
     }
 
+    /// <summary>元数据层级浏览双击：目录 → 下钻到该层；文件 → 取回并打开。</summary>
+    private void TeamCatalog_MouseDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source || FindParent<ListBoxItem>(source) is null) return;
+        ViewModel.TeamCatalog.EnterCommand.Execute(ViewModel.TeamCatalog.SelectedItem);
+    }
+
     private Point _assistantDownPoint;
     private bool _assistantOpenAtDown;
     private Controls.AssistantMascot? _assistantMascot;

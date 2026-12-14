@@ -1,4 +1,5 @@
 using System.Text.Json;
+using KBEA.Core.Knowledge;
 using KBEA.Core.Team;
 using KBEA.Core.Tags;
 using Microsoft.Data.Sqlite;
@@ -137,5 +138,111 @@ public class TeamMetadataIndexTests : IDisposable
         Assert.Equal("red", imported.Color);
         Assert.Contains("自定义标签", imported.Tags);
         Assert.Contains("目录标签", imported.Tags);
+    }
+
+    /// <summary>造一个含 metadata（文件 + 目录 ndjson）与 spaces.jsonl 的对端 sync 目录。</summary>
+    private string CreatePeerSyncDir(params Guid[] declaredSpaces)
+    {
+        var syncDir = Path.Combine(_root, "sync");
+        var metadataDir = Path.Combine(syncDir, "metadata");
+        Directory.CreateDirectory(metadataDir);
+        var spaceKey = SpaceId.ToString("N");
+
+        var file = new MetadataEntry
+        {
+            SpaceId = SpaceId, SpaceName = "技术中心AI", Path = "docs/a.md", Hash = "h1", Size = 10, Mtime = 1
+        };
+        File.WriteAllText(Path.Combine(metadataDir, spaceKey + ".ndjson"),
+            JsonSerializer.Serialize(file) + Environment.NewLine);
+
+        var dir = new DirectoryMetadataEntry
+        {
+            SpaceId = SpaceId,
+            SpaceName = "技术中心AI",
+            Path = string.Empty,
+            Name = "技术中心AI",
+            Children = [new DirectoryChild { Name = "docs", IsDirectory = true, Format = "directory" }],
+            FileCount = 0,
+            DirectoryCount = 1,
+            Summary = "根目录摘要"
+        };
+        File.WriteAllText(Path.Combine(metadataDir, spaceKey + ".dirs.ndjson"),
+            JsonSerializer.Serialize(dir) + Environment.NewLine);
+
+        var shares = declaredSpaces.Select(id => new SpaceShareDeclaration
+        {
+            SpaceId = id, SpaceName = "技术中心AI", TeamId = TeamId, Level = ShareLevel.Read
+        });
+        File.WriteAllLines(Path.Combine(syncDir, "spaces.jsonl"),
+            shares.Select(s => JsonSerializer.Serialize(s)));
+
+        return syncDir;
+    }
+
+    [Fact]
+    public void Import_目录元数据可导入并读回()
+    {
+        var syncDir = CreatePeerSyncDir(SpaceId);
+        var index = new TeamMetadataIndex(_root);
+
+        index.Import(TeamId, MachineCode, syncDir);
+
+        var directories = index.ListDirectories(TeamId, MachineCode, SpaceId);
+        var root = Assert.Single(directories);
+        Assert.Equal(string.Empty, root.Path);
+        Assert.Equal("根目录摘要", root.Summary);
+        Assert.Single(root.Children);
+        Assert.True(root.Children[0].IsDirectory);
+
+        var fetched = index.GetDirectory(TeamId, MachineCode, SpaceId, string.Empty);
+        Assert.NotNull(fetched);
+        Assert.Equal("技术中心AI", fetched!.Name);
+    }
+
+    [Fact]
+    public void Import_对端取消共享后_本地索引按声明清理()
+    {
+        var syncDir = CreatePeerSyncDir(SpaceId);
+        var index = new TeamMetadataIndex(_root);
+        index.Import(TeamId, MachineCode, syncDir);
+        Assert.Single(index.ListSpace(TeamId, MachineCode, SpaceId, 100));
+        Assert.Single(index.ListDirectories(TeamId, MachineCode, SpaceId));
+
+        // 对端把空间从共享声明里去掉（metadata 文件还在磁盘上）
+        File.WriteAllText(Path.Combine(syncDir, "spaces.jsonl"), string.Empty);
+        index.Import(TeamId, MachineCode, syncDir);
+
+        Assert.Empty(index.ListSpace(TeamId, MachineCode, SpaceId, 100));
+        Assert.Empty(index.ListDirectories(TeamId, MachineCode, SpaceId));
+        Assert.Null(index.GetVocabulary(TeamId, MachineCode, SpaceId));
+    }
+
+    [Fact]
+    public void PruneStaleSpaces_只清不在声明里的空间()
+    {
+        var syncDir = CreatePeerSyncDir(SpaceId);
+        var index = new TeamMetadataIndex(_root);
+        index.Import(TeamId, MachineCode, syncDir);
+
+        var kept = index.PruneStaleSpaces(TeamId, MachineCode, [SpaceId]);
+        Assert.Equal(0, kept);
+        Assert.Single(index.ListSpace(TeamId, MachineCode, SpaceId, 100));
+
+        var pruned = index.PruneStaleSpaces(TeamId, MachineCode, [Guid.NewGuid()]);
+        Assert.Equal(1, pruned);
+        Assert.Empty(index.ListSpace(TeamId, MachineCode, SpaceId, 100));
+    }
+
+    [Fact]
+    public void Import_对端没有spaces文件时_不做对账清理()
+    {
+        var syncDir = CreatePeerSyncDir(SpaceId);
+        File.Delete(Path.Combine(syncDir, "spaces.jsonl"));
+        var index = new TeamMetadataIndex(_root);
+
+        index.Import(TeamId, MachineCode, syncDir);
+
+        // 老版本对端没写过 spaces.jsonl：不能因为「声明为空」把已有数据清掉
+        Assert.Single(index.ListSpace(TeamId, MachineCode, SpaceId, 100));
     }
 }

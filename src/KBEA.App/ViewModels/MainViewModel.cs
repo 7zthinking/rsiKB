@@ -93,6 +93,19 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _tags = new TagPanelController(this, _dialogs);
         _remote = new RemoteLocationController(this, _dialogs);
         _teamShare = new TeamShareController(this, _dialogs, _team, _files, _ownsTeam);
+        // 团队元数据层级浏览：预览走团队取回/缓存链路，双击文件交给团队打开逻辑
+        TeamCatalog = new TeamCatalogViewModel(
+            path => _teamShare.LoadPreviewFor(path),
+            teamRef => _teamShare.OpenTeamHit(teamRef));
+        TeamCatalog.BrowseOnlineRequested = () => _teamShare.BrowseSharedSpaceOnline();
+        TeamCatalog.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(TeamCatalogViewModel.IsVisible)) return;
+            OnPropertyChanged(nameof(IsTeamCatalogView));
+            OnPropertyChanged(nameof(IsBrowserView));
+            OnPropertyChanged(nameof(IsEmptyView));
+            OnPropertyChanged(nameof(IsBrowserChromeVisible));
+        };
         // 右下角助手：静默提醒（插件推送源）+ 知识库搜索（LLM 调 MCP 工具，命中灌进检索视图）
         var assistantSearch = new Services.AssistantSearchService(() => _configuration);
         // 检索在后台线程逐库推进：每批命中同步封送回 UI 线程后追加到助手标签的结果视图。
@@ -208,6 +221,15 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// <summary>标签栏展示集合：真实标签 + 末尾固定宽的“＋”占位标签。</summary>
     public ObservableCollection<MountTabViewModel> TabItems { get; } = [];
     public ObservableCollection<CatalogResult> CatalogResults { get; } = [];
+
+    /// <summary>
+    /// 团队共享空间的元数据层级浏览视图（只显示当前层 + 面包屑 + 预览栏）。
+    /// 数据源是本机已同步的目录/文件元数据，对端离线也能浏览。
+    /// </summary>
+    public TeamCatalogViewModel TeamCatalog { get; }
+
+    /// <summary>团队元数据层级浏览是否占据内容区。</summary>
+    public bool IsTeamCatalogView => TeamCatalog.IsVisible;
     public ObservableCollection<PluginManifest> Plugins { get; } = [];
     /// <summary>插件注册的工具栏分组（由 PluginHostService 灌入，经 IUiSurface 切回 UI 线程）。
     /// 组内按钮只含图标/提示/命令，排布与收起由宿主框架负责。</summary>
@@ -331,7 +353,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         set
         {
             if (!SetProperty(ref _selectedTab, value)) return;
-            if (value is not null) IsCatalogView = false;
+            if (value is not null) { IsCatalogView = false; TeamCatalog.IsVisible = false; }
             OnPropertyChanged(nameof(IsBrowserView));
             OnPropertyChanged(nameof(IsEmptyView));
             OnPropertyChanged(nameof(IsBrowserChromeVisible));
@@ -388,11 +410,11 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             OnPropertyChanged(nameof(IsBrowserChromeVisible));
         }
     }
-    public bool IsBrowserView => !IsCatalogView && !IsSearchView && SelectedTab is not null;
-    public bool IsEmptyView => !IsCatalogView && !IsSearchView && SelectedTab is null;
+    public bool IsBrowserView => !IsCatalogView && !IsSearchView && !IsTeamCatalogView && SelectedTab is not null;
+    public bool IsEmptyView => !IsCatalogView && !IsSearchView && !IsTeamCatalogView && SelectedTab is null;
     public bool IsSearchView => KnowledgeSearch.IsSearching;
     // 编目视图（选目录节点）独占整个内容区，此时隐藏浏览器 chrome（地址栏/工具栏），避免与编目列表叠加
-    public bool IsBrowserChromeVisible => !IsCatalogView && (SelectedTab is not null || IsSearchView);
+    public bool IsBrowserChromeVisible => !IsCatalogView && !IsTeamCatalogView && (SelectedTab is not null || IsSearchView);
     /// <summary>检索结果态的地址栏文案：显示结果归属的位置。</summary>
     public string SearchAddressText => SelectedTab?.SourceKind == TabSourceKind.AssistantSearch
         ? $"助手搜索：{Assistant.ScopeLabel}全知识库"

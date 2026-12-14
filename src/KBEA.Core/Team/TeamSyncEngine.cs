@@ -58,6 +58,8 @@ public sealed class TeamSyncEngine
             }
             var count = exporter.Export(share.SpaceId, share.SpaceName, spacePath, metadataDir, team.Definition.TeamId);
             validFiles.Add($"metadata/{share.SpaceId:N}.ndjson");
+            // 目录元数据与文件元数据一起进 manifest；空间没跑过整理时该文件不存在，不影响同步
+            validFiles.Add($"metadata/{share.SpaceId:N}.dirs.ndjson");
             validFiles.Add("spaces.jsonl");
             exportedSpaces++;
             _log($"[导出] {share.SpaceName} → {count} 条");

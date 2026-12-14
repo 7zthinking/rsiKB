@@ -87,7 +87,50 @@ public sealed class MetadataExporter
         var vocab = tagStore.GetVocabulary(spacePath);
         WriteAtomic(vocabPath, JsonSerializer.Serialize(vocab, JsonOptions));
 
+        // 目录元数据（.7z/dirs → <spaceId>.dirs.ndjson）：层级浏览「只显示当前层」的数据源。
+        // 没跑过元数据整理的空间没有 dirs 目录，此时清掉旧文件，避免对端看到过期目录树。
+        ExportDirectories(spaceId, spaceName, spacePath, outDir, teamId);
+
         return count;
+    }
+
+    /// <summary>导出目录元数据到 &lt;spaceId&gt;.dirs.ndjson；本机没有目录记录时删除旧文件。</summary>
+    private static void ExportDirectories(Guid spaceId, string spaceName, string spacePath, string outDir, string teamId)
+    {
+        var target = Path.Combine(outDir, $"{spaceId:N}.dirs.ndjson");
+        var store = new DirectoryCatalogStore(Path.Combine(spacePath, ".7z"), spacePath);
+        var entries = store.LoadAll();
+        if (entries.Count == 0)
+        {
+            TryDelete(target);
+            return;
+        }
+
+        var sb = new StringBuilder();
+        foreach (var entry in entries.OrderBy(e => e.Path, StringComparer.OrdinalIgnoreCase))
+        {
+            var dto = new DirectoryMetadataEntry
+            {
+                TeamId = teamId,
+                SpaceId = spaceId,
+                SpaceName = spaceName,
+                Path = entry.Path,
+                Name = entry.Name,
+                ParentPath = entry.ParentPath,
+                Mtime = entry.Mtime.ToUnixTimeSeconds(),
+                Children = entry.Children,
+                FileCount = entry.Stats.FileCount,
+                DirectoryCount = entry.Stats.DirectoryCount,
+                TotalSize = entry.Stats.TotalSize,
+                TruncatedChildren = entry.Stats.TruncatedChildren,
+                TypeHighlights = entry.TypeHighlights,
+                Summary = entry.Summary ?? string.Empty,
+                SummarySource = entry.SummarySource ?? string.Empty
+            };
+            sb.Append(JsonSerializer.Serialize(dto, LineOptions));
+            sb.Append('\n');
+        }
+        WriteAtomic(target, sb.ToString());
     }
 
     private static void WriteAtomic(string path, string content)
@@ -109,6 +152,9 @@ public sealed class MetadataExporter
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    /// <summary>NDJSON 行序列化选项（单行、无缩进；读取侧 PropertyNameCaseInsensitive 兼容）。</summary>
+    private static readonly JsonSerializerOptions LineOptions = new() { WriteIndented = false };
+
     private static void AppendEntry(StringBuilder sb, Guid spaceId, string spaceName, string relative,
         string hash, long size, long mtimeMs, string teamId, CatalogMeta meta)
     {
@@ -125,7 +171,7 @@ public sealed class MetadataExporter
             Description = meta?.Description ?? string.Empty,
             Facts = meta?.Facts ?? []
         };
-        sb.Append(JsonSerializer.Serialize(entry, new JsonSerializerOptions { WriteIndented = false }));
+        sb.Append(JsonSerializer.Serialize(entry, LineOptions));
         sb.Append('\n');
     }
 

@@ -67,6 +67,9 @@ public interface IShellContext
     /// <summary>编目结果集合。</summary>
     ObservableCollection<CatalogResult> CatalogResults { get; }
 
+    /// <summary>团队共享空间的元数据层级浏览视图（只显示当前层 + 面包屑 + 预览栏）。</summary>
+    TeamCatalogViewModel TeamCatalog { get; }
+
     /// <summary>编目视图标题（目录名 · 项数）。</summary>
     string CatalogTitle { get; set; }
 

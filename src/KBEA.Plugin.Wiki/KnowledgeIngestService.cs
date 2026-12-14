@@ -154,6 +154,10 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         // 清理孤儿描述文件（catalog 已无对应记录）
         report.RemovedDescribes = store.RemoveStaleDescribes(liveHashes);
 
+        // 目录元数据（.7z/dirs）：与文件一样跑三层——基础层清单、类型层要点、专题层自底向上摘要。
+        // 放在文件之后，目录的子项清单才能读到本轮刚产出的文件标签与语义摘要。
+        ProcessDirectories(root, manifest, kind, existing, entries, progress, layerProgress, cancellationToken);
+
         // 重建查询投影
         layerProgress?.Report(new LayerProgress("重建检索索引", 0, 1));
         var search = new KnowledgeSearchService(metadataPath);

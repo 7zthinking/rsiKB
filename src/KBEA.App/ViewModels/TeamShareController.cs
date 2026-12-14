@@ -29,6 +29,9 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
     /// </summary>
     private string? _selectedShareKey;
 
+    /// <summary>最近一次打开的对端共享空间（「在线浏览」按钮据此切到内置 WebDAV）。</summary>
+    private SharedSpaceItem? _lastOpenedShare;
+
     internal static string ShareKey(SharedEntry entry) =>
         $"{entry.TeamId}|{entry.OwnerMachineCode}|{entry.SpaceId:N}";
 
@@ -244,13 +247,7 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
             {
                 try
                 {
-                    var tab = EnsurePeerSpaceTab(item.Entry.OwnerMachineCode, item.Entry.OwnerNickname, item.Entry.SpaceName);
-                    if (tab is null)
-                    {
-                        // 对端离线 → DAV 服务端（跑在对方 Worker 里）不可达，但已同步的元数据落在本机
-                        // TeamIndex：展示只读文件清单，有缓存的条目仍可双击打开。
-                        ShowOfflineSpaceFiles(item);
-                    }
+                    ShowSpaceMetadataBrowser(item);
                 }
                 catch (Exception ex)
                 {
@@ -266,46 +263,44 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
     }
 
     /// <summary>
-    /// 离线成员的共享空间：DAV 服务端跑在对端 Worker 进程，离线时 PROPFIND 必然失败；
-    /// 但已同步的元数据落在本机 TeamIndex（peer_files），不依赖对方在线。
-    /// 复用右侧结果面板展示只读清单；条目编码成 TeamHitRef，双击走既有取回/缓存链路——
-    /// 有内容缓存（取回过且版本未变、未被 LRU 淘汰）直接打开，否则明确提示离线。
+    /// 打开对端共享空间的元数据层级浏览：只显示当前层、面包屑返回、右侧预览栏。
+    /// 数据源是本机已同步的目录元数据（peer_dirs）与文件元数据（peer_files），对端离线也能浏览；
+    /// 对端在线时可点「在线浏览」切到内置 WebDAV 实时浏览。
     /// </summary>
-    private void ShowOfflineSpaceFiles(SharedSpaceItem item)
+    private void ShowSpaceMetadataBrowser(SharedSpaceItem item)
     {
         shell.ExitSearchIfActive();
-        shell.CatalogResults.Clear();
-        var entries = team.ListSharedFiles(item.Entry.TeamId, item.Entry.OwnerMachineCode, item.Entry.SpaceId);
-        foreach (var entry in entries)
+        shell.IsCatalogView = false;
+        _lastOpenedShare = item;
+
+        var directories = team.ListSharedDirectories(item.Entry.TeamId, item.Entry.OwnerMachineCode, item.Entry.SpaceId);
+        var files = team.ListSharedFiles(item.Entry.TeamId, item.Entry.OwnerMachineCode, item.Entry.SpaceId, 100_000);
+        shell.TeamCatalog.Open(item.Entry, directories, files);
+        shell.GlobalStatus = files.Count == 0 && directories.Count == 0
+            ? "本机还没有该空间的元数据，等对方上线同步后再看"
+            : $"已打开 {item.Entry.OwnerNickname}·{item.Entry.SpaceName} 的元数据浏览（{directories.Count} 个目录 · {files.Count} 个文件，只读）";
+    }
+
+    /// <summary>从元数据浏览切到内置 WebDAV 在线浏览（对端在线时可用）。</summary>
+    public void BrowseSharedSpaceOnline()
+    {
+        var item = _lastOpenedShare;
+        if (item is null) return;
+        try
         {
-            var displaySize = entry.IsDirectory ? string.Empty : FormatBytes(entry.Size);
-            shell.CatalogResults.Add(new CatalogResult(
-                item.Entry.SpaceId,
-                item.Entry.SpaceName,
-                string.Empty,
-                entry.Path,
-                new TeamHitRef
-                {
-                    OwnerMachineCode = item.Entry.OwnerMachineCode,
-                    OwnerNickname = item.Entry.OwnerNickname,
-                    SpaceId = item.Entry.SpaceId,
-                    SpaceName = item.Entry.SpaceName,
-                    TeamId = item.Entry.TeamId,
-                    Path = entry.Path,
-                    Size = entry.Size,
-                    Mtime = entry.Mtime,
-                    Level = item.Entry.Level
-                }.Encode(),
-                displaySize,
-                DateTimeOffset.FromUnixTimeSeconds(entry.Mtime).ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
+            var tab = EnsurePeerSpaceTab(item.Entry.OwnerMachineCode, item.Entry.OwnerNickname, item.Entry.SpaceName);
+            if (tab is null)
+            {
+                shell.GlobalStatus = $"{item.Entry.OwnerNickname} 不在线，无法在线浏览。";
+                return;
+            }
+            shell.TeamCatalog.IsVisible = false;
         }
-        shell.CatalogTitle = entries.Count == 0
-            ? $"{item.Entry.OwnerNickname}·{item.Entry.SpaceName} · 离线清单为空（尚未同步到元数据）"
-            : $"{item.Entry.OwnerNickname}·{item.Entry.SpaceName} · 离线清单（{entries.Count} 项，截至上次同步）";
-        shell.IsCatalogView = true;
-        shell.GlobalStatus = entries.Count == 0
-            ? "对方离线且本机没有该空间的元数据，等对方上线同步后再看"
-            : $"对方离线，显示已同步的元数据清单（{entries.Count} 项，只读）；取回过的文件双击可直接打开";
+        catch (Exception ex)
+        {
+            shell.GlobalStatus = "对端共享空间打开失败";
+            dialogs.Info($"对端共享空间打开失败：{ex.Message}");
+        }
     }
 
     /// <summary>

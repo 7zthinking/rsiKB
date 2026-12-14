@@ -1111,6 +1111,136 @@
                     </DataGrid>
                 </Grid>
 
+                <!-- 团队共享空间元数据层级浏览：只显示当前层 + 面包屑返回 + 右侧预览栏 -->
+                <Grid Visibility="{Binding IsTeamCatalogView, Converter={StaticResource BoolToVisibility}}" Background="{DynamicResource PanelBackground}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Margin="2,4,2,10">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="4" Padding="7,2" VerticalAlignment="Center">
+                                <TextBlock Text="共享元数据" Foreground="{DynamicResource AccentBrush}" FontSize="12" FontWeight="SemiBold" />
+                            </Border>
+                            <TextBlock Text="{Binding TeamCatalog.Title}" FontSize="18" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center" />
+                            <Button Content="在线浏览" Style="{StaticResource IconButton}" Margin="14,0,0,0"
+                                    Command="{Binding TeamCatalog.BrowseOnlineCommand}"
+                                    Visibility="{Binding TeamCatalog.CanBrowseOnline, Converter={StaticResource BoolToVisibility}}"
+                                    ToolTip="对端在线时切到内置 WebDAV 实时浏览" />
+                            <Button Content="关闭" Style="{StaticResource IconButton}" Margin="6,0,0,0"
+                                    Command="{Binding TeamCatalog.CloseCommand}" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding TeamCatalog.StatusText}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" />
+                    </StackPanel>
+
+                    <!-- 面包屑：根图标 + 各层级段，点击跳回该层 -->
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="2,0,2,8">
+                        <Button Content="↑ 上级" Style="{StaticResource IconButton}" Command="{Binding TeamCatalog.UpCommand}" Margin="0,0,8,0" />
+                        <ItemsControl ItemsSource="{Binding TeamCatalog.Breadcrumbs}" VerticalAlignment="Center">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Style="{StaticResource IconButton}"
+                                                Command="{Binding DataContext.TeamCatalog.NavigateCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                CommandParameter="{Binding}" Content="{Binding Name}" ToolTip="{Binding Path}" />
+                                        <TextBlock Text="{Binding Glyph}" Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center" Margin="2,0" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <Grid Grid.Row="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="2*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="1.4*" MinWidth="300" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 左：当前层的直接子项（目录在前、文件在后） -->
+                        <ListBox ItemsSource="{Binding TeamCatalog.Items}" SelectedItem="{Binding TeamCatalog.SelectedItem, Mode=TwoWay}"
+                                 Background="Transparent" BorderThickness="0" Margin="0,0,6,0"
+                                 MouseDoubleClick="TeamCatalog_MouseDoubleClick"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,4,6" CornerRadius="6" Padding="10,7" BorderThickness="1"
+                                            Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}">
+                                        <Grid>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Icon}" FontSize="14" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="2" Text="{Binding Kind}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="8,0" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="3" Text="{Binding DisplaySize}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <TextBlock Grid.Row="1" Text="{Binding Summary}" Margin="23,3,0,0" FontSize="11"
+                                                       Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" MaxHeight="34" TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Stretch" Background="Transparent" />
+
+                        <!-- 右：预览栏（目录 = 三层元数据卡片；文件 = 内容预览） -->
+                        <Border Grid.Column="2" Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="12">
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding TeamCatalog.DetailTitle}" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding TeamCatalog.DetailKind}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding TeamCatalog.DetailStats}" Foreground="{DynamicResource SecondaryTextBrush}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
+
+                                    <TextBlock Text="语义摘要" FontWeight="SemiBold" Margin="0,12,0,4"
+                                               Visibility="{Binding TeamCatalog.HasDetailSummary, Converter={StaticResource BoolToVisibility}}" />
+                                    <TextBlock Text="{Binding TeamCatalog.DetailSummary}" TextWrapping="Wrap" FontSize="12" LineHeight="19"
+                                               Visibility="{Binding TeamCatalog.HasDetailSummary, Converter={StaticResource BoolToVisibility}}" />
+
+                                    <ItemsControl ItemsSource="{Binding TeamCatalog.DetailHighlights}" Margin="0,10,0,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding}" FontSize="12" TextWrapping="Wrap" Margin="0,2" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <ItemsControl ItemsSource="{Binding TeamCatalog.DetailTags}" Margin="0,10,0,0">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="6,1" Margin="0,2,5,2">
+                                                    <TextBlock Text="{Binding}" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <TextBox Text="{Binding TeamCatalog.PreviewText, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True"
+                                             TextWrapping="NoWrap" BorderThickness="0" Background="Transparent" Margin="0,12,0,0"
+                                             Visibility="{Binding TeamCatalog.HasPreviewText, Converter={StaticResource BoolToVisibility}}" />
+                                    <Image Source="{Binding TeamCatalog.PreviewImage}" Stretch="Uniform" Margin="0,12,0,0"
+                                           Visibility="{Binding TeamCatalog.HasPreviewImage, Converter={StaticResource BoolToVisibility}}" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Border>
+                    </Grid>
+                </Grid>
+
                 <!-- 小助手站在底线上（状态栏上沿），可拖动 -->
                 <Border x:Name="AssistantHost" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,2">
                     <Grid>

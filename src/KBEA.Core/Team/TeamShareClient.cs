@@ -379,11 +379,38 @@ public sealed class TeamShareClient : IDisposable
     }
 
     /// <summary>更新本机对某团队的共享声明（TeamLink 空间禁止共享，调用方保证）。
-    /// 只写盘：Worker watcher 感知变化后自动重新导出元数据并同步。</summary>
+    /// 只写盘：Worker watcher 感知变化后自动重新导出元数据并同步。
+    /// 被取消共享的空间立即清掉本机已导出的元数据（含目录元数据与缓存）——
+    /// 否则残留文件虽然不再被导出，却仍会留在 manifest 里让对端继续看到。</summary>
     public void SetShares(string teamId, List<SpaceShareDeclaration> shares)
     {
+        var previous = _store.ReadShares(teamId, _identity.MachineCode);
+        var keep = shares.Select(s => s.SpaceId).ToHashSet();
+        var removed = previous.Where(s => !keep.Contains(s.SpaceId)).Select(s => s.SpaceId).Distinct().ToList();
+
         _store.WriteMyShares(teamId, _identity.MachineCode, shares);
         ReloadTeams();
+
+        if (removed.Count == 0) return;
+        foreach (var spaceId in removed) RemoveExportedMetadata(teamId, spaceId);
+        _log($"[团队] 已清理 {removed.Count} 个取消共享空间的本机导出元数据");
+        RequestSync();
+    }
+
+    /// <summary>删除本机某空间的导出产物与增量缓存（文件 ndjson / 目录 ndjson / 标签 / 词表 / 两份缓存）。</summary>
+    private void RemoveExportedMetadata(string teamId, Guid spaceId)
+    {
+        var metadataDir = Path.Combine(_store.SyncDir(teamId, _identity.MachineCode), "metadata");
+        foreach (var name in new[]
+                 {
+                     $"{spaceId:N}.ndjson", $"{spaceId:N}.dirs.ndjson", $"{spaceId:N}.tags.json",
+                     $"{spaceId:N}.vocab.json", $"{spaceId:N}.export-cache.json", $"{spaceId:N}.meta-cache.json"
+                 })
+        {
+            var target = Path.Combine(metadataDir, name);
+            try { if (File.Exists(target)) File.Delete(target); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>
@@ -408,16 +435,7 @@ public sealed class TeamShareClient : IDisposable
             ReloadTeams();
             // 清理本机已导出的该空间元数据（否则残留文件不再被同步但仍占磁盘）
             foreach (var team in Teams)
-            {
-                var metadataDir = Path.Combine(_store.SyncDir(team.Definition.TeamId, _identity.MachineCode), "metadata");
-                // 导出产物 + 增量缓存（哈希缓存与 catalog 元数据缓存）一起清
-                foreach (var name in new[] { $"{spaceId:N}.ndjson", $"{spaceId:N}.export-cache.json", $"{spaceId:N}.meta-cache.json" })
-                {
-                    var target = Path.Combine(metadataDir, name);
-                    try { if (File.Exists(target)) File.Delete(target); }
-                    catch (IOException) { }
-                }
-            }
+                RemoveExportedMetadata(team.Definition.TeamId, spaceId);
             RequestSync();
         }
     }
@@ -428,6 +446,17 @@ public sealed class TeamShareClient : IDisposable
     /// </summary>
     public List<MetadataEntry> ListSharedFiles(string teamId, string machineCode, Guid spaceId, int limit = 5000)
         => _index.ListSpace(teamId, machineCode, spaceId, limit);
+
+    /// <summary>
+    /// 列出某成员某空间已同步的目录条目（层级浏览用）。对端老版本没导目录元数据时返回空列表，
+    /// 调用方回退为按文件路径推导目录层级。
+    /// </summary>
+    public List<DirectoryMetadataEntry> ListSharedDirectories(string teamId, string machineCode, Guid spaceId)
+        => _index.ListDirectories(teamId, machineCode, spaceId);
+
+    /// <summary>取某成员某空间指定路径的目录条目（不存在返回 null）。</summary>
+    public DirectoryMetadataEntry? GetSharedDirectory(string teamId, string machineCode, Guid spaceId, string path)
+        => _index.GetDirectory(teamId, machineCode, spaceId, path);
 
     /// <summary>请求 Worker 立即同步一轮（touch .sync-request；watcher 感知后执行）。</summary>
     public void RequestSync()

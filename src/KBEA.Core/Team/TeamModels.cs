@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using KBEA.Core.Knowledge;
 
 namespace KBEA.Core.Team;
 
@@ -89,6 +90,41 @@ public sealed class MetadataEntry
                 return true;
         return false;
     }
+}
+
+/// <summary>
+/// 目录元数据 NDJSON 行（&lt;spaceId&gt;.dirs.ndjson）：一条 = 一个目录。
+/// 层级浏览「只显示当前这层」靠的就是 <see cref="Children"/>——它只含直接下一级，
+/// 不需要对全量文件条目做前缀扫描。文件级元数据仍在 peer_files 里照旧保存。
+/// </summary>
+public sealed class DirectoryMetadataEntry
+{
+    public string TeamId { get; set; } = string.Empty;
+    public Guid SpaceId { get; set; }
+    public string SpaceName { get; set; } = string.Empty;
+
+    /// <summary>相对空间根的路径；空间根为空串。</summary>
+    public string Path { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string ParentPath { get; set; } = string.Empty;
+
+    /// <summary>Unix 秒。</summary>
+    public long Mtime { get; set; }
+
+    /// <summary>直接下一级子项清单。</summary>
+    public List<DirectoryChild> Children { get; set; } = [];
+
+    public int FileCount { get; set; }
+    public int DirectoryCount { get; set; }
+    public long TotalSize { get; set; }
+    public int TruncatedChildren { get; set; }
+
+    /// <summary>类型层要点。</summary>
+    public List<string> TypeHighlights { get; set; } = [];
+
+    /// <summary>专题层语义摘要（自底向上汇集）。</summary>
+    public string Summary { get; set; } = string.Empty;
+    public string SummarySource { get; set; } = string.Empty;
 }
 
 /// <summary>邀请码载荷（owner 签名后 base64url 编码为团队码）。</summary>
