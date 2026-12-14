@@ -28,6 +28,9 @@ public sealed record AssistantMessage(string Role, string Text, string? Meta = n
 /// <summary>设置面板里列出的一条推送源（插件声明 + 用户开关）。</summary>
 public sealed record AssistantSourceItem(string Id, string Title, string KindLabel, int IntervalSeconds, bool Enabled);
 
+/// <summary>附加条件面板里的一个知识库勾选项（会话级聚焦条件）。</summary>
+public sealed record FocusSpaceOption(Guid SpaceId, string Name, bool IsFocused);
+
 /// <summary>
 /// 右下角助手：两种模式。
 /// <list type="bullet">
@@ -45,7 +48,7 @@ public sealed partial class AssistantViewModel : ObservableObject
     public const int PerSourceCooldownSeconds = 600;
 
     private readonly AppConfiguration _configuration;
-    private readonly Func<string, CancellationToken, Task<Services.AssistantSearchService.AssistantReply>> _ask;
+    private readonly Func<string, IReadOnlyCollection<Guid>?, CancellationToken, Task<Services.AssistantSearchService.AssistantReply>> _ask;
     private readonly Func<string?> _currentPath;
     private readonly Func<string?> _selectedExtension;
     private readonly Func<IReadOnlyList<AssistantNotification>> _notifications;
@@ -64,7 +67,7 @@ public sealed partial class AssistantViewModel : ObservableObject
 
     public AssistantViewModel(
         AppConfiguration configuration,
-        Func<string, CancellationToken, Task<Services.AssistantSearchService.AssistantReply>> ask,
+        Func<string, IReadOnlyCollection<Guid>?, CancellationToken, Task<Services.AssistantSearchService.AssistantReply>> ask,
         Func<string?> currentPath,
         Func<string?> selectedExtension,
         Func<IReadOnlyList<AssistantNotification>> notifications,
@@ -82,6 +85,10 @@ public sealed partial class AssistantViewModel : ObservableObject
         SendCommand = new AsyncRelayCommand(SendAsync, () => !IsBusy && !string.IsNullOrWhiteSpace(InputText));
         DismissBubbleCommand = new RelayCommand(() => IsBubbleVisible = false);
         RunNotificationActionCommand = new RelayCommand(RunNotificationAction, () => CurrentNotification?.Action is not null);
+        ToggleConditionPanelCommand = new RelayCommand(() => IsConditionPanelOpen = !IsConditionPanelOpen);
+        ToggleFocusSpaceCommand = new RelayCommand<Guid>(ToggleFocusSpace);
+        RemoveFocusSpaceCommand = new RelayCommand<Guid>(RemoveFocusSpace);
+        ClearFocusCommand = new RelayCommand(ClearFocus);
 
         // 轮播节拍：15 秒检查一次是否有到期的推送源（真正的频率由各源自己的间隔决定）
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
@@ -173,6 +180,34 @@ public sealed partial class AssistantViewModel : ObservableObject
         }
     }
 
+    /// <summary>语义检索结果标题前缀（聚焦知识库时标注范围）。</summary>
+    public string ScopeLabel => FocusSpaceIds.Count == 0
+        ? string.Empty
+        : $"聚焦 {FocusSpaceIds.Count} 个知识库 · ";
+
+    /// <summary>是否已选了聚焦条件（面包屑显隐）。</summary>
+    public bool HasFocus => FocusSpaceIds.Count > 0;
+
+    /// <summary>
+    /// 会话级「聚焦知识库」条件：空 = 全知识库（对话不指定就全库搜）。
+    /// 仅本次会话有效，不写配置。勾选状态与面包屑同步。
+    /// </summary>
+    public ObservableCollection<Guid> FocusSpaceIds { get; } = [];
+
+    /// <summary>可选知识库（条件面板的复选框列表，来自当前配置）。</summary>
+    public IReadOnlyList<FocusSpaceOption> FocusOptions => _configuration.Spaces
+        .Where(s => !string.IsNullOrWhiteSpace(s.Path))
+        .Select(s => new FocusSpaceOption(s.Id, s.Name, FocusSpaceIds.Contains(s.Id)))
+        .ToList();
+
+    /// <summary>双星 icon 点开的附加条件小面板是否展开。</summary>
+    public bool IsConditionPanelOpen
+    {
+        get => _isConditionPanelOpen;
+        set => SetProperty(ref _isConditionPanelOpen, value);
+    }
+    private bool _isConditionPanelOpen;
+
     public bool IsBusy
     {
         get => _isBusy;
@@ -198,6 +233,10 @@ public sealed partial class AssistantViewModel : ObservableObject
     public AsyncRelayCommand SendCommand { get; }
     public RelayCommand DismissBubbleCommand { get; }
     public RelayCommand RunNotificationActionCommand { get; }
+    public RelayCommand ToggleConditionPanelCommand { get; }
+    public RelayCommand<Guid> ToggleFocusSpaceCommand { get; }
+    public RelayCommand<Guid> RemoveFocusSpaceCommand { get; }
+    public RelayCommand ClearFocusCommand { get; }
 
     // ==================== 模式切换 ====================
 
@@ -233,7 +272,8 @@ public sealed partial class AssistantViewModel : ObservableObject
 
         try
         {
-            var reply = await _ask(question, CancellationToken.None);
+            var scope = FocusSpaceIds.Count > 0 ? FocusSpaceIds.ToList() : null;
+            var reply = await _ask(question, scope, CancellationToken.None);
             Messages.Add(new AssistantMessage("assistant", reply.Answer, reply.Status));
             StatusText = reply.Status;
             if (reply.Outcome is { } outcome) _applyOutcome(outcome);
@@ -249,6 +289,34 @@ public sealed partial class AssistantViewModel : ObservableObject
             IsBusy = false;
             OnPropertyChanged(nameof(HasMessages));
         }
+    }
+
+    // ==================== 附加条件（会话级聚焦知识库）====================
+
+    private void ToggleFocusSpace(Guid spaceId)
+    {
+        if (FocusSpaceIds.Contains(spaceId)) FocusSpaceIds.Remove(spaceId);
+        else FocusSpaceIds.Add(spaceId);
+        OnPropertyChanged(nameof(FocusOptions));
+        OnPropertyChanged(nameof(ScopeLabel));
+        OnPropertyChanged(nameof(HasFocus));
+    }
+
+    private void RemoveFocusSpace(Guid spaceId)
+    {
+        if (!FocusSpaceIds.Remove(spaceId)) return;
+        OnPropertyChanged(nameof(FocusOptions));
+        OnPropertyChanged(nameof(ScopeLabel));
+        OnPropertyChanged(nameof(HasFocus));
+    }
+
+    private void ClearFocus()
+    {
+        if (FocusSpaceIds.Count == 0) return;
+        FocusSpaceIds.Clear();
+        OnPropertyChanged(nameof(FocusOptions));
+        OnPropertyChanged(nameof(ScopeLabel));
+        OnPropertyChanged(nameof(HasFocus));
     }
 
     // ==================== 静默提醒 ====================

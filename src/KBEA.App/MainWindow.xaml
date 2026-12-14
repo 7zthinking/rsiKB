@@ -1215,11 +1215,65 @@
                                                Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" />
 
                                     <Grid Grid.Row="4">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                        <TextBox Text="{Binding Assistant.InputText, UpdateSourceTrigger=PropertyChanged}" KeyDown="Assistant_KeyDown"
-                                                 Height="32" VerticalAlignment="Center" ToolTip="输入问题后按 Enter 发送" />
-                                        <Button Grid.Column="1" Content="发送" Margin="6,0,0,0" Padding="14,4"
-                                                Command="{Binding Assistant.SendCommand}" AutomationProperties.Name="发送" />
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <!-- 聚焦面包屑：附加的搜索条件，点 × 移除；空 = 全知识库 -->
+                                            <ItemsControl Grid.Row="0" ItemsSource="{Binding Assistant.FocusSpaceIds}" Margin="0,0,0,4"
+                                                      Visibility="{Binding Assistant.HasFocus, Converter={StaticResource BoolToVisibility}}">
+                                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="9" Padding="7,2" Margin="0,0,4,0">
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <TextBlock Text="◈ " FontSize="10" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                                                            <TextBlock Text="{Binding}" FontSize="10" Foreground="{DynamicResource AccentBrush}"
+                                                                       MaxWidth="150" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                            <Button Content="×" Padding="4,0" Margin="2,0,0,0" Background="Transparent" BorderThickness="0"
+                                                                    FontSize="11" ToolTip="移除该聚焦条件"
+                                                                    Command="{Binding DataContext.Assistant.RemoveFocusSpaceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                    CommandParameter="{Binding}" />
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <Grid Grid.Row="1">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBox Text="{Binding Assistant.InputText, UpdateSourceTrigger=PropertyChanged}" KeyDown="Assistant_KeyDown"
+                                                     Height="32" VerticalAlignment="Center" ToolTip="输入问题后按 Enter 发送（不指定知识库则全库搜索）" />
+                                            <Button Grid.Column="1" Content="✦" Margin="6,0,0,0" Padding="10,4" FontSize="14"
+                                                    Command="{Binding Assistant.ToggleConditionPanelCommand}"
+                                                    ToolTip="附加条件：聚焦知识库" AutomationProperties.Name="附加搜索条件" />
+                                            <Button Grid.Column="2" Content="发送" Margin="6,0,0,0" Padding="14,4"
+                                                    Command="{Binding Assistant.SendCommand}" AutomationProperties.Name="发送" />
+                                        </Grid>
+                                        <!-- 附加条件浮动面板：勾选聚焦的知识库（会话级），只在✨点开时出现 -->
+                                        <Border Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,38"
+                                                Panel.ZIndex="10" Padding="10" CornerRadius="8" MinWidth="220" MaxHeight="240"
+                                                Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                                Visibility="{Binding Assistant.IsConditionPanelOpen, Converter={StaticResource BoolToVisibility}}">
+                                            <Border.Effect>
+                                                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.3" Color="#FF000000" />
+                                            </Border.Effect>
+                                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                <StackPanel>
+                                                    <DockPanel Margin="0,0,0,6">
+                                                        <TextBlock Text="附加条件 · 聚焦知识库" FontWeight="SemiBold" FontSize="12" DockPanel.Dock="Left" />
+                                                        <Button Content="清空" DockPanel.Dock="Right" HorizontalAlignment="Right" Padding="5,0" FontSize="10"
+                                                                Background="Transparent" BorderThickness="0" Command="{Binding Assistant.ClearFocusCommand}" />
+                                                    </DockPanel>
+                                                    <TextBlock Text="不勾选 = 搜索全部知识库" FontSize="10" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,6" />
+                                                    <ItemsControl ItemsSource="{Binding Assistant.FocusOptions}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <CheckBox IsChecked="{Binding IsFocused, Mode=OneWay}" Content="{Binding Name}" FontSize="11" Margin="0,2"
+                                                                          Command="{Binding DataContext.Assistant.ToggleFocusSpaceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                          CommandParameter="{Binding SpaceId}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </ScrollViewer>
+                                        </Border>
                                     </Grid>
                                 </Grid>
                             </Border>

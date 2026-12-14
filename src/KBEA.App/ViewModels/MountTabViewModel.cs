@@ -15,7 +15,15 @@ using KBEA.Core.Storage;
 namespace KBEA.App.ViewModels;
 
 /// <summary>标签内容来源：工作空间 / 本地位置 / 远程位置。三类互斥。</summary>
-public enum TabSourceKind { Workspace, Local, Remote }
+public enum TabSourceKind
+{
+    Workspace,
+    Local,
+    Remote,
+
+    /// <summary>助手搜索标签：专属独立检索视图（结果+预览），不与浏览标签共用搜索状态。</summary>
+    AssistantSearch,
+}
 
 public sealed partial class MountTabViewModel : ObservableObject
 {
@@ -257,6 +265,20 @@ public sealed partial class MountTabViewModel : ObservableObject
     /// <summary>标签栏末尾的“＋”占位标签，固定宽度，不参与选中与关闭。</summary>
     public static MountTabViewModel CreatePlaceholder() => new();
 
+    /// <summary>
+    /// 助手搜索标签：专属独立检索视图，结果/预览与浏览标签互不覆盖。
+    /// 路径落在「我的电脑」仅为命令安全兜底（搜索视图下浏览 chrome 隐藏）。
+    /// </summary>
+    public static MountTabViewModel CreateAssistantSearch(KnowledgeSearchViewModel search, FileBrowserService files)
+    {
+        var tab = new MountTabViewModel(files)
+        {
+            SearchSession = search,
+        };
+        tab._sourceKind = TabSourceKind.AssistantSearch;
+        return tab;
+    }
+
     private void Initialize()
     {
         // 位置必须与初始路径一致：否则编辑态展开成空协议地址（file:///），
@@ -333,6 +355,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         TabSourceKind.Workspace => "空间",
         TabSourceKind.Local => "本地",
+        TabSourceKind.AssistantSearch => "搜索",
         _ => "远程",
     };
 
@@ -341,8 +364,12 @@ public sealed partial class MountTabViewModel : ObservableObject
     {
         TabSourceKind.Workspace => $"来源：工作空间（{Space.Name}）",
         TabSourceKind.Local => "来源：本地位置",
+        TabSourceKind.AssistantSearch => "来源：助手全库检索（独立结果标签）",
         _ => $"来源：远程位置（{RemoteLocation?.Name}）",
     };
+
+    /// <summary>助手搜索标签专属的独立检索结果视图模型（普通浏览标签为 null）。</summary>
+    public KnowledgeSearchViewModel? SearchSession { get; init; }
 
     // === 来源切换（工作空间 / 本地位置 / 远程位置）===
 
@@ -389,6 +416,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         get
         {
             if (CatalogDirectoryName is not null) return CatalogDirectoryName;
+            if (SourceKind == TabSourceKind.AssistantSearch) return "助手搜索";
             if (IsComputer) return ComputerPath;
             if (IsCurrentRemoteUri) return RemoteUri.Parse(CurrentPath).NameSegment;
             if (!IsLocal && _workspaceSpace is not null) return _workspaceSpace.Name;

@@ -48,6 +48,15 @@ public sealed class KnowledgeSearchService
         public string Hash { get; set; } = string.Empty;
         public string RelativePath { get; set; } = string.Empty;
         public string FullPath { get; set; } = string.Empty;
+
+        /// <summary>
+        /// 命中所属空间根目录（跨库检索时逐空间填；单库检索为空 = 用当前标签空间）。
+        /// 助手全库搜索的结果必须带这个，预览/打开才不会错按当前标签解析。
+        /// </summary>
+        public string SpacePath { get; set; } = string.Empty;
+
+        /// <summary>命中所属空间名（助手结果列表标注来源用；单库检索留空）。</summary>
+        public string SpaceName { get; set; } = string.Empty;
         public string Format { get; set; } = string.Empty;
         public long Size { get; set; }
         public DateTimeOffset Mtime { get; set; }

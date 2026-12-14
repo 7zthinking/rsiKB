@@ -48,22 +48,28 @@ public sealed class AssistantSearchService
         5. 回答用中文，简洁列出关键文件名与所在目录。
         """;
 
-    /// <summary>提问：返回答复文本 + 可灌进检索视图的命中。</summary>
-    public async Task<AssistantReply> AskAsync(string question, CancellationToken ct = default)
+    /// <summary>
+    /// 提问：返回答复文本 + 可灌进检索视图的命中。
+    /// <paramref name="focusSpaceIds"/> 为会话级聚焦条件（空 = 全知识库），按空间 ID 过滤。
+    /// </summary>
+    public async Task<AssistantReply> AskAsync(string question, IReadOnlyCollection<Guid>? focusSpaceIds = null,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(question))
             return new AssistantReply("请输入要查找的内容。", null, [], "问题为空");
 
         var config = _configuration();
+        var scope = NormalizeScope(config, focusSpaceIds);
         var resolution = LlmModelResolver.Resolve(config, LlmFeatures.AssistantSearch);
         var tools = BuildTools(config);
+        var systemPrompt = BuildSystemPrompt(config, scope);
 
         // ---- 首选：function calling ----
         if (resolution.Model is { } model)
         {
             var messages = new List<LlmMessage>
             {
-                new("system", SystemPrompt),
+                new("system", systemPrompt),
                 new("user", question),
             };
 
@@ -74,13 +80,13 @@ public sealed class AssistantSearchService
 
             if (result.Ok && result.Content is { Length: > 0 } answer)
             {
-                var outcome = RunUnifiedSearch(config, ExtractFinalQuery(question, result.Traces));
+                var outcome = RunUnifiedSearch(config, ExtractFinalQuery(question, result.Traces), scope);
                 return new AssistantReply(answer, outcome, result.Traces, BuildStatus(result));
             }
 
-            // 模型不支持 tools 或调用失败：退化为「LLM 改写查询 + 宿主跨库检索」
+            // 模型不支持 tools 或调用失败：退化为「LLM 改写查询 + 宿主跨库语义检索」
             var rewritten = await RewriteQueryAsync(model, question, ct);
-            var fallbackOutcome = RunUnifiedSearch(config, rewritten ?? question);
+            var fallbackOutcome = RunUnifiedSearch(config, rewritten ?? question, scope);
             var note = result.ToolsSupported
                 ? "模型未能完成工具调用，已用改写后的查询直接检索。"
                 : "当前模型不支持工具调用，已改写查询后直接检索。";
@@ -89,11 +95,29 @@ public sealed class AssistantSearchService
                 fallbackOutcome, result.Traces, note);
         }
 
-        // ---- LLM 不可用：直接跨库检索，明确告知原因 ----
-        var direct = RunUnifiedSearch(config, question);
+        // ---- LLM 不可用：直接跨库检索，明确告知原因（走同一套语义检索，不是空转）----
+        var direct = RunUnifiedSearch(config, question, scope);
         return new AssistantReply(
             $"未能调用大模型（{resolution.Error}），已按原问题直接检索。",
             direct, [], resolution.Error ?? "未配置模型");
+    }
+
+    /// <summary>把聚焦空间 ID 收敛到当前配置里真实存在的空间；空集合 = 不过滤（全库）。</summary>
+    private static HashSet<Guid>? NormalizeScope(AppConfiguration config, IReadOnlyCollection<Guid>? focusSpaceIds)
+    {
+        if (focusSpaceIds is null || focusSpaceIds.Count == 0) return null;
+        var valid = new HashSet<Guid>(config.Spaces.Select(s => s.Id));
+        var scope = new HashSet<Guid>(focusSpaceIds.Where(valid.Contains));
+        return scope.Count == 0 ? null : scope;
+    }
+
+    /// <summary>系统提示注入聚焦条件：模型调 search_kb 时不得越出聚焦的知识库。</summary>
+    private static string BuildSystemPrompt(AppConfiguration config, HashSet<Guid>? scope)
+    {
+        if (scope is null) return SystemPrompt;
+        var names = config.Spaces.Where(s => scope.Contains(s.Id)).Select(s => s.Name).ToList();
+        return SystemPrompt + $"\n\n【附加条件】本次只在以下知识库中检索：{string.Join("、", names)}。" +
+               "调用 search_kb 时必须传这些库的 space 参数，不要检索其他知识库。";
     }
 
     private static string BuildStatus(LlmToolChatResult result) =>
@@ -162,10 +186,13 @@ public sealed class AssistantSearchService
 
     /// <summary>
     /// 跨知识库统一检索：逐空间跑同一套语义检索，按分数归并。
+    /// <para>focusSpaceIds 为空 = 全库；否则只搜聚焦空间。</para>
     /// <para>空间未建索引时跳过（不报错）；命中按 Score 降序，最多保留 50 条。</para>
     /// </summary>
-    public KnowledgeSearchService.SearchOutcome RunUnifiedSearch(AppConfiguration config, string query)
+    public KnowledgeSearchService.SearchOutcome RunUnifiedSearch(AppConfiguration config, string query,
+        IReadOnlyCollection<Guid>? focusSpaceIds = null)
     {
+        var scope = NormalizeScope(config, focusSpaceIds);
         var hits = new List<KnowledgeSearchService.SearchHit>();
         var totalEntries = 0;
         var totalCandidates = 0;
@@ -174,8 +201,10 @@ public sealed class AssistantSearchService
 
         foreach (var space in config.Spaces)
         {
+            if (scope is not null && !scope.Contains(space.Id)) continue;
             if (string.IsNullOrWhiteSpace(space.Path)) continue;
-            var metadataPath = Path.Combine(SpaceMount.Of(space), ".7z");
+            var root = SpaceMount.Of(space);
+            var metadataPath = Path.Combine(root, ".7z");
             if (!Directory.Exists(Path.Combine(metadataPath, "catalog"))) continue;
 
             try
@@ -184,6 +213,15 @@ public sealed class AssistantSearchService
                 totalEntries += outcome.TotalEntries;
                 totalCandidates += outcome.TotalCandidates;
                 usedFts |= outcome.UsedFts;
+                // 跨库命中必须带空间根/名，预览与打开才不会按「当前标签的空间」误解析
+                foreach (var hit in outcome.Hits)
+                {
+                    hit.SpacePath = root;
+                    hit.SpaceName = space.Name;
+                    // FullPath 填绝对路径：助手标签无 WorkspaceSpace，预览/图标/打开据此直取，
+                    // 不再误按「当前标签的空间」解析（单库语义检索仍保留相对路径语义）
+                    hit.FullPath = Path.Combine(root, hit.RelativePath);
+                }
                 hits.AddRange(outcome.Hits);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

@@ -97,7 +97,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         var assistantSearch = new Services.AssistantSearchService(() => _configuration);
         Assistant = new AssistantViewModel(
             _configuration,
-            (question, ct) => assistantSearch.AskAsync(question, ct),
+            (question, scope, ct) => assistantSearch.AskAsync(question, scope, ct),
             () => SelectedTab?.CurrentPath,
             () => SelectedTab?.SelectedFile is { IsDirectory: false } file ? Path.GetExtension(file.Name) : null,
             () => PluginBridge.Instance?.GetAssistantNotifications() ?? [],
@@ -167,30 +167,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         RefreshTeamMemberCommand = new AsyncRelayCommand<TeamShareMemberNode>(_teamShare.RefreshMemberAsync);
         OpenSharedItemCommand = new RelayCommand<SharedSpaceItem>(_teamShare.OpenSharedItem, item => item is not null);
         OpenTeamShareNodeCommand = new RelayCommand<SharedSpaceItem>(_teamShare.OpenTeamShareNode, item => item is not null);
-        KnowledgeSearch.OpenRequested = OpenSearchHit;
-        KnowledgeSearch.OpenFolderRequested = OpenSearchHitFolder;
-        KnowledgeSearch.IconResolver = ResolveHitIcon;
-        // SearchHit.FullPath 存的是空间内相对路径（团队命中才是 kbea-team:// 编码），
-        // 直接丢给预览会 File.Exists 失败 → 预览区只剩占位文案。本地命中必须先拼空间根。
-        KnowledgeSearch.PreviewLoader = path =>
-        {
-            if (TeamHitRef.Decode(path) is not null) return _teamShare.LoadPreviewFor(path);
-            var space = SelectedTab?.WorkspaceSpace;
-            if (space is null || string.IsNullOrWhiteSpace(space.Path)) return (null, "预览不可用。");
-            return _teamShare.LoadPreviewFor(Path.Combine(space.Path, path));
-        };
-        // IsSearchView/IsBrowserView 依赖 KnowledgeSearch.IsSearching（跨 ViewModel 计算属性），
-        // 必须转发通知，否则 Reset() 退出检索视图时 UI 不会切换
-        KnowledgeSearch.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(KnowledgeSearchViewModel.IsSearching))
-            {
-                OnPropertyChanged(nameof(IsSearchView));
-                OnPropertyChanged(nameof(IsBrowserView));
-                OnPropertyChanged(nameof(IsEmptyView));
-                OnPropertyChanged(nameof(IsBrowserChromeVisible));
-            }
-        };
+        ConfigureSearch(KnowledgeSearch);
         _monitor.Changed += MonitorChanged;
         Load();
     }
@@ -219,7 +196,17 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public ObservableCollection<ToolbarGroupVm> PluginToolbarGroups { get; } = [];
 
     /// <summary>语义检索视图状态。</summary>
-    public KnowledgeSearchViewModel KnowledgeSearch { get; } = new();
+    /// <summary>「我的电脑」等浏览标签共用的默认语义检索视图。</summary>
+    public KnowledgeSearchViewModel DefaultKnowledgeSearch { get; } = new();
+
+    /// <summary>
+    /// 当前活动检索视图：助手搜索标签用自己的独立实例（结果/预览不与浏览标签互相覆盖），
+    /// 其余标签走默认实例。
+    /// </summary>
+    public KnowledgeSearchViewModel KnowledgeSearch =>
+        SelectedTab?.SourceKind == TabSourceKind.AssistantSearch && SelectedTab.SearchSession is { } session
+            ? session
+            : DefaultKnowledgeSearch;
     public ObservableCollection<string> Favorites { get; } = [];
 
     /// <summary>当前浏览目录是否已收藏（驱动工具栏收藏按钮的星星/文字切换）。</summary>
@@ -331,6 +318,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             OnPropertyChanged(nameof(IsEmptyView));
             OnPropertyChanged(nameof(IsBrowserChromeVisible));
             OnPropertyChanged(nameof(IsWorkspaceTab));
+            OnPropertyChanged(nameof(KnowledgeSearch));
             OnPropertyChanged(nameof(SearchAddressText));
             OnPropertyChanged(nameof(SelectedTabItem));
             OnPropertyChanged(nameof(IsCurrentPathFavorited));
@@ -388,7 +376,9 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     // 编目视图（选目录节点）独占整个内容区，此时隐藏浏览器 chrome（地址栏/工具栏），避免与编目列表叠加
     public bool IsBrowserChromeVisible => !IsCatalogView && (SelectedTab is not null || IsSearchView);
     /// <summary>检索结果态的地址栏文案：显示结果归属的位置。</summary>
-    public string SearchAddressText => $"搜索结果：位置“{SelectedTab?.WorkspaceSpace?.Name ?? SelectedTab?.CurrentPath ?? string.Empty}”";
+    public string SearchAddressText => SelectedTab?.SourceKind == TabSourceKind.AssistantSearch
+        ? $"助手搜索：{Assistant.ScopeLabel}全知识库"
+        : $"搜索结果：位置“{SelectedTab?.WorkspaceSpace?.Name ?? SelectedTab?.CurrentPath ?? string.Empty}”";
     public bool IsSidebarVisible { get => _isSidebarVisible; set => SetProperty(ref _isSidebarVisible, value); }
 
     /// <summary>
@@ -428,20 +418,64 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// <summary>右下角助手（静默提醒 + 知识库搜索）。</summary>
     public AssistantViewModel Assistant { get; }
 
-    /// <summary>把助手的跨库检索命中灌进现有语义检索视图（结果仍在当前浏览窗口显示）。</summary>
+    /// <summary>
+    /// 把助手的跨库检索命中灌进专属「助手搜索」标签的独立检索视图：
+    /// 复用同一个标签（首次新建、之后刷新），不再抢占当前浏览窗口、不与右侧预览叠加。
+    /// </summary>
     private void ApplyAssistantOutcome(KBEA.Core.Knowledge.KnowledgeSearchService.SearchOutcome outcome)
     {
-        KnowledgeSearch.Apply(outcome);
-        KnowledgeSearch.IsSearching = true;
-        // 助手检索同样是「检索结果」位置：地址栏切到 search:// 并入历史，后退才能回到之前的目录
-        SelectedTab?.EnterSearchLocation(Assistant.LastQuery ?? string.Empty, SelectedTab?.WorkspaceSpace?.Name);
+        var (tab, session) = EnsureAssistantSearchTab();
+        session.Apply(outcome);
+        session.ResultTitle = Assistant.ScopeLabel + session.ResultTitle;
+        session.IsSearching = true;
         IsCatalogView = false;
+        if (!ReferenceEquals(SelectedTab, tab)) SelectedTab = tab;
         OnPropertyChanged(nameof(IsSearchView));
         OnPropertyChanged(nameof(IsBrowserView));
         OnPropertyChanged(nameof(IsEmptyView));
         GlobalStatus = outcome.Hits.Count == 0
             ? "助手检索未找到匹配文件。"
             : $"助手检索命中 {outcome.Hits.Count} 项（候选 {outcome.TotalCandidates} 项）。";
+    }
+
+    /// <summary>取（或首次创建）复用型助手搜索标签及其独立 SearchSession。</summary>
+    private (MountTabViewModel Tab, KnowledgeSearchViewModel Session) EnsureAssistantSearchTab()
+    {
+        var existing = Tabs.FirstOrDefault(t => t.SourceKind == TabSourceKind.AssistantSearch);
+        if (existing?.SearchSession is { } found) return (existing, found);
+        var session = new KnowledgeSearchViewModel();
+        ConfigureSearch(session);
+        var tab = MountTabViewModel.CreateAssistantSearch(session, _files);
+        AddTab(tab);
+        return (tab, session);
+    }
+
+    /// <summary>给一个检索视图注入打开/预览/图标回调与视图切换通知（默认实例与助手实例共用）。</summary>
+    private void ConfigureSearch(KnowledgeSearchViewModel vm)
+    {
+        vm.OpenRequested = OpenSearchHit;
+        vm.OpenFolderRequested = OpenSearchHitFolder;
+        vm.IconResolver = ResolveHitIcon;
+        // FullPath：团队命中是 kbea-team:// 编码；助手跨库命中已填成绝对路径；
+        // 单库语义检索仍是空间内相对路径 → 按当前标签空间拼。三条路径分别处理。
+        vm.PreviewLoader = path =>
+        {
+            if (TeamHitRef.Decode(path) is not null) return _teamShare.LoadPreviewFor(path);
+            if (Path.IsPathRooted(path)) return _teamShare.LoadPreviewFor(path);
+            var space = SelectedTab?.WorkspaceSpace;
+            if (space is null || string.IsNullOrWhiteSpace(space.Path)) return (null, "预览不可用。");
+            return _teamShare.LoadPreviewFor(Path.Combine(space.Path, path));
+        };
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(KnowledgeSearchViewModel.IsSearching))
+            {
+                OnPropertyChanged(nameof(IsSearchView));
+                OnPropertyChanged(nameof(IsBrowserView));
+                OnPropertyChanged(nameof(IsEmptyView));
+                OnPropertyChanged(nameof(IsBrowserChromeVisible));
+            }
+        };
     }
 
     /// <summary>同步侧栏时抑制「清空选中态」，由调用方立即重建选中项。</summary>
@@ -839,13 +873,21 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         }
     }
 
+    /// <summary>
+    /// 命中的空间根：助手跨库命中带 SpacePath（直接返回）；单库命中回退当前标签的空间。
+    /// </summary>
+    private static string HitRoot(KnowledgeSearchService.SearchHit hit, MountTabViewModel? tab)
+        => !string.IsNullOrWhiteSpace(hit.SpacePath)
+            ? hit.SpacePath
+            : tab?.WorkspaceSpace?.Path ?? string.Empty;
+
     /// <summary>检索命中 → 图标绝对路径（空间根 + 相对路径；团队命中给空走通用图标）。</summary>
     private (string Path, bool IsDirectory) ResolveHitIcon(KnowledgeSearchService.SearchHit hit)
     {
         if (TeamHitRef.Decode(hit.FullPath) is not null) return (string.Empty, false);
-        var space = SelectedTab?.WorkspaceSpace;
-        if (space is null || string.IsNullOrWhiteSpace(space.Path)) return (string.Empty, false);
-        return (Path.Combine(space.Path, hit.RelativePath), string.IsNullOrEmpty(Path.GetExtension(hit.RelativePath)));
+        var root = HitRoot(hit, SelectedTab);
+        if (string.IsNullOrWhiteSpace(root)) return (string.Empty, false);
+        return (Path.Combine(root, hit.RelativePath), string.IsNullOrEmpty(Path.GetExtension(hit.RelativePath)));
     }
 
     /// <summary>打开检索命中文件的所在文件夹：新标签定位到目标目录（团队共享命中不支持）。</summary>
@@ -856,12 +898,14 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             GlobalStatus = "团队共享文件暂不支持定位所在文件夹。";
             return;
         }
-        var space = SelectedTab?.WorkspaceSpace;
-        if (space is null) return;
-        var fullPath = Path.Combine(space.Path, hit.RelativePath);
-        var target = File.Exists(fullPath) ? Path.GetDirectoryName(fullPath) : space.Path;
+        var root = HitRoot(hit, SelectedTab);
+        if (string.IsNullOrWhiteSpace(root)) return;
+        var fullPath = Path.Combine(root, hit.RelativePath);
+        var target = File.Exists(fullPath) ? Path.GetDirectoryName(fullPath) : root;
         if (string.IsNullOrEmpty(target) || !Directory.Exists(target)) return;
-        OpenSpace(space, forceNew: true);
+        var space = _configuration.Spaces.FirstOrDefault(s => string.Equals(SpaceMount.Of(s), root, StringComparison.OrdinalIgnoreCase));
+        if (space is not null) OpenSpace(space, forceNew: true);
+        else SelectedTab?.Navigate(target, recordHistory: false);
         SelectedTab?.SelectCatalogFile(Directory.Exists(fullPath) ? fullPath : Path.Combine(target, Path.GetFileName(fullPath)));
         ExitSearchIfActive();
         GlobalStatus = $"已定位到 {target}";
@@ -882,9 +926,10 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             return;
         }
         var tab = SelectedTab;
-        var space = tab?.WorkspaceSpace;
-        if (tab is null || space is null) return;
-        var fullPath = Path.Combine(space.Path, hit.RelativePath);
+        if (tab is null) return;
+        var root = HitRoot(hit, tab);
+        if (string.IsNullOrWhiteSpace(root)) return;
+        var fullPath = Path.Combine(root, hit.RelativePath);
         if (!File.Exists(fullPath) && !Directory.Exists(fullPath))
         {
             GlobalStatus = "文件已不存在（可能已被移动或删除）。";
