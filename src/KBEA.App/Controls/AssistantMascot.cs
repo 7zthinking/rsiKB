@@ -1,20 +1,24 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace KBEA.App.Controls;
 
 /// <summary>
-/// 知识助手形象（分层结构，支持 branding 定制）：
-/// - 身体层：内置矢量（上面 2/3 个圆 + 下面 1/3 切平 + 两只短脚），或发行方提供的整张 PNG 贴图；
-/// - 眼睛层：始终是内置矢量（横杠 / 圆点 / 弧形笑眼 / 横杠+眼珠），独立于身体，可整体平移、调间距、换色；
-/// - 眼睛小动画（空闲随机播放 + 点击笑眼）可通过 branding 关闭，关闭后眼睛保持静态横杠。
-/// 纯代码构建（不用 XAML Trigger）：ControlTemplate 里只允许 EventTrigger，用代码更省事也更好验证。
+/// 知识助手形象（支持 branding 两种模式）：
+/// - <b>精灵图模式（sprite，默认）</b>：4 套动作（read/think/look/sleep）× 36 帧 6×6 精灵图，
+///   用 CompositionTarget.Rendering + Stopwatch 按 12fps 裁切播放；静态 PNG 用于加载失败降级。
+/// - <b>简单替换模式（simple）</b>：保留原有「身体贴图（或内置矢量）+ 内置眼睛层 + 眼睛小动画」，
+///   眼睛可整体平移、调间距、换色，动画可用 branding 关闭。
+/// 两模式由 branding 的 assistant-mode 切换；纯代码构建（不用 XAML Trigger）。
 /// </summary>
 public sealed class AssistantMascot : ContentControl
 {
@@ -31,6 +35,26 @@ public sealed class AssistantMascot : ContentControl
     public const double DefaultEyesSpacing = 17;
     private const double EyeCenterY = 17;
     private const double EyesCenterX = 28;
+
+    // ---- 精灵图模式：4 套动作 × 36 帧，6 列 × 6 行，单帧 256×256，12fps ----
+    public const double SpriteDesignSize = 72;
+    private const int SpriteFrameCount = 36;
+    private const int SpriteColumns = 6;
+    private const int SpriteFrameSize = 256;
+    private const double SpriteFps = 12;
+
+    private enum AssistantMode { Sprite, Simple }
+
+    private readonly Canvas _rootCanvas;
+    private readonly Image _spriteImage;
+    private readonly Stopwatch _spriteClock = new();
+    private CroppedBitmap[] _spriteFrames = [];
+    private int _lastSpriteFrame = -1;
+    private AssistantMode _mode = AssistantMode.Sprite;
+    private string _currentAction = "look";
+    private readonly Dictionary<string, ImageSource> _spriteOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private ImageSource? _staticOverride;
+    private bool _spriteRenderingHooked;
 
     private readonly Canvas _bodyLayer;
     private readonly Image _bodyImage;
@@ -56,12 +80,24 @@ public sealed class AssistantMascot : ContentControl
 
     public AssistantMascot()
     {
-        Width = DesignWidth;
-        Height = DesignHeight;
+        Width = SpriteDesignSize;
+        Height = SpriteDesignSize;
         Cursor = Cursors.Hand;
         Focusable = false;
 
-        var canvas = new Canvas { Width = DesignWidth, Height = DesignHeight };
+        _rootCanvas = new Canvas { Width = SpriteDesignSize, Height = SpriteDesignSize };
+        var canvas = _rootCanvas;
+
+        // 精灵图层：默认形象；simple 模式下隐藏
+        _spriteImage = new Image
+        {
+            Width = SpriteDesignSize,
+            Height = SpriteDesignSize,
+            Stretch = Stretch.Uniform,
+            SnapsToDevicePixels = true,
+            Visibility = Visibility.Collapsed
+        };
+        canvas.Children.Add(_spriteImage);
 
         // 身体层：矢量 2/3 圆 + 短脚（贴图模式下整体隐藏）
         _bodyLayer = new Canvas();
@@ -125,6 +161,7 @@ public sealed class AssistantMascot : ContentControl
         canvas.Children.Add(_eyesLayer);
 
         Content = new Viewbox { Stretch = Stretch.Uniform, Child = canvas };
+        ApplyMode();
 
         _idleTimer.Tick += (_, _) => PlayRandomIdle();
         _holdTimer.Tick += (_, _) =>
@@ -134,13 +171,74 @@ public sealed class AssistantMascot : ContentControl
             ScheduleIdle();
         };
 
-        Loaded += (_, _) => Start();
+        Loaded += (_, _) =>
+        {
+            Start();
+            if (_mode == AssistantMode.Sprite) SetAssistantAction(_currentAction, force: true);
+        };
         Unloaded += (_, _) => Stop();
     }
 
     private enum EyeState { Bars, Dots, Smile, Look }
 
-    // ---------- branding 定制入口 ----------
+    // ---------- 精灵图模式（sprite）----------
+
+    /// <summary>切换形象模式：true=精灵图动画（默认），false=简单替换（贴图 + 内置眼睛层）。</summary>
+    public void SetMode(bool sprite)
+    {
+        if ((_mode == AssistantMode.Sprite) == sprite) return;
+        _mode = sprite ? AssistantMode.Sprite : AssistantMode.Simple;
+        ApplyMode();
+        if (!IsLoaded) return;
+        if (sprite)
+        {
+            HookSpriteRendering();
+            SetAssistantAction(_currentAction, force: true);
+        }
+        else
+        {
+            UnhookSpriteRendering();
+            Start();
+        }
+    }
+
+    /// <summary>
+    /// 注入 branding 精灵图（键为 read/think/look/sleep），缺失的动作回落内置资源；
+    /// staticImage 用于精灵图加载失败时的静态降级。
+    /// </summary>
+    public void SetSpriteOverrides(IReadOnlyDictionary<string, ImageSource> sheets, ImageSource? staticImage = null)
+    {
+        _spriteOverrides.Clear();
+        foreach (var (action, source) in sheets)
+            if (!string.IsNullOrWhiteSpace(action) && source is not null)
+                _spriteOverrides[action] = source;
+        _staticOverride = staticImage;
+        if (_mode == AssistantMode.Sprite && IsLoaded) SetAssistantAction(_currentAction, force: true);
+    }
+
+    /// <summary>切换动作：read（检索）/ think（推理）/ look（空闲）/ sleep（休眠）。</summary>
+    public void SetAssistantAction(string action, bool force = false)
+    {
+        var normalized = string.IsNullOrWhiteSpace(action) ? "look" : action.Trim().ToLowerInvariant();
+        if (!force && normalized == _currentAction && _spriteFrames.Length > 0) return;
+        _currentAction = normalized;
+        if (_mode == AssistantMode.Sprite) LoadSpriteFrames(normalized);
+    }
+
+    private void ApplyMode()
+    {
+        var sprite = _mode == AssistantMode.Sprite;
+        _rootCanvas.Width = sprite ? SpriteDesignSize : DesignWidth;
+        _rootCanvas.Height = sprite ? SpriteDesignSize : DesignHeight;
+        Width = _rootCanvas.Width;
+        Height = _rootCanvas.Height;
+        _spriteImage.Visibility = sprite ? Visibility.Visible : Visibility.Collapsed;
+        _bodyLayer.Visibility = sprite ? Visibility.Collapsed : Visibility.Visible;
+        _bodyImage.Visibility = sprite || _bodyImage.Source is null ? Visibility.Collapsed : Visibility.Visible;
+        _eyesLayer.Visibility = sprite ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    // ---------- 简单替换模式（simple）：原有贴图 + 眼睛层 ----------
 
     /// <summary>设置身体贴图（透明 PNG）；null = 回到内置矢量形象。</summary>
     public void SetBodyImage(ImageSource? source)
@@ -149,12 +247,15 @@ public sealed class AssistantMascot : ContentControl
         {
             _bodyImage.Source = null;
             _bodyImage.Visibility = Visibility.Collapsed;
-            _bodyLayer.Visibility = Visibility.Visible;
+            if (_mode == AssistantMode.Simple) _bodyLayer.Visibility = Visibility.Visible;
             return;
         }
         _bodyImage.Source = source;
-        _bodyImage.Visibility = Visibility.Visible;
-        _bodyLayer.Visibility = Visibility.Collapsed;
+        if (_mode == AssistantMode.Simple)
+        {
+            _bodyImage.Visibility = Visibility.Visible;
+            _bodyLayer.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>眼睛小动画开关（branding 可关）：关闭后眼睛保持静态横杠，Cheer() 也不动。</summary>
@@ -203,9 +304,14 @@ public sealed class AssistantMascot : ContentControl
         }
     }
 
-    /// <summary>外部触发一次笑眼（点击圆钮、收到提醒时用）；动画被 branding 关闭时不动。</summary>
+    /// <summary>外部触发欢迎反馈：sprite 模式切到 look 动作；simple 模式播放笑眼（被 branding 关闭时不动）。</summary>
     public void Cheer()
     {
+        if (_mode == AssistantMode.Sprite)
+        {
+            if (_currentAction != "look") SetAssistantAction("look");
+            return;
+        }
         if (!_running) return;
         _holdTimer.Stop();
         ApplyEyes(EyeState.Smile);
@@ -217,6 +323,7 @@ public sealed class AssistantMascot : ContentControl
     private void Start()
     {
         _started = true;
+        if (_mode == AssistantMode.Sprite) { HookSpriteRendering(); return; }
         if (!_eyesAnimationEnabled) { ApplyEyes(EyeState.Bars, animate: false); return; }
         if (_running) return;
         _running = true;
@@ -227,8 +334,92 @@ public sealed class AssistantMascot : ContentControl
     private void Stop()
     {
         _running = false;
+        UnhookSpriteRendering();
         _idleTimer.Stop();
         _holdTimer.Stop();
+    }
+
+    // ---------- 精灵图帧播放 ----------
+
+    private void LoadSpriteFrames(string action)
+    {
+        ImageSource? source = _spriteOverrides.TryGetValue(action, out var custom) ? custom : null;
+        source ??= LoadBuiltInSprite(action);
+        if (source is not BitmapSource bitmap)
+        {
+            FallbackToStatic();
+            return;
+        }
+
+        try
+        {
+            var frames = new CroppedBitmap[SpriteFrameCount];
+            for (var i = 0; i < SpriteFrameCount; i++)
+            {
+                var rect = new Int32Rect(
+                    (i % SpriteColumns) * SpriteFrameSize,
+                    (i / SpriteColumns) * SpriteFrameSize,
+                    SpriteFrameSize, SpriteFrameSize);
+                var frame = new CroppedBitmap(bitmap, rect);
+                frame.Freeze();
+                frames[i] = frame;
+            }
+            _spriteFrames = frames;
+            _lastSpriteFrame = -1;
+            _spriteImage.Source = frames[0];
+            _spriteClock.Restart();
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            // 精灵图尺寸不符合 6×6×256 时降级为静态图，不让助手消失
+            FallbackToStatic();
+        }
+    }
+
+    private void FallbackToStatic()
+    {
+        _spriteFrames = [];
+        _lastSpriteFrame = -1;
+        _spriteImage.Source = _staticOverride ?? LoadBuiltInSprite("static");
+    }
+
+    private static BitmapSource? LoadBuiltInSprite(string action)
+    {
+        try
+        {
+            var uri = new Uri($"pack://application:,,,/assets/assistant/assistant_{action}.png", UriKind.Absolute);
+            var image = new BitmapImage(uri) { CacheOption = BitmapCacheOption.OnLoad };
+            image.Freeze();
+            return image;
+        }
+        catch (Exception ex) when (ex is UriFormatException or IOException or NotSupportedException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private void HookSpriteRendering()
+    {
+        if (_spriteRenderingHooked) return;
+        CompositionTarget.Rendering += OnSpriteRendering;
+        _spriteRenderingHooked = true;
+    }
+
+    private void UnhookSpriteRendering()
+    {
+        if (!_spriteRenderingHooked) return;
+        CompositionTarget.Rendering -= OnSpriteRendering;
+        _spriteRenderingHooked = false;
+    }
+
+    private void OnSpriteRendering(object? sender, EventArgs e)
+    {
+        if (_mode != AssistantMode.Sprite || _spriteFrames.Length != SpriteFrameCount) return;
+        if (!IsVisible || Window.GetWindow(this)?.WindowState == WindowState.Minimized) return;
+        var index = (int)(_spriteClock.Elapsed.TotalSeconds * SpriteFps) % SpriteFrameCount;
+        if (index == _lastSpriteFrame) return;
+        _spriteImage.Source = _spriteFrames[index];
+        _lastSpriteFrame = index;
     }
 
     private void ScheduleIdle()

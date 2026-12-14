@@ -37,6 +37,27 @@ public static class BrandingLoader
     /// <summary>小助手身体贴图路径（branding/ 下配置的文件名；未配置或文件缺失返回 null）。</summary>
     public static string? AssistantImagePath => FindAssistantImagePath(BrandingDirectory, Current);
 
+    /// <summary>小助手是否为精灵图模式（默认；只有显式写 simple 才走简单替换模式）。</summary>
+    public static bool IsAssistantSpriteMode(BrandingOptions options) =>
+        !string.Equals(options.AssistantMode, "simple", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>按动作定位 branding 目录里的精灵图文件（未配置或文件缺失返回 null → 回落内置资源）。</summary>
+    public static string? FindAssistantSpritePath(string brandingDirectory, BrandingOptions options, string action)
+    {
+        var name = action.Trim().ToLowerInvariant() switch
+        {
+            "read" => options.AssistantSpriteRead,
+            "think" => options.AssistantSpriteThink,
+            "look" => options.AssistantSpriteLook,
+            "sleep" => options.AssistantSpriteSleep,
+            "static" => options.AssistantSpriteStatic,
+            _ => string.Empty
+        };
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var path = Path.Combine(brandingDirectory, name);
+        return File.Exists(path) ? path : null;
+    }
+
     /// <summary>从磁盘读取品牌配置；文件缺失或解析失败时返回内置默认值。</summary>
     public static BrandingOptions Load() => Load(BrandingDirectory);
 

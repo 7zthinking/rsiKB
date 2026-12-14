@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
@@ -8,6 +9,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using KBEA.App.Branding;
 using KBEA.App.Controls;
 using KBEA.App.Services;
@@ -45,6 +47,20 @@ public partial class MainWindow : Window
         AssistantButton.ApplyTemplate();
         _assistantMascot = AssistantButton.Template.FindName("Mascot", AssistantButton) as Controls.AssistantMascot;
         ApplyAssistantBranding();
+        // 精灵图动作随问答状态切换：检索中 think、完成回到 read（simple 模式内部忽略）。
+        ViewModel.Assistant.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(AssistantViewModel.IsBusy))
+                _assistantMascot?.SetAssistantAction(ViewModel.Assistant.IsBusy ? "think" : "read");
+        };
+        // 长时间无操作（且气泡收起）→ sleep；任何输入恢复 look
+        _assistantSleepTimer.Tick += (_, _) =>
+        {
+            if (!ViewModel.Assistant.IsOpen) _assistantMascot?.SetAssistantAction("sleep");
+        };
+        _assistantSleepTimer.Start();
+        PreviewMouseDown += (_, _) => ResetAssistantIdle();
+        PreviewKeyDown += (_, _) => ResetAssistantIdle();
         // 气泡顶部把手：Thumb 会把鼠标事件标记为已处理，双击恢复默认尺寸同样要 handledEventsToo
         AssistantResizeGrip.AddHandler(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(AssistantResize_Reset), true);
         WindowChromeService.Attach(this);
@@ -938,9 +954,18 @@ public partial class MainWindow : Window
     private Point _assistantDownPoint;
     private bool _assistantOpenAtDown;
     private Controls.AssistantMascot? _assistantMascot;
+    private readonly DispatcherTimer _assistantSleepTimer = new() { Interval = TimeSpan.FromMinutes(5) };
     // 气泡尺寸：默认高度 = 窗口 1/3；用户拖过把手后按用户尺寸保留（本次会话内）
     private double _assistantPopupWidth = 360;
     private double _assistantPopupHeight;
+
+    /// <summary>任何输入都把休眠计时器归零；气泡收起时回到空闲动作。</summary>
+    private void ResetAssistantIdle()
+    {
+        _assistantSleepTimer.Stop();
+        _assistantSleepTimer.Start();
+        if (!ViewModel.Assistant.IsOpen) _assistantMascot?.SetAssistantAction("look");
+    }
 
     private void AssistantThumb_MouseDown(object sender, MouseButtonEventArgs e)
     {
@@ -976,7 +1001,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>对话气泡被收起（点别处 / Esc）→ 回到静默提醒模式。</summary>
-    private void AssistantPopup_Closed(object? sender, EventArgs e) => ViewModel.Assistant.Close();
+    private void AssistantPopup_Closed(object? sender, EventArgs e)
+    {
+        ViewModel.Assistant.Close();
+        _assistantMascot?.SetAssistantAction("look");
+        ResetAssistantIdle();
+    }
 
     /// <summary>
     /// 附加条件面板「点外面就关」：Popup 内任意按下都先经过这里（隧道事件）。
@@ -999,15 +1029,58 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 小助手形象 branding 定制：身体贴图（透明 PNG 替换矢量形象）+ 眼睛动画开关 +
-    /// 眼睛层位置/间距/颜色。任何一步失败都回落内置形象，与 logo 的容错策略一致。
+    /// 小助手 branding 两种模式：sprite（默认）= 精灵图动画，branding 目录里的 4 套精灵图可覆盖内置资源；
+    /// simple = 身体贴图（透明 PNG 替换矢量形象）+ 内置眼睛层（动画开关 / 位置 / 间距 / 颜色）。
+    /// 任何一步失败都静默回落内置形象，与 logo 的容错策略一致。
     /// </summary>
     private void ApplyAssistantBranding()
     {
         if (_assistantMascot is null) return;
         var branding = BrandingLoader.Current;
+        var spriteMode = BrandingLoader.IsAssistantSpriteMode(branding);
+        _assistantMascot.SetMode(spriteMode);
 
-        // 身体贴图：文件损坏时静默回落内置矢量
+        if (spriteMode)
+        {
+            var sheets = new Dictionary<string, ImageSource>();
+            foreach (var action in new[] { "read", "think", "look", "sleep" })
+            {
+                var path = BrandingLoader.FindAssistantSpritePath(BrandingLoader.BrandingDirectory, branding, action);
+                if (path is null) continue;
+                try
+                {
+                    var image = new BitmapImage(new Uri(path, UriKind.Absolute));
+                    image.Freeze();
+                    sheets[action] = image;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.IO.FileNotFoundException
+                                           or NotSupportedException or InvalidOperationException or UriFormatException)
+                {
+                    // 单张精灵图损坏：该动作回落内置资源
+                }
+            }
+
+            ImageSource? staticImage = null;
+            var staticPath = BrandingLoader.FindAssistantSpritePath(BrandingLoader.BrandingDirectory, branding, "static");
+            if (staticPath is not null)
+            {
+                try
+                {
+                    var image = new BitmapImage(new Uri(staticPath, UriKind.Absolute));
+                    image.Freeze();
+                    staticImage = image;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.IO.FileNotFoundException
+                                           or NotSupportedException or InvalidOperationException or UriFormatException)
+                {
+                    staticImage = null;
+                }
+            }
+            _assistantMascot.SetSpriteOverrides(sheets, staticImage);
+            return;
+        }
+
+        // ---- simple 模式：身体贴图 + 内置眼睛层 ----
         ImageSource? body = null;
         var imagePath = BrandingLoader.FindAssistantImagePath(BrandingLoader.BrandingDirectory, branding);
         if (imagePath is not null)
@@ -1021,7 +1094,6 @@ public partial class MainWindow : Window
         }
         _assistantMascot.SetBodyImage(body);
 
-        // 眼睛层：动画开关 + 位置/间距/颜色
         _assistantMascot.EyesAnimationEnabled = branding.AssistantEyesAnimation;
         _assistantMascot.SetEyesLayout(branding.AssistantEyesOffsetX, branding.AssistantEyesOffsetY,
             branding.AssistantEyesSpacing);
@@ -1033,6 +1105,8 @@ public partial class MainWindow : Window
     private void AssistantPopup_Opened(object? sender, EventArgs e)
     {
         _assistantMascot?.Cheer();
+        // 精灵图模式：对话展开后进入「认真查看」；simple 模式内部忽略该动作
+        _assistantMascot?.SetAssistantAction("read");
         ApplyAssistantPopupSize();
     }
 

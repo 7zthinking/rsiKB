@@ -28,3 +28,25 @@ accent: ""
 accent-soft: ""
 success: ""
 warning: ""
+
+# ---- 小助手形象：两种模式 ----
+# sprite（默认）= 四套动作精灵图动画；simple = 原「身体贴图 + 内置眼睛层」简单替换模式
+assistant-mode: sprite
+
+# sprite 模式：四套动作 + 静态降级图（相对 branding 目录；留空用程序内置素材）
+# 规格：6 列 × 6 行 = 36 帧，单帧 256×256，12fps，一轮 3 秒
+# 动作：read=认真查看（检索/生成）、think=翻书思考（推理/索引）、
+#       look=左右看看（空闲等待）、sleep=睡觉（长时间无操作）
+assistant-sprite-read: ""
+assistant-sprite-think: ""
+assistant-sprite-look: ""
+assistant-sprite-sleep: ""
+assistant-sprite-static: ""
+
+# simple 模式：身体贴图（透明 PNG，替换内置矢量形象）+ 内置眼睛层定制
+assistant-image: ""
+assistant-eyes-animation: true
+assistant-eyes-offset-x: 0
+assistant-eyes-offset-y: 0
+assistant-eyes-spacing: 0
+assistant-eyes-color: ""

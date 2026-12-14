@@ -37,9 +37,28 @@ public sealed class BrandingOptions
     /// <summary>警告色：警告提示。</summary>
     public string Warning { get; set; } = string.Empty;
 
-    // ---- 小助手形象（分层：身体贴图 + 内置眼睛层）----
+    // ---- 小助手形象：sprite（精灵图动画，默认）/ simple（贴图 + 内置眼睛层）----
 
-    /// <summary>小助手身体贴图文件名（相对 branding 目录，透明 PNG）。
+    /// <summary>助手模式：sprite = 四套动作精灵图动画；simple = 身体贴图 + 内置眼睛层（原模式）。
+    /// 大小写不敏感，其他值一律按 sprite 处理。</summary>
+    public string AssistantMode { get; set; } = "sprite";
+
+    /// <summary>「认真查看」精灵图文件名（相对 branding 目录，6×6 共 36 帧、单帧 256×256）。留空用内置资源。</summary>
+    public string AssistantSpriteRead { get; set; } = string.Empty;
+
+    /// <summary>「翻书思考」精灵图文件名。留空用内置资源。</summary>
+    public string AssistantSpriteThink { get; set; } = string.Empty;
+
+    /// <summary>「左右看看」（空闲）精灵图文件名。留空用内置资源。</summary>
+    public string AssistantSpriteLook { get; set; } = string.Empty;
+
+    /// <summary>「睡觉」（长时间无操作）精灵图文件名。留空用内置资源。</summary>
+    public string AssistantSpriteSleep { get; set; } = string.Empty;
+
+    /// <summary>精灵图加载失败时显示的静态透明 PNG 文件名。留空用内置静态图。</summary>
+    public string AssistantSpriteStatic { get; set; } = string.Empty;
+
+    /// <summary>simple 模式：小助手身体贴图文件名（相对 branding 目录，透明 PNG）。
     /// 提供则替换内置矢量形象，眼睛层仍由内置矢量绘制（保留动画）；留空用内置形象。</summary>
     public string AssistantImage { get; set; } = string.Empty;
 

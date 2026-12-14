@@ -29,6 +29,8 @@
   <ItemGroup>
     <PackageReference Include="MahApps.Metro.IconPacks.Lucide" Version="6.2.1" />
     <Resource Include="Assets\logo.png" />
+    <!-- 小助手精灵图（4 套动作 × 36 帧 + 静态降级图），Build Action=Resource，pack URI 加载 -->
+    <Resource Include="Assets\Assistant\*.png" />
     <None Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
