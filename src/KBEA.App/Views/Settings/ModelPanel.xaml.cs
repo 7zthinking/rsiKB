@@ -12,8 +12,9 @@ namespace KBEA.App.Views.Settings;
 /// <summary>
 /// 「模型配置」面板：两个子选项卡。
 /// <list type="bullet">
-/// <item><b>模型连接</b>：默认模型（只读显示，由列表「设为默认」决定，可清除）+ 端点表格
-/// （名称 / 模型名 / 端点 URL / Token / 测试连接 / 设为默认）。</item>
+/// <item><b>模型连接</b>：默认模型（只读显示，由列表「设为默认」决定，可清除）+ 端点列表
+/// （名称 / 模型名 / 端点 URL / Token / 能力均为只读显示，点行尾「编辑」打开竖排表单，
+/// 另有「测试连接」与「设为默认」）。</item>
 /// <item><b>功能指定</b>：列出所有需要 LLM 的功能（宿主内置 + 插件声明），每个功能下拉选已配好的模型；
 /// 未指定则用默认模型；未设默认模型时调用会失败并明确报错。</item>
 /// </list>
@@ -168,7 +169,8 @@ public partial class ModelPanel : UserControl
             CanUserAddRows = false,
             CanUserDeleteRows = false,
             AutoGenerateColumns = false,
-            IsReadOnly = false,
+            // 列表只读：编辑统一走行尾「编辑」按钮打开的竖排表单（原来一行内直接编辑太挤）
+            IsReadOnly = true,
             Height = 240,
             SelectionMode = DataGridSelectionMode.Single
         };
@@ -201,12 +203,9 @@ public partial class ModelPanel : UserControl
         grid.Columns.Add(new DataGridTemplateColumn
         {
             Header = "操作",
-            Width = new DataGridLength(190),
+            Width = new DataGridLength(240),
             CellTemplate = BuildActionCellTemplate()
         });
-
-        // 行内改名后默认模型引用可能失效：提交编辑时重新校验显示
-        grid.CellEditEnding += (_, _) => Dispatcher.BeginInvoke(new Action(RefreshDefaultModel));
 
         return grid;
     }
@@ -226,12 +225,9 @@ public partial class ModelPanel : UserControl
             var cbFactory = new FrameworkElementFactory(typeof(CheckBox));
             cbFactory.SetValue(CheckBox.ContentProperty, label);
             cbFactory.SetValue(CheckBox.WidthProperty, width);
-            cbFactory.SetValue(CheckBox.ToolTipProperty, $"勾选表示该模型具备「{label}」能力");
-            cbFactory.SetBinding(CheckBox.IsCheckedProperty, new Binding(prop)
-            {
-                Mode = BindingMode.TwoWay,
-                UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
-            });
+            cbFactory.SetValue(CheckBox.IsEnabledProperty, false); // 只读显示；修改走「编辑」表单
+            cbFactory.SetValue(CheckBox.ToolTipProperty, $"该模型是否具备「{label}」能力（点「编辑」修改）");
+            cbFactory.SetBinding(CheckBox.IsCheckedProperty, new Binding(prop) { Mode = BindingMode.OneWay });
             factory.AppendChild(cbFactory);
         }
 
@@ -264,6 +260,15 @@ public partial class ModelPanel : UserControl
         // 同一容器只挂一次按钮（模板复用时 Loaded 会重复触发）
         if (host.Children.Count > 0) return;
 
+        var editButton = new Button
+        {
+            Content = "编辑",
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(0, 0, 6, 0),
+            Tag = host
+        };
+        editButton.Click += OnEditClick;
+
         var testButton = new Button
         {
             Content = "测试连接",
@@ -281,6 +286,7 @@ public partial class ModelPanel : UserControl
         };
         defaultButton.Click += OnSetDefaultClick;
 
+        host.Children.Add(editButton);
         host.Children.Add(testButton);
         host.Children.Add(defaultButton);
     }
@@ -342,6 +348,143 @@ public partial class ModelPanel : UserControl
         RefreshDefaultModel();
     }
 
+    // ==================== 竖排编辑表单 ====================
+
+    private void OnEditClick(object sender, RoutedEventArgs e)
+    {
+        if (EndpointOf(sender) is { } endpoint) ShowEditDialog(endpoint);
+    }
+
+    /// <summary>
+    /// 弹窗编辑单个模型端点：各填写项纵向排列，不再挤在一行里。
+    /// 编辑的是临时副本，只有点「保存」才写回（取消不产生副作用）；
+    /// 改名时同步修正默认模型引用与功能指定里的引用。
+    /// </summary>
+    private void ShowEditDialog(LlmEndpointConfig endpoint)
+    {
+        var oldName = endpoint.Name;
+        var draft = new LlmEndpointConfig
+        {
+            Name = endpoint.Name,
+            Endpoint = endpoint.Endpoint,
+            Token = endpoint.Token,
+            Model = endpoint.Model,
+            CanText = endpoint.CanText,
+            CanVision = endpoint.CanVision,
+            CanToolCall = endpoint.CanToolCall,
+            CanReasoning = endpoint.CanReasoning
+        };
+
+        var nameBox = new TextBox { Text = draft.Name };
+        var modelBox = new TextBox { Text = draft.Model };
+        var endpointBox = new TextBox { Text = draft.Endpoint };
+        var tokenBox = new TextBox { Text = draft.Token };
+
+        var applyAbilities = new List<Action>();
+        var abilityRow = new WrapPanel { Margin = new Thickness(0, 6, 0, 10) };
+        void AddAbility(string label, Func<bool> get, Action<bool> set)
+        {
+            var box = new CheckBox { Content = label, IsChecked = get(), Margin = new Thickness(0, 0, 14, 0) };
+            abilityRow.Children.Add(box);
+            applyAbilities.Add(() => set(box.IsChecked == true));
+        }
+        AddAbility("文本", () => draft.CanText, v => draft.CanText = v);
+        AddAbility("识图", () => draft.CanVision, v => draft.CanVision = v);
+        AddAbility("工具", () => draft.CanToolCall, v => draft.CanToolCall = v);
+        AddAbility("思考", () => draft.CanReasoning, v => draft.CanReasoning = v);
+
+        var content = new StackPanel { Margin = new Thickness(20) };
+        content.Children.Add(SettingsUi.Title("编辑模型"));
+        content.Children.Add(SettingsUi.MakeRow("名称（引用此模型的标识）", nameBox));
+        content.Children.Add(SettingsUi.MakeRow("模型名（如 qwen3.5:4b / gpt-4o-mini）", modelBox));
+        content.Children.Add(SettingsUi.MakeRow("端点 URL", endpointBox));
+        content.Children.Add(SettingsUi.MakeRow("API Token", tokenBox));
+        content.Children.Add(new TextBlock { Text = "模型能力", FontWeight = FontWeights.SemiBold });
+        content.Children.Add(abilityRow);
+        content.Children.Add(SettingsUi.Hint(
+            "Token 会以明文保存在本地配置文件中。能力声明决定该模型能被哪些功能调度。",
+            new Thickness(0, 0, 0, 14)));
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+        var saveButton = new Button
+        {
+            Content = "保存", IsDefault = true,
+            Padding = new Thickness(16, 6, 16, 6), Margin = new Thickness(0, 0, 8, 0)
+        };
+        var cancelButton = new Button
+        {
+            Content = "取消", IsCancel = true,
+            Padding = new Thickness(16, 6, 16, 6)
+        };
+        buttons.Children.Add(saveButton);
+        buttons.Children.Add(cancelButton);
+        content.Children.Add(buttons);
+
+        var window = new Window
+        {
+            Title = $"编辑模型 · {endpoint.Name}",
+            Owner = Window.GetWindow(this),
+            Width = 460,
+            SizeToContent = SizeToContent.Height,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false,
+            Content = content
+        };
+
+        saveButton.Click += (_, _) =>
+        {
+            draft.Name = nameBox.Text.Trim();
+            draft.Model = modelBox.Text.Trim();
+            draft.Endpoint = endpointBox.Text.Trim();
+            draft.Token = tokenBox.Text.Trim();
+            foreach (var apply in applyAbilities) apply();
+
+            if (string.IsNullOrWhiteSpace(draft.Name))
+            {
+                MessageBox.Show(window, "请填写名称。", "模型配置", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            if (!LlmModelResolver.IsUsable(draft))
+            {
+                MessageBox.Show(window, "请至少填写端点地址与模型名。", "模型配置", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            endpoint.Name = draft.Name;
+            endpoint.Endpoint = draft.Endpoint;
+            endpoint.Token = draft.Token;
+            endpoint.Model = draft.Model;
+            endpoint.Capabilities = draft.Capabilities;
+
+            if (!string.Equals(oldName, draft.Name, StringComparison.Ordinal))
+            {
+                if (string.Equals(_config.DefaultModelRef, oldName, StringComparison.OrdinalIgnoreCase))
+                    _config.DefaultModelRef = draft.Name;
+                foreach (var key in _config.FeatureModels.Keys.ToList())
+                    if (string.Equals(_config.FeatureModels[key], oldName, StringComparison.OrdinalIgnoreCase))
+                        _config.FeatureModels[key] = draft.Name;
+            }
+
+            RefreshEndpointGrid();
+            RefreshDefaultModel();
+            RefreshFeatureTab();
+            window.DialogResult = true;
+            window.Close();
+        };
+        cancelButton.Click += (_, _) =>
+        {
+            window.DialogResult = false;
+            window.Close();
+        };
+
+        window.ShowDialog();
+    }
+
     private FrameworkElement BuildEndpointButtons()
     {
         var row = new StackPanel
@@ -377,6 +520,20 @@ public partial class ModelPanel : UserControl
         return _connectionHost.Content is StackPanel panel
             ? panel.Children.OfType<DataGrid>().FirstOrDefault()
             : null;
+    }
+
+    /// <summary>
+    /// LlmEndpointConfig 不实现 INotifyPropertyChanged：弹窗保存后必须重建 ItemsSource，
+    /// 否则列表仍显示编辑前的旧值。
+    /// </summary>
+    private void RefreshEndpointGrid()
+    {
+        if (FindGrid() is not { } grid) return;
+        var selected = grid.SelectedItem;
+        var source = grid.ItemsSource;
+        grid.ItemsSource = null;
+        grid.ItemsSource = source;
+        if (selected is not null) grid.SelectedItem = selected;
     }
 
     private void RefreshDefaultModel()
