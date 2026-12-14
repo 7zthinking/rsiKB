@@ -45,6 +45,8 @@
     <!-- 目录元数据（partial 的另一半）：基础层清单 / 类型要点 / 专题层自底向上摘要 -->
     <Compile Include="..\..\src\KBEA.Plugin.Wiki\KnowledgeIngestService.Directories.cs"
              Link="Core\%(Filename)%(Extension)" />
+    <Compile Include="..\..\src\KBEA.Plugin.Wiki\KnowledgeIngestService.Summary.cs"
+             Link="Core\%(Filename)%(Extension)" />
     <Compile Include="..\..\src\KBEA.Plugin.Wiki\ContentPreview.cs"
              Link="Core\%(Filename)%(Extension)" />
     <!-- 品牌固化配置（App 层）：以源码方式编入以便单测 -->

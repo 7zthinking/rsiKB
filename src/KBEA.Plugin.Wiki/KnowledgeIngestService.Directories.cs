@@ -339,6 +339,22 @@ public sealed partial class KnowledgeIngestService
                 try
                 {
                     var signature = BuildChildrenSignature(entry);
+                    // 空目录没有可汇集的子项，直接落「空文件夹」，不调 LLM（单条更新同此规则）
+                    if (entry.Children.Count == 0)
+                    {
+                        if (string.Equals(entry.Summary, "空文件夹", StringComparison.Ordinal)
+                            && string.Equals(entry.SummarySignature, signature, StringComparison.Ordinal))
+                        {
+                            Interlocked.Increment(ref skipped);
+                            return;
+                        }
+                        entry.Summary = "空文件夹";
+                        entry.SummarySource = "mechanical";
+                        entry.SummarySignature = signature;
+                        entry.SemanticAt = DateTimeOffset.Now;
+                        Interlocked.Increment(ref generated);
+                        return;
+                    }
                     if (!string.IsNullOrWhiteSpace(entry.Summary)
                         && string.Equals(entry.SummarySignature, signature, StringComparison.Ordinal))
                     {

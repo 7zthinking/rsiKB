@@ -752,9 +752,22 @@
                                                     </Border>
                                                 </StackPanel>
 
-                                                <!-- 语义摘要：全面板唯一需要「被看见」的内容，单独成块 -->
+                                                <!-- 语义摘要：全面板唯一需要「被看见」的内容，单独成块。
+                                                     标题行右侧挂「编辑/更新」两个小标签（WIKI 插件已加载且本机条目才显示）。 -->
+                                                <DockPanel Margin="0,10,0,4"
+                                                           Visibility="{Binding SelectedTab.HasWikiMetadata, Converter={StaticResource BoolToVisibility}}">
+                                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                                                                Visibility="{Binding SelectedTab.CanEditSummary, Converter={StaticResource BoolToVisibility}}">
+                                                        <Button Content="编辑" Style="{StaticResource ToolbarButton}" FontSize="11" Padding="8,2" Margin="0,0,4,0"
+                                                                Command="{Binding SelectedTab.SummaryEditCommand}"
+                                                                ToolTip="手动编辑这条摘要（清空保存 = 清除摘要，交给索引重新生成）" />
+                                                        <Button Content="更新" Style="{StaticResource ToolbarButton}" FontSize="11" Padding="8,2"
+                                                                Command="{Binding SelectedTab.SummaryRefreshCommand}"
+                                                                ToolTip="调用当前「知识WIKI 摘要」模型重新生成这条摘要" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="语义摘要" Style="{StaticResource PreviewSubLabel}" Margin="0" />
+                                                </DockPanel>
                                                 <StackPanel Visibility="{Binding SelectedTab.HasWikiSummary, Converter={StaticResource BoolToVisibility}}">
-                                                    <TextBlock Text="语义摘要" Style="{StaticResource PreviewSubLabel}" Margin="0,0,0,4" />
                                                     <Border Style="{StaticResource PreviewSummaryBox}">
                                                         <StackPanel>
                                                             <TextBlock Text="{Binding SelectedTab.WikiSummary}" TextWrapping="Wrap" FontSize="12" LineHeight="19" />
@@ -887,6 +900,35 @@
                                         </Border>
                                     </preview:PreviewSectionPanel>
                                 </ScrollViewer>
+
+                                <!-- 摘要浮动编辑面板：覆盖预览列的浮层（不用 Popup——closed 状态会干扰 UIA 树遍历，
+                                     冒烟里表现为 chrome 工具栏被吞）；点遮罩即关闭，不会误保存 -->
+                                <Grid Grid.Row="0" Grid.RowSpan="2" Focusable="False"
+                                      Visibility="{Binding SelectedTab.IsSummaryEditorOpen, Converter={StaticResource BoolToVisibility}}">
+                                    <Border Background="#66000000" MouseLeftButtonDown="SummaryEditorBackdrop_Click" />
+                                    <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1" CornerRadius="8" Padding="16" Width="540"
+                                            VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.3" Color="#FF000000" />
+                                        </Border.Effect>
+                                        <StackPanel>
+                                            <TextBlock Text="编辑语义摘要" FontSize="14" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding SelectedTab.SelectedFile.Name}" FontSize="11" Margin="0,4,0,0"
+                                                       Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis" />
+                                            <TextBox Text="{Binding SelectedTab.SummaryDraft, UpdateSourceTrigger=PropertyChanged}"
+                                                     AcceptsReturn="True" TextWrapping="Wrap" Height="220" Margin="0,10,0,0"
+                                                     VerticalScrollBarVisibility="Auto" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                                                <Button Content="取消" Style="{StaticResource ToolbarButton}"
+                                                        Command="{Binding SelectedTab.SummaryEditCancelCommand}" />
+                                                <Button Content="保存" Style="{StaticResource PrimaryButton}" Margin="8,0,0,0"
+                                                        Command="{Binding SelectedTab.SummaryEditSaveCommand}"
+                                                        ToolTip="保存后摘要来源标记为「人工编辑」；清空保存 = 清除摘要" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
                             </Grid>
                         </Border>
                     </Grid>

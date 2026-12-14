@@ -163,6 +163,45 @@ public sealed partial class MountTabViewModel : ObservableObject
         private set { if (SetProperty(ref _hasWikiMetadata, value)) OnPropertyChanged(nameof(HasExtensionTabs)); }
     }
 
+    private bool _canEditSummary;
+
+    /// <summary>
+    /// 语义摘要是否可以「编辑 / 更新」：本机知识库内的文件或目录才有落盘的摘要记录；
+    /// 远程/普通目录标签页只读。预览面板摘要区的两个标签按它显隐。
+    /// </summary>
+    public bool CanEditSummary
+    {
+        get => _canEditSummary;
+        private set { if (SetProperty(ref _canEditSummary, value)) { SummaryEditCommand?.NotifyCanExecuteChanged(); SummaryRefreshCommand?.NotifyCanExecuteChanged(); } }
+    }
+
+    private bool _isSummaryEditorOpen;
+
+    /// <summary>摘要浮动编辑面板是否打开（Popup 绑定 IsOpen，点外面板自动关闭并回写 false）。</summary>
+    public bool IsSummaryEditorOpen
+    {
+        get => _isSummaryEditorOpen;
+        private set { if (SetProperty(ref _isSummaryEditorOpen, value)) SummaryEditSaveCommand?.NotifyCanExecuteChanged(); }
+    }
+
+    private string _summaryDraft = string.Empty;
+
+    /// <summary>浮动编辑面板里的草稿文本（打开时带入当前摘要，保存时写回）。</summary>
+    public string SummaryDraft
+    {
+        get => _summaryDraft;
+        set => SetProperty(ref _summaryDraft, value);
+    }
+
+    private bool _isSummaryBusy;
+
+    /// <summary>摘要更新/保存进行中：禁用「更新」「保存」，避免并发写同一条记录。</summary>
+    public bool IsSummaryBusy
+    {
+        get => _isSummaryBusy;
+        private set { if (SetProperty(ref _isSummaryBusy, value)) { SummaryRefreshCommand?.NotifyCanExecuteChanged(); SummaryEditSaveCommand?.NotifyCanExecuteChanged(); } }
+    }
+
     private bool _hasPluginFields;
 
     /// <summary>当前选中文件是否有插件动态字段（决定「插件」扩展页是否显示）。</summary>
@@ -303,6 +342,10 @@ public sealed partial class MountTabViewModel : ObservableObject
         OpenWithCommand = new RelayCommand(OpenSelectedWithShell, () => SelectedFile is not null);
         ShowInExplorerCommand = new RelayCommand(ShowSelectedInExplorer, () => SelectedFile is not null);
         AddToWorkspaceCommand = new RelayCommand(AddSelectedToWorkspace, () => SelectedFile is not null && IsLocal && RemoteLocation is null);
+        SummaryEditCommand = new RelayCommand(OpenSummaryEditor, () => CanEditSummary && !IsSummaryBusy);
+        SummaryEditSaveCommand = new RelayCommand(() => _ = SaveSummaryEditAsync(), () => IsSummaryEditorOpen && !IsSummaryBusy);
+        SummaryEditCancelCommand = new RelayCommand(CloseSummaryEditor);
+        SummaryRefreshCommand = new RelayCommand(() => _ = RefreshSummaryAsync(), () => CanEditSummary && !IsSummaryBusy);
         if (!IsComputer) Directories.Add(new FolderNodeViewModel(this, RootPath, IsLocal ? RootPath : Space.Name, _files));
         Refresh();
     }
@@ -444,6 +487,10 @@ public sealed partial class MountTabViewModel : ObservableObject
     public RelayCommand OpenWithCommand { get; private set; } = null!;
     public RelayCommand ShowInExplorerCommand { get; private set; } = null!;
     public RelayCommand AddToWorkspaceCommand { get; private set; } = null!;
+    public RelayCommand SummaryEditCommand { get; private set; } = null!;
+    public RelayCommand SummaryEditSaveCommand { get; private set; } = null!;
+    public RelayCommand SummaryEditCancelCommand { get; private set; } = null!;
+    public RelayCommand SummaryRefreshCommand { get; private set; } = null!;
     public string CurrentPath
     {
         get => _currentPath;
@@ -1333,6 +1380,8 @@ public sealed partial class MountTabViewModel : ObservableObject
 
     private void UpdatePreview()
     {
+        // 选中项变化时先收起摘要编辑面板，避免草稿写错目标
+        IsSummaryEditorOpen = false;
         PreviewImage = null;
         RefreshPluginFields();
         RefreshPluginPreviewSections();
@@ -1513,6 +1562,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         HasWikiFacts = false;
         HasWikiProperties = false;
         HasWikiMetadata = false;
+        CanEditSummary = false;
     }
 
     /// <summary>后台读取并整理 catalog 记录；任何 IO/解析异常都降级为空态说明，不抛到 UI 线程。</summary>
@@ -1763,6 +1813,12 @@ public sealed partial class MountTabViewModel : ObservableObject
     private void ApplyWikiPanelData(WikiPanelData data)
     {
         HasWikiMetadata = data.HasRecord;
+        // 摘要的「编辑/更新」只对本机知识库内的文件/目录开放（远程是只读快照，普通目录没有落盘记录）
+        CanEditSummary = data.HasRecord
+            && _workspaceSpace is not null
+            && KBEA.Core.Knowledge.WikiOperationsProvider.Instance is not null
+            && SelectedFile?.FullPath is { Length: > 0 } path
+            && !RemoteUri.IsRemoteUri(path);
         WikiSummary = data.Summary;
         WikiSummarySource = data.SummarySource;
         WikiFormatText = data.Format;
@@ -1776,6 +1832,88 @@ public sealed partial class MountTabViewModel : ObservableObject
         HasWikiHighlights = WikiHighlights.Count > 0;
         HasWikiFacts = WikiFacts.Count > 0;
         HasWikiProperties = WikiProperties.Count > 0;
+    }
+
+    // === 语义摘要的「编辑 / 更新」 ===
+
+    /// <summary>当前选中项能否作为摘要操作目标：本机知识库内的文件或目录，且 WIKI 插件已加载。</summary>
+    private (string Path, bool IsDirectory)? EditableWikiTarget()
+    {
+        if (_workspaceSpace is null || SelectedFile is null || _disposed) return null;
+        var path = SelectedFile.FullPath;
+        if (string.IsNullOrEmpty(path) || RemoteUri.IsRemoteUri(path)) return null;
+        return (path, SelectedFile.IsDirectory);
+    }
+
+    /// <summary>打开浮动编辑面板：草稿带入当前摘要（没有摘要则留空，保存空文本 = 清除摘要）。</summary>
+    private void OpenSummaryEditor()
+    {
+        if (EditableWikiTarget() is null) return;
+        SummaryDraft = WikiSummary;
+        IsSummaryEditorOpen = true;
+    }
+
+    /// <summary>关闭浮动编辑面板（点遮罩/取消/选中项变化时调用，不保存草稿）。</summary>
+    public void CloseSummaryEditor() => IsSummaryEditorOpen = false;
+
+    /// <summary>保存人工编辑的摘要：经 WIKI 插件写回记录，来源标记 manual（点外关闭时不会误保存）。</summary>
+    private async Task SaveSummaryEditAsync()
+    {
+        var target = EditableWikiTarget();
+        if (target is null) { CloseSummaryEditor(); return; }
+        var wiki = KBEA.Core.Knowledge.WikiOperationsProvider.Instance;
+        if (wiki is null) { WikiStatusText = "WIKI 插件未加载，无法编辑摘要。"; return; }
+        var spacePath = SpaceMount.Of(_workspaceSpace);
+        var (path, isDirectory) = target.Value;
+        var draft = SummaryDraft.Trim();
+        IsSummaryBusy = true;
+        try
+        {
+            var result = await Task.Run(() => wiki.SaveItemSummary(spacePath, path, draft));
+            if (_disposed || !string.Equals(SelectedFile?.FullPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            CloseSummaryEditor();
+            if (!result.Success)
+            {
+                WikiStatusText = result.Error;
+                return;
+            }
+            if (isDirectory) LoadDirectoryPreviewAsync();
+            LoadWikiMetadataAsync();
+        }
+        finally
+        {
+            IsSummaryBusy = false;
+        }
+    }
+
+    /// <summary>「更新」：经 WIKI 插件对该条目单独调一次 LLM 重新生成摘要（进程内直调，不经 Worker 队列）。</summary>
+    private async Task RefreshSummaryAsync()
+    {
+        var target = EditableWikiTarget();
+        if (target is null) return;
+        var wiki = KBEA.Core.Knowledge.WikiOperationsProvider.Instance;
+        if (wiki is null) { WikiStatusText = "WIKI 插件未加载，无法更新摘要。"; return; }
+        var spacePath = SpaceMount.Of(_workspaceSpace);
+        var (path, isDirectory) = target.Value;
+        IsSummaryBusy = true;
+        WikiStatusText = "正在调用模型重新生成摘要…";
+        try
+        {
+            var result = await Task.Run(() => wiki.RefreshItemSummary(spacePath, path));
+            if (_disposed || !string.Equals(SelectedFile?.FullPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            if (!result.Success)
+            {
+                WikiStatusText = result.Error;
+                return;
+            }
+            // 成功的反馈就是新摘要本身：重读记录回填（目录还要刷新左侧预览的下级清单）
+            if (isDirectory) LoadDirectoryPreviewAsync();
+            LoadWikiMetadataAsync();
+        }
+        finally
+        {
+            IsSummaryBusy = false;
+        }
     }
 
     // === 文件操作 ===

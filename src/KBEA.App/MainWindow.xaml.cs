@@ -951,6 +951,10 @@ public partial class MainWindow : Window
             ViewModel.OpenCatalogResultCommand.Execute(null);
     }
 
+    /// <summary>摘要编辑浮层：点遮罩（卡片外）关闭，不保存草稿。</summary>
+    private void SummaryEditorBackdrop_Click(object sender, MouseButtonEventArgs e)
+        => ViewModel.SelectedTab?.CloseSummaryEditor();
+
     /// <summary>元数据层级浏览双击：目录 → 下钻到该层；文件 → 取回并打开。</summary>
     private void TeamCatalog_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {

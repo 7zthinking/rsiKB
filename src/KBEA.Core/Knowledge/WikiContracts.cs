@@ -19,6 +19,22 @@ public interface IWikiOperations
         IProgress<LayerProgress>? layerProgress = null,
         IProgress<PluginProgress>? pluginProgress = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 对单个文件/目录重新生成语义摘要（预览面板「更新」：进程内直调，不经 Worker 队列）。
+    /// 按条目类型分发：文件走 catalog kb_summary，目录走 .7z/dirs 的 Summary（先汇集子项摘要再调 LLM）。
+    /// </summary>
+    SummaryRefreshResult RefreshItemSummary(string spacePath, string itemPath, CancellationToken cancellationToken = default);
+
+    /// <summary>人工编辑单条摘要（预览面板「编辑」）：text 为空表示清除摘要（批量专题层可重新生成）。</summary>
+    SummaryRefreshResult SaveItemSummary(string spacePath, string itemPath, string text);
+}
+
+/// <summary>单条摘要操作的结果（预览面板「更新/编辑」契约的一部分）；Success=false 时 Error 是可直接展示给用户的提示。</summary>
+public sealed record SummaryRefreshResult(bool Success, string Summary, string Source, string Error)
+{
+    public static SummaryRefreshResult Ok(string summary, string source) => new(true, summary, source, string.Empty);
+    public static SummaryRefreshResult Fail(string error) => new(false, string.Empty, string.Empty, error);
 }
 
 /// <summary>
