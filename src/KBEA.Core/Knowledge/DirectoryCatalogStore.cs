@@ -47,12 +47,13 @@ public sealed class DirectoryCatalogStore
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    /// <summary>归一化相对路径：统一反斜杠、去首尾分隔符、小写。</summary>
+    /// <summary>归一化相对路径：统一反斜杠、去首尾分隔符、小写；「.」（空间根自身）归一为空串。</summary>
     public static string Normalize(string relativePath)
     {
         if (string.IsNullOrWhiteSpace(relativePath)) return string.Empty;
         var normalized = relativePath.Replace('/', '\\').Trim('\\');
-        return normalized.ToLowerInvariant();
+        // Path.GetRelativePath(root, root) 返回 "."，与落盘时的空串（空间根）对齐
+        return normalized == "." ? string.Empty : normalized.ToLowerInvariant();
     }
 
     /// <summary>读取单条目录记录；不存在或损坏返回 null。</summary>

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows.Media.Imaging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -1336,9 +1337,16 @@ public sealed partial class MountTabViewModel : ObservableObject
         RefreshPluginFields();
         RefreshPluginPreviewSections();
         LoadWikiMetadataAsync();
-        if (SelectedFile is null || SelectedFile.IsDirectory)
+        if (SelectedFile is null)
         {
-            PreviewText = SelectedFile?.IsDirectory == true ? "文件夹。双击可打开。" : "选择文本文件或图片可在此预览。";
+            PreviewText = "选择文本文件或图片可在此预览。";
+            return;
+        }
+        if (SelectedFile.IsDirectory)
+        {
+            // 文件夹预览 = .7z/dirs 目录元数据（统计 / 类型要点 / 语义摘要 / 下级清单）
+            PreviewText = "正在读取目录元数据…";
+            LoadDirectoryPreviewAsync();
             return;
         }
         var fullPath = SelectedFile.FullPath;
@@ -1461,7 +1469,16 @@ public sealed partial class MountTabViewModel : ObservableObject
         }
         if (SelectedFile?.IsDirectory == true)
         {
-            WikiStatusText = "文件夹不参与内容索引。选中具体文件可查看它的 WIKI 元数据。";
+            // 目录元数据（.7z/dirs）：清单 + 统计 + 类型要点 + 语义摘要，与文件同一套三层
+            if (RemoteUri.IsRemoteUri(path))
+            {
+                WikiStatusText = "远程目录请通过镜像目录或团队共享的元数据浏览查看其元数据。";
+                return;
+            }
+            var directoryRoot = SpaceMount.Of(_workspaceSpace);
+            var directoryData = await System.Threading.Tasks.Task.Run(() => ReadDirectoryWikiData(path, directoryRoot));
+            if (_disposed || !string.Equals(SelectedFile?.FullPath, path, StringComparison.OrdinalIgnoreCase)) return;
+            ApplyWikiPanelData(directoryData);
             return;
         }
         if (!File.Exists(path) && !RemoteUri.IsRemoteUri(path))
@@ -1592,6 +1609,155 @@ public sealed partial class MountTabViewModel : ObservableObject
             _ => source
         };
     }
+
+    // ---------- 目录元数据（.7z/dirs，与文件同一套三层） ----------
+
+    /// <summary>
+    /// 文件夹预览：异步读 .7z/dirs 的目录元数据回填 PreviewText。
+    /// 仅本地工作空间有 .7z；本地目录 / 远程标签保持原提示。
+    /// </summary>
+    private async void LoadDirectoryPreviewAsync()
+    {
+        var path = SelectedFile!.FullPath;
+        if (_workspaceSpace is null || RemoteUri.IsRemoteUri(path))
+        {
+            PreviewText = "文件夹。双击可打开。";
+            return;
+        }
+        var spaceRoot = SpaceMount.Of(_workspaceSpace);
+        var text = await System.Threading.Tasks.Task.Run(() => BuildDirectoryPreviewText(path, spaceRoot));
+        if (_disposed || !string.Equals(SelectedFile?.FullPath, path, StringComparison.OrdinalIgnoreCase)) return;
+        PreviewText = text;
+    }
+
+    /// <summary>拼目录预览文本：统计 + 语义摘要 + 类型要点 + 下级清单（前 40 项）。</summary>
+    private static string BuildDirectoryPreviewText(string dirPath, string spaceRoot)
+    {
+        const string fallback = "文件夹。双击可打开。";
+        try
+        {
+            var relative = Path.GetRelativePath(spaceRoot, dirPath);
+            if (relative.StartsWith("..", StringComparison.Ordinal)) return fallback;
+
+            var entry = new KBEA.Core.Knowledge.DirectoryCatalogStore(Path.Combine(spaceRoot, ".7z"), spaceRoot).Load(relative);
+            if (entry is null)
+            {
+                return "文件夹。双击可打开。\n\n该目录还没有元数据：在「知识WIKI」运行基础层后生成清单与统计，专题层（需模型）生成语义摘要。";
+            }
+
+            var builder = new StringBuilder();
+            builder.AppendLine($"{entry.Name} —— 目录");
+            builder.Append($"子目录 {entry.Stats.DirectoryCount} · 文件 {entry.Stats.FileCount} · 直接子文件合计 {FormatBytes(entry.Stats.TotalSize)}");
+            if (entry.Stats.TruncatedChildren > 0) builder.Append($"（另有 {entry.Stats.TruncatedChildren} 项未逐条登记）");
+            builder.AppendLine();
+
+            if (!string.IsNullOrWhiteSpace(entry.Summary))
+            {
+                builder.AppendLine();
+                builder.AppendLine("【语义摘要】");
+                builder.AppendLine(entry.Summary);
+            }
+
+            if (entry.TypeHighlights.Count > 0)
+            {
+                builder.AppendLine();
+                builder.AppendLine("【类型要点】");
+                foreach (var highlight in entry.TypeHighlights) builder.AppendLine($"· {highlight}");
+            }
+
+            if (entry.Children.Count > 0)
+            {
+                builder.AppendLine();
+                builder.AppendLine($"【下级清单】（前 {Math.Min(40, entry.Children.Count)} 项，共 {entry.Children.Count} 项）");
+                foreach (var child in entry.Children.Take(40))
+                {
+                    builder.AppendLine(child.IsDirectory
+                        ? $"· [目录] {child.Name}"
+                        : $"· {child.Name}（{FormatBytes(child.Size)}）{FormatChildSummary(child.Summary)}");
+                }
+                if (entry.Children.Count > 40) builder.AppendLine($"……另有 {entry.Children.Count - 40} 项");
+            }
+
+            builder.AppendLine();
+            builder.Append(fallback);
+            return builder.ToString();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return fallback;
+        }
+    }
+
+    private static string FormatChildSummary(string summary)
+        => string.IsNullOrWhiteSpace(summary) ? string.Empty : $"：{summary.Trim()}";
+
+    /// <summary>目录的 WIKI 面板数据：三层元数据映射到摘要 / 要点 / 事实 / 属性分区。</summary>
+    private static WikiPanelData ReadDirectoryWikiData(string dirPath, string spaceRoot)
+    {
+        try
+        {
+            var relative = Path.GetRelativePath(spaceRoot, dirPath);
+            if (relative.StartsWith("..", StringComparison.Ordinal))
+                return WikiPanelData.Empty("该目录不在当前知识库内，没有元数据。");
+
+            var entry = new KBEA.Core.Knowledge.DirectoryCatalogStore(Path.Combine(spaceRoot, ".7z"), spaceRoot).Load(relative);
+            if (entry is null)
+                return WikiPanelData.Empty("该目录还没有元数据。在「知识WIKI」运行基础层后生成清单与统计，专题层（需模型）生成语义摘要。");
+
+            var facts = new List<PluginFieldRow>
+            {
+                new("直接子文件", entry.Stats.FileCount.ToString()),
+                new("子目录", entry.Stats.DirectoryCount.ToString()),
+                new("直接子文件合计", FormatBytes(entry.Stats.TotalSize))
+            };
+            if (entry.Stats.TruncatedChildren > 0)
+                facts.Add(new PluginFieldRow("未逐条登记", entry.Stats.TruncatedChildren.ToString()));
+
+            var properties = new List<PluginFieldRow>
+            {
+                new("路径", string.IsNullOrEmpty(entry.Path) ? "（空间根）" : entry.Path)
+            };
+            if (entry.SemanticAt is { } semanticAt)
+                properties.Add(new PluginFieldRow("摘要生成时间", semanticAt.ToString("yyyy-MM-dd HH:mm")));
+
+            var generated = entry.GeneratedAt != default
+                ? $"{entry.Generator} · {entry.GeneratedAt:yyyy-MM-dd HH:mm}"
+                : entry.Generator;
+            var status = string.IsNullOrWhiteSpace(entry.Summary)
+                ? "已有目录记录，但还没有语义摘要。运行专题层（语义）并配置本地模型后生成。"
+                : string.Empty;
+
+            return new WikiPanelData(
+                HasRecord: true,
+                Summary: entry.Summary ?? string.Empty,
+                SummarySource: ResolveDirectorySummarySource(entry.SummarySource),
+                Format: "目录",
+                Generated: generated,
+                Status: status,
+                Tags: [],
+                Highlights: entry.TypeHighlights,
+                Facts: facts,
+                Properties: properties);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return WikiPanelData.Empty("读取目录元数据失败，可稍后重试。");
+        }
+    }
+
+    private static string ResolveDirectorySummarySource(string? source) => source switch
+    {
+        "llm-children" => "汇集直接子项摘要生成（自底向上）",
+        _ => string.IsNullOrWhiteSpace(source) ? "来源未记录" : source
+    };
+
+    private static string FormatBytes(long size) => size switch
+    {
+        < 1024 => $"{size} B",
+        < 1024 * 1024 => $"{size / 1024d:F1} KB",
+        < 1024 * 1024 * 1024 => $"{size / 1024d / 1024d:F1} MB",
+        _ => $"{size / 1024d / 1024d / 1024d:F1} GB"
+    };
 
     /// <summary>把后台结果回填到各分区集合与标量属性。</summary>
     private void ApplyWikiPanelData(WikiPanelData data)
