@@ -221,7 +221,11 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
                 {
                     var tab = EnsurePeerSpaceTab(item.Entry.OwnerMachineCode, item.Entry.OwnerNickname, item.Entry.SpaceName);
                     if (tab is null)
-                        shell.GlobalStatus = $"对方（{item.Entry.OwnerNickname}）不在线，暂无法打开（元数据同步的文件仍可从检索取回）";
+                    {
+                        // 对端离线 → DAV 服务端（跑在对方 Worker 里）不可达，但已同步的元数据落在本机
+                        // TeamIndex：展示只读文件清单，有缓存的条目仍可双击打开。
+                        ShowOfflineSpaceFiles(item);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -234,6 +238,49 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         {
             shell.SetSidebarSyncSuppressed(false);
         }
+    }
+
+    /// <summary>
+    /// 离线成员的共享空间：DAV 服务端跑在对端 Worker 进程，离线时 PROPFIND 必然失败；
+    /// 但已同步的元数据落在本机 TeamIndex（peer_files），不依赖对方在线。
+    /// 复用右侧结果面板展示只读清单；条目编码成 TeamHitRef，双击走既有取回/缓存链路——
+    /// 有内容缓存（取回过且版本未变、未被 LRU 淘汰）直接打开，否则明确提示离线。
+    /// </summary>
+    private void ShowOfflineSpaceFiles(SharedSpaceItem item)
+    {
+        shell.ExitSearchIfActive();
+        shell.CatalogResults.Clear();
+        var entries = team.ListSharedFiles(item.Entry.TeamId, item.Entry.OwnerMachineCode, item.Entry.SpaceId);
+        foreach (var entry in entries)
+        {
+            var displaySize = entry.IsDirectory ? string.Empty : FormatBytes(entry.Size);
+            shell.CatalogResults.Add(new CatalogResult(
+                item.Entry.SpaceId,
+                item.Entry.SpaceName,
+                string.Empty,
+                entry.Path,
+                new TeamHitRef
+                {
+                    OwnerMachineCode = item.Entry.OwnerMachineCode,
+                    OwnerNickname = item.Entry.OwnerNickname,
+                    SpaceId = item.Entry.SpaceId,
+                    SpaceName = item.Entry.SpaceName,
+                    TeamId = item.Entry.TeamId,
+                    Path = entry.Path,
+                    Size = entry.Size,
+                    Mtime = entry.Mtime,
+                    Level = item.Entry.Level
+                }.Encode(),
+                displaySize,
+                DateTimeOffset.FromUnixTimeSeconds(entry.Mtime).ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
+        }
+        shell.CatalogTitle = entries.Count == 0
+            ? $"{item.Entry.OwnerNickname}·{item.Entry.SpaceName} · 离线清单为空（尚未同步到元数据）"
+            : $"{item.Entry.OwnerNickname}·{item.Entry.SpaceName} · 离线清单（{entries.Count} 项，截至上次同步）";
+        shell.IsCatalogView = true;
+        shell.GlobalStatus = entries.Count == 0
+            ? "对方离线且本机没有该空间的元数据，等对方上线同步后再看"
+            : $"对方离线，显示已同步的元数据清单（{entries.Count} 项，只读）；取回过的文件双击可直接打开";
     }
 
     /// <summary>
@@ -474,11 +521,18 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
                 // 连接失败 → 落到下面的缓存取回兜底
             }
         }
-        shell.GlobalStatus = $"正在取回 {teamRef.Path}…";
+        var peerOnline = team.GetPeer(teamRef.OwnerMachineCode) is { Online: true };
+        shell.GlobalStatus = peerOnline ? $"正在取回 {teamRef.Path}…" : $"正在查找 {teamRef.Path} 的本地缓存…";
         _ = Task.Run(() =>
         {
             var cached = ResolveTeamHitFile(teamRef, maximumBytes: 64 * 1024 * 1024);
-            if (cached is null) { shell.GlobalStatus = "取回失败：来源离线或权限不足。"; return; }
+            if (cached is null)
+            {
+                shell.GlobalStatus = peerOnline
+                    ? "取回失败：来源离线或权限不足。"
+                    : "对方离线，且本机没有此文件的缓存副本，无法打开；等对方上线后再试。";
+                return;
+            }
             shell.GlobalStatus = $"已取回 {Path.GetFileName(teamRef.Path)}，正在打开…";
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cached) { UseShellExecute = true });
             shell.GlobalStatus = $"已打开团队共享文件 {Path.GetFileName(teamRef.Path)}";

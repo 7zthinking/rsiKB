@@ -422,6 +422,13 @@ public sealed class TeamShareClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// 列出某成员某空间已同步的全部元数据条目（离线清单用：对端离线时 DAV 不可达，
+    /// 但本地 TeamIndex 已有落盘条目）。
+    /// </summary>
+    public List<MetadataEntry> ListSharedFiles(string teamId, string machineCode, Guid spaceId, int limit = 5000)
+        => _index.ListSpace(teamId, machineCode, spaceId, limit);
+
     /// <summary>请求 Worker 立即同步一轮（touch .sync-request；watcher 感知后执行）。</summary>
     public void RequestSync()
     {

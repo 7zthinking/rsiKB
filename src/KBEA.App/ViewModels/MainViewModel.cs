@@ -121,7 +121,14 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         RefreshCommand = new AsyncRelayCommand(RefreshAsync, () => SelectedTab is not null && !IsBusy);
         NewTabCommand = new RelayCommand(NewTab);
         CloseTabCommand = new RelayCommand<MountTabViewModel>(CloseTab);
-        OpenCatalogResultCommand = new RelayCommand(_tree.OpenCatalogResult, () => SelectedCatalogResult is not null);
+        OpenCatalogResultCommand = new RelayCommand(() =>
+        {
+            // 离线团队清单条目编码成 TeamHitRef：走团队取回/缓存链路，而不是按本地空间查找
+            if (SelectedCatalogResult is { } result && TeamHitRef.Decode(result.FullPath) is { } teamRef)
+                _teamShare.OpenTeamHit(teamRef);
+            else
+                _tree.OpenCatalogResult();
+        }, () => SelectedCatalogResult is not null);
         AddFavoriteCommand = new RelayCommand(ToggleFavorite, () => SelectedTab is not null && !SelectedTab.IsComputer);
         OpenFavoriteCommand = new RelayCommand<string>(OpenFavorite);
         OpenLocalLocationCommand = new RelayCommand<string>(path => { if (!string.IsNullOrWhiteSpace(path)) OpenLocal(path); });

@@ -112,6 +112,33 @@ public sealed class TeamMetadataIndex
         return result;
     }
 
+    /// <summary>
+    /// 列出某成员某空间已同步的全部条目（离线清单用：DAV 服务端在对端 Worker，离线不可达，
+    /// 但元数据已落本地 SQLite）。按路径排序，不依赖关键词。
+    /// </summary>
+    public List<MetadataEntry> ListSpace(string teamId, string machineCode, Guid spaceId, int limit)
+    {
+        var result = new List<MetadataEntry>();
+        if (limit <= 0) return result;
+
+        using var connection = Open(teamId);
+        using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT space_id, space_name, path, hash, size, mtime, tags, description, facts
+            FROM peer_files
+            WHERE member_code = $m AND space_id = $s
+            ORDER BY path
+            LIMIT $limit
+            """;
+        command.Parameters.AddWithValue("$m", machineCode);
+        command.Parameters.AddWithValue("$s", spaceId.ToString("N"));
+        command.Parameters.AddWithValue("$limit", limit);
+
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) result.Add(ReadEntry(reader));
+        return result;
+    }
+
     // ---------- 库 ----------
 
     private SqliteConnection Open(string teamId)
