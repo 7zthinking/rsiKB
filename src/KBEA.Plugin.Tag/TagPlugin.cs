@@ -8,11 +8,10 @@ namespace KBEA.Plugin.Tag;
 /// 标签插件入口：
 /// - Init 时把 <see cref="TagOperationsProvider"/> 的实现注册进宿主（宿主文件表格列、详情面板经 ITagOperations 消费）。
 /// - 经 IToolbarContribution 把「标签」「标签管理」两个按钮挂上宿主命令面（行为在宿主，入口归插件）。
-/// - 经 ISettingsContribution 把「标签管理」页挂进设置窗口（与工具栏「标签管理」同源）。
 /// - 经 IPreviewSectionContribution 在预览面板插入「自定义标签」段落（受限元素树，宿主套卡片外壳）。
 /// 插件缺失/被禁用时：宿主标签列隐藏、标签按钮消失、预览段落不出现，不影响其余功能。
 /// </summary>
-public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettingsContribution, IPreviewSectionContribution
+public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, IPreviewSectionContribution
 {
     private IPluginHostContext? _context;
 
@@ -64,29 +63,6 @@ public sealed class TagPlugin : IPluginEntryPoint, IToolbarContribution, ISettin
                 ]
             }
         ];
-    }
-
-    /// <summary>
-    /// 设置页：把「标签管理」页挂进设置窗口左列表。
-    /// 词表按知识库存放，页面内容由宿主按当前知识库构建（宿主知道知识库路径）。
-    /// </summary>
-    public SettingsPageVm GetSettingsPage()
-    {
-        var ui = _context?.TagUi;
-        var content = ui is null
-            ? new System.Windows.Controls.TextBlock { Text = "标签插件未加载。" }
-            : ui.BuildManagementContent();
-        return new SettingsPageVm
-        {
-            Title = "标签管理",
-            Description = "由 kbea-plugin-tag 经 ISettingsContribution 贡献：维护标签分类、标签项与颜色标记。",
-            Content = content
-        };
-    }
-
-    /// <summary>设置保存回调：词表改动在面板内已即时落盘，这里无需额外处理。</summary>
-    public void OnSettingsSaved()
-    {
     }
 
     // ==================== 预览面板段落 ====================

@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using KBEA.Core.Knowledge;
+using KBEA.Core.Tags;
 
 namespace KBEA.Core.Team;
 
@@ -69,6 +70,23 @@ public sealed class MetadataExporter
         TeamStore.WriteJson(metaCachePath, newMetaCache);
         // 早期版本所有空间共用一个 export-cache.json，跨空间串号；改按空间隔离后清掉旧文件
         TryDelete(Path.Combine(outDir, "export-cache.json"));
+
+        // -------- 插件自定义标签（可选导出，无标签时文件不存在） --------
+        // path-tags.json 相对路径 → PathTagEntry（稀疏：只有被打过标签的文件才在里面）
+        var tagStore = new TagFileStore(spacePath);
+        var allTags = tagStore.GetAllEntries(spacePath);
+        if (allTags.Count > 0)
+            WriteAtomic(Path.Combine(outDir, $"{spaceId:N}.tags.json"),
+                JsonSerializer.Serialize(allTags, JsonOptions));
+        else
+            TryDelete(Path.Combine(outDir, $"{spaceId:N}.tags.json"));
+
+        // tag-vocab.json 词表（分类、标签项、颜色标记）：即使空间没定制过，默认词表也导
+        // 这样对端知道"这个空间还没被定制过"，显示默认三项分类 + 7 色
+        var vocabPath = Path.Combine(outDir, $"{spaceId:N}.vocab.json");
+        var vocab = tagStore.GetVocabulary(spacePath);
+        WriteAtomic(vocabPath, JsonSerializer.Serialize(vocab, JsonOptions));
+
         return count;
     }
 
@@ -84,6 +102,12 @@ public sealed class MetadataExporter
         try { if (File.Exists(path)) File.Delete(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     private static void AppendEntry(StringBuilder sb, Guid spaceId, string spaceName, string relative,
         string hash, long size, long mtimeMs, string teamId, CatalogMeta meta)

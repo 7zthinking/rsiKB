@@ -64,6 +64,10 @@ public sealed class MetadataEntry
     /// <summary>数值事实（如 page_count=30、word_count=8200），来自本机 catalog。</summary>
     public Dictionary<string, double> Facts { get; set; } = [];
 
+    /// <summary>颜色标记键（path-tags.json 自定义的 red/orange/…）。catalog 元数据不含此字段，
+    /// 导入时合并自 path-tags.json。</summary>
+    public string Color { get; set; } = string.Empty;
+
     public bool IsDirectory => Path.EndsWith("/", StringComparison.Ordinal) || string.IsNullOrEmpty(Path);
 
     /// <summary>
@@ -75,6 +79,7 @@ public sealed class MetadataEntry
         if (string.IsNullOrWhiteSpace(keyword)) return false;
         if (Path.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
         if (Description.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+        if (Color.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
         foreach (var tag in Tags)
             if (tag.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
         foreach (var fact in Facts)
