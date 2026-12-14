@@ -26,8 +26,9 @@ public sealed partial class KnowledgeIngestService
     /// <summary>
     /// 处理空间内全部目录的元数据：建清单 → 类型要点 → 专题层自底向上摘要 → 落盘 + 清理。
     /// 幂等：目录摘要按子项内容签名判断，子项没变且已有摘要时不重复调用 LLM。
+    /// 返回本次处理的目录数（写入 <see cref="IngestReport.Directories"/>，让任务摘要可见）。
     /// </summary>
-    private void ProcessDirectories(
+    private int ProcessDirectories(
         string root,
         KbManifest manifest,
         MetadataJobKind kind,
@@ -38,7 +39,7 @@ public sealed partial class KnowledgeIngestService
         CancellationToken ct)
     {
         // 索引层只管文件清单（SQLite file_index），目录元数据不参与
-        if (kind == MetadataJobKind.Index) return;
+        if (kind == MetadataJobKind.Index) return 0;
 
         var dirStore = new DirectoryCatalogStore(Path.Combine(root, ".7z"), root);
         var existing = new Dictionary<string, DirectoryEntry>(StringComparer.OrdinalIgnoreCase);
@@ -87,6 +88,7 @@ public sealed partial class KnowledgeIngestService
         progress?.Report($"目录元数据完成：{written} 个目录" +
                          (removed > 0 ? $"，清理 {removed} 条失效记录" : string.Empty));
         layerProgress?.Report(new LayerProgress("整理目录完成", directories.Count, directories.Count));
+        return written;
     }
 
     /// <summary>

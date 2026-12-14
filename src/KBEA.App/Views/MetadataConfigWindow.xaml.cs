@@ -153,7 +153,9 @@ public partial class MetadataConfigWindow : Window
         {
             Content = "▶ 全部重跑",
             Style = (Style)FindResource("ToolbarButton"),
-            Tag = space
+            Tag = space,
+            // 专题层（文件 + 目录语义摘要）依赖模型：未配置时 Worker 会跳过该层并给出原因
+            ToolTip = "重跑基础层、类型层与专题层（含目录元数据；专题层需已配置模型）"
         };
         rerunAll.Click += RerunAll_Click;
         Grid.SetColumn(rerunAll, 1);
@@ -382,7 +384,9 @@ public partial class MetadataConfigWindow : Window
     private void RerunAll_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: SpaceDefinition space }) return;
-        foreach (var kind in new[] { MetadataJobKind.Basic, MetadataJobKind.Type })
+        // 三层全投：目录与文件同管线，专题层摘要（文件 + 目录）依赖模型——
+        // 未配模型时 Worker 能力门禁会跳过该层并在层级行给出原因，不影响基础/类型层
+        foreach (var kind in new[] { MetadataJobKind.Basic, MetadataJobKind.Type, MetadataJobKind.Semantic })
         {
             _worker.EnqueueJob(space.Path, space.Name, kind, "manual");
         }

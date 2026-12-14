@@ -46,6 +46,10 @@ public sealed class IngestReport
     public int RemovedDescribes { get; set; }
     public int Clusters { get; set; }
     public int Describes { get; set; }
+
+    /// <summary>本次处理的目录数（目录与文件同管线跑元数据；索引层为 0）。</summary>
+    public int Directories { get; set; }
+
     public TimeSpan Elapsed { get; set; }
     public string SpacePath { get; set; } = string.Empty;
 
@@ -53,7 +57,7 @@ public sealed class IngestReport
     public MetadataJobKind Layer { get; set; } = MetadataJobKind.Basic;
 
     public string Summary =>
-        $"扫描 {Scanned} 个文件 · 新建 {Created} · 更新 {Updated} · 未变 {Unchanged} · 清理 {Removed} · 版本簇 {Clusters} · 描述 {Describes}";
+        $"扫描 {Scanned} 个文件 · 目录 {Directories} · 新建 {Created} · 更新 {Updated} · 未变 {Unchanged} · 清理 {Removed} · 版本簇 {Clusters} · 描述 {Describes}";
 }
 
 /// <summary>分层执行的细粒度进度。</summary>
