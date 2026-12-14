@@ -340,7 +340,49 @@ public sealed class TeamMetadataIndex
                 """;
             create.ExecuteNonQuery();
         }
+
+        // CREATE TABLE IF NOT EXISTS 不会给已存在的旧库加列；peer_files 是纯派生表，
+        // 就地 ADD COLUMN 升级即可，绝不重建表（会丢掉已同步的元数据条目）。
+        EnsurePeerFilesColumns(connection);
         return connection;
+    }
+
+    /// <summary>
+    /// 补齐旧版 peer_files 缺少的列。列都带默认值，ADD COLUMN 后旧行自动取默认值（空串），
+    /// 不丢数据；多进程同时打开时 duplicate column 属正常并发，忽略即可。
+    /// </summary>
+    private static void EnsurePeerFilesColumns(SqliteConnection connection)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var info = connection.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(peer_files)";
+            using var reader = info.ExecuteReader();
+            while (reader.Read()) existing.Add(reader.GetString(1));
+        }
+
+        // 只列「后加的、带默认值」的列；核心列（member_code/path/hash/...）自始就有。
+        (string Name, string Declaration)[] optionalColumns =
+        [
+            ("space_name", "space_name TEXT NOT NULL DEFAULT ''"),
+            ("facts", "facts TEXT NOT NULL DEFAULT ''"),
+            ("color", "color TEXT NOT NULL DEFAULT ''")
+        ];
+
+        foreach (var (name, declaration) in optionalColumns)
+        {
+            if (existing.Contains(name)) continue;
+            using var alter = connection.CreateCommand();
+            alter.CommandText = $"ALTER TABLE peer_files ADD COLUMN {declaration}";
+            try
+            {
+                alter.ExecuteNonQuery();
+            }
+            catch (SqliteException ex) when (ex.SqliteErrorCode == 1) // SQLITE_ERROR: duplicate column name
+            {
+                // Worker 与 App 可能同时打开同一库，另一个进程刚加过列。
+            }
+        }
     }
 
     private static Dictionary<string, string> ReadImported(SqliteConnection connection, string machineCode)
