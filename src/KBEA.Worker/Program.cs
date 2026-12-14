@@ -210,6 +210,7 @@ internal sealed class WorkerPluginHost : IPluginHostContext
     public KBEA.Core.Plugins.IWikiUiCommands? WikiUi => null; // Worker 无 UI，WIKI 插件在 Worker 内只注册 Ingest 实现
     public KBEA.Core.Plugins.IArchiveUiCommands? ArchiveUi => null; // Worker 无 UI，归档插件在 Worker 内不注册按钮
     public KBEA.Core.Plugins.ITagUiCommands? TagUi => null; // Worker 无 UI，标签插件在 Worker 内不注册按钮
+    public KBEA.Core.Plugins.IWorkspaceUiCommands? WorkspaceUi => null; // Worker 无 UI，空间登记仅在 App 内可用
 
     private sealed class EmptySidebarState : ISidebarState
     {

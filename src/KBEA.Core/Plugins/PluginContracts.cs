@@ -460,10 +460,18 @@ public interface IPluginHostContext
     ITagUiCommands? TagUi { get; }
 
     /// <summary>
-    /// 宿主是否提供 UI 命令面。App 内为 true，Worker 内为 false（四个命令面全为 null）。
+    /// 宿主知识库命令面（App 内有效；Worker 内为 null）。
+    /// 项目助理类插件用它把克隆/新建完成的项目文件夹登记为知识库空间，
+    /// 或列出侧栏逻辑目录供用户选择归属。
+    /// </summary>
+    /// <remarks>默认 null：只实现旧四命令面的宿主无需改动本属性。</remarks>
+    IWorkspaceUiCommands? WorkspaceUi => null;
+
+    /// <summary>
+    /// 宿主是否提供 UI 命令面。App 内为 true，Worker 内为 false（各命令面全为 null）。
     /// </summary>
     /// <remarks>
-    /// 用默认接口实现按四个命令面推断，宿主无需显式实现——现有宿主实现零改动。
+    /// 用默认接口实现按命令面推断，宿主无需显式实现——现有宿主实现零改动。
     /// 插件据此一次判断即可，不必逐个写 <c>context.GitUi is null</c>：
     /// <code>
     /// if (!context.HasUi) return [];   // Worker / 无 UI 宿主：不产出按钮
@@ -471,8 +479,33 @@ public interface IPluginHostContext
     /// 注意 <see cref="Ui"/> 在 Worker 内是 no-op 而非 null——往里注册工具栏分组不会报错，
     /// 但按钮永远不会出现。判断「有没有 UI」请用本属性，不要用 <c>Ui is null</c>。
     /// </remarks>
-    bool HasUi => GitUi is not null || WikiUi is not null || ArchiveUi is not null || TagUi is not null;
+    bool HasUi => GitUi is not null || WikiUi is not null || ArchiveUi is not null
+        || TagUi is not null || WorkspaceUi is not null;
 }
+
+/// <summary>宿主暴露给插件的知识库命令面：登记本地文件夹为空间、列出逻辑目录。</summary>
+/// <remarks>
+/// 典型场景：项目助理插件克隆完仓库后把项目文件夹自动入库，侧栏立即可见。
+/// <see cref="AddLocalSpace"/> 定义线程亲和：宿主实现负责切回 UI 线程，插件可在任意线程调用。
+/// </remarks>
+public interface IWorkspaceUiCommands
+{
+    /// <summary>侧栏逻辑目录清单（DisplayPath 为「父级 / 子级」全路径展示名；稳定标识只用 <see cref="KnowledgeDirectoryItem.Id"/>）。</summary>
+    IReadOnlyList<KnowledgeDirectoryItem> ListDirectories();
+
+    /// <summary>
+    /// 把本地文件夹登记为知识库空间：写配置、刷新侧栏树，并走宿主完整的元数据建库与索引排队流水线。
+    /// name 为空 / 文件夹不存在 / 路径已登记 / directoryId 已失效时返回 false 并给出 error。
+    /// 宿主实现内部切回 UI 线程，插件无需自己 Dispatcher 封送。
+    /// </summary>
+    bool AddLocalSpace(string name, string path, Guid? directoryId, out string error);
+}
+
+/// <summary>知识库逻辑目录项（插件下拉选择「登记到哪个目录」用）。</summary>
+/// <param name="Id">稳定标识，传回 <see cref="IWorkspaceUiCommands.AddLocalSpace"/> 的 directoryId。</param>
+/// <param name="Name">目录名。</param>
+/// <param name="DisplayPath">「父级 / 子级」展示名，仅用于显示，不作匹配键。</param>
+public sealed record KnowledgeDirectoryItem(Guid Id, string Name, string DisplayPath);
 
 /// <summary>宿主暴露给标签插件的命令集。</summary>
 public interface ITagUiCommands
@@ -774,6 +807,13 @@ public sealed record AboutCardInfo
     /// <summary>组内排序权重（小者在前）。内置依赖卡片全部为 0 并保持声明顺序；
     /// 插件卡填 0 会排在内置依赖之前，想插在某张卡后面就填更大的值。OrderBy 为稳定排序，同值不改变相对顺序。</summary>
     public int SortOrder { get; init; }
+
+    /// <summary>
+    /// 发行方置顶卡片是否复用宿主的「检查更新」页脚（与主卡片共用状态行、一次检查多处刷新）。
+    /// 默认 false：宿主主卡片始终带页脚，插件/发行方卡片必须显式声明；
+    /// 不按 <see cref="AboutCardPlacement.First"/> 自动附带，避免任意插件声明置顶就冒充官方更新入口。
+    /// </summary>
+    public bool UseHostUpdateFooter { get; init; }
 
     /// <summary>卡片底部可选动作按钮的文字（null 或空则不显示按钮）。</summary>
     public string? ActionLabel { get; init; }

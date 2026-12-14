@@ -6,6 +6,7 @@ using KBEA.Core.Files;
 using KBEA.Core.Files.RemoteFiles;
 using KBEA.Core.Knowledge;
 using KBEA.Core.Models;
+using KBEA.Core.Plugins;
 using KBEA.Core.Storage;
 
 namespace KBEA.App.ViewModels;
@@ -78,42 +79,8 @@ internal sealed class WorkspaceTreeController(
                 return;
             }
             if (result.DirectoryId is { } directoryId && shell.Configuration.Directories.Any(x => x.Id == directoryId)) space.DirectoryId = directoryId;
-            var isRemoteUri = SpaceMount.IsRemoteUri(space);
-            var mountPath = SpaceMount.Of(space);
-            // 元数据全部交给后台 Worker 队列执行（含 SQLite 文件清单索引）：
-            // 远程空间先把资料镜像到影子目录，再按本地目录走同一条 .7z / Ingest 流水线
-            _ = Task.Run(async () =>
-            {
-                for (var attempt = 1; attempt <= 3; attempt++)
-                {
-                    try
-                    {
-                        if (isRemoteUri)
-                        {
-                            if (location is null) throw new InvalidOperationException("远程位置登记不存在，无法镜像资料。");
-                            RemoteSpaceMirror.Sync(space, location, message => System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => shell.GlobalStatus = message));
-                        }
-                        new MetadataStore(mountPath).Initialize();
-                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Index, "space-created");
-                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Basic, "space-created");
-                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Type, "space-created");
-                        worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Semantic, "space-created");
-                        Application.Current?.Dispatcher.BeginInvoke(() =>
-                            shell.GlobalStatus = $"空间“{space.Name}”元数据已就绪。");
-                        return;
-                    }
-                    catch (Exception ex)
-                    {
-                        if (attempt == 3)
-                        {
-                            Application.Current?.Dispatcher.BeginInvoke(() =>
-                                shell.GlobalStatus = $"空间“{space.Name}”元数据初始化失败：{ex.Message}（可在知识WIKI面板手动重跑）");
-                            return;
-                        }
-                        await Task.Delay(TimeSpan.FromSeconds(30));
-                    }
-                }
-            });
+            // 元数据全部交给后台 Worker 队列执行（含 SQLite 文件清单索引）
+            QueueSpaceIndexing(space, location);
             shell.GlobalStatus = $"已创建空间“{space.Name}”，元数据正在后台生成…";
         }
         shell.Configuration.Spaces.Add(space);
@@ -122,6 +89,117 @@ internal sealed class WorkspaceTreeController(
         shell.SelectedNode = shell.FindSpaceNode(space.Id);
         shell.GlobalStatus = $"已创建空间“{space.Name}”，元数据正在后台生成。";
         if (!string.IsNullOrWhiteSpace(space.Path)) shell.OpenSpace(space);
+    }
+
+    /// <summary>
+    /// 空间元数据建库 + 四级索引排队：宿主「新建空间」与插件「登记本地文件夹」共用这一条流水线。
+    /// 远程空间先把资料镜像到影子目录，再按本地目录走同一条 .7z / Ingest 流水线。
+    /// </summary>
+    private void QueueSpaceIndexing(SpaceDefinition space, RemoteLocationDefinition? location)
+    {
+        var isRemoteUri = SpaceMount.IsRemoteUri(space);
+        var mountPath = SpaceMount.Of(space);
+        _ = Task.Run(async () =>
+        {
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    if (isRemoteUri)
+                    {
+                        if (location is null) throw new InvalidOperationException("远程位置登记不存在，无法镜像资料。");
+                        RemoteSpaceMirror.Sync(space, location, message => Application.Current?.Dispatcher.BeginInvoke(() => shell.GlobalStatus = message));
+                    }
+                    new MetadataStore(mountPath).Initialize();
+                    worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Index, "space-created");
+                    worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Basic, "space-created");
+                    worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Type, "space-created");
+                    worker.EnqueueJob(mountPath, space.Name, MetadataJobKind.Semantic, "space-created");
+                    Application.Current?.Dispatcher.BeginInvoke(() =>
+                        shell.GlobalStatus = $"空间“{space.Name}”元数据已就绪。");
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    if (attempt == 3)
+                    {
+                        Application.Current?.Dispatcher.BeginInvoke(() =>
+                            shell.GlobalStatus = $"空间“{space.Name}”元数据初始化失败：{ex.Message}（可在知识WIKI面板手动重跑）");
+                        return;
+                    }
+                    await Task.Delay(TimeSpan.FromSeconds(30));
+                }
+            }
+        });
+    }
+
+    /// <summary>
+    /// IWorkspaceUiCommands.AddLocalSpace 的宿主实现：本地文件夹登记为空间。
+    /// 复用宿主「新建空间」的去重、目录校验、配置落盘、树重建与元数据索引流水线，
+    /// 避免插件自己写配置导致空间有节点却无元数据。经 MainViewModel 转发，调用方在 UI 线程。
+    /// </summary>
+    public bool TryAddLocalSpace(string name, string path, Guid? directoryId, out string error)
+    {
+        error = string.Empty;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(name)) { error = "空间名称为空。"; return false; }
+            if (string.IsNullOrWhiteSpace(path)) { error = "文件夹路径为空。"; return false; }
+            var fullPath = Path.GetFullPath(path);
+            if (!Directory.Exists(fullPath)) { error = $"文件夹不存在：{fullPath}"; return false; }
+
+            var config = shell.Configuration;
+            var duplicated = config.Spaces.Any(s =>
+            {
+                try { return string.Equals(Path.GetFullPath(s.Path), fullPath, StringComparison.OrdinalIgnoreCase); }
+                catch { return false; }
+            });
+            if (duplicated) { error = "该文件夹已在知识库里，无需重复添加。"; return false; }
+            if (directoryId is { } id && config.Directories.All(d => d.Id != id))
+            { error = "所选知识库目录已不存在（可能刚被删除）。"; return false; }
+
+            var space = new SpaceDefinition
+            {
+                Name = name.Trim(),
+                Path = fullPath,
+                DirectoryId = directoryId
+            };
+            config.Spaces.Add(space);
+            shell.SaveConfiguration();
+            RebuildTree();
+            shell.SelectedNode = shell.FindSpaceNode(space.Id);
+            shell.GlobalStatus = $"已登记空间“{space.Name}”，元数据正在后台生成…";
+            QueueSpaceIndexing(space, location: null);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    /// <summary>IWorkspaceUiCommands.ListDirectories 的宿主实现：侧栏逻辑目录清单（父链拼展示名，防自环）。</summary>
+    public IReadOnlyList<KnowledgeDirectoryItem> ListDirectories()
+    {
+        var directories = shell.Configuration.Directories;
+        string DisplayPath(DirectoryDefinition directory)
+        {
+            var names = new List<string> { directory.Name };
+            var current = directory.ParentId;
+            for (var depth = 0; depth < directories.Count && current is { } id; depth++)
+            {
+                var parent = directories.FirstOrDefault(x => x.Id == id);
+                if (parent is null) break;
+                names.Insert(0, parent.Name);
+                current = parent.ParentId;
+            }
+            return string.Join(" / ", names);
+        }
+        return directories
+            .Select(x => new KnowledgeDirectoryItem(x.Id, x.Name, DisplayPath(x)))
+            .OrderBy(x => x.DisplayPath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     /// <summary>新建逻辑目录（用于归类空间）。</summary>

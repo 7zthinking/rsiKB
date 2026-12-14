@@ -3,7 +3,8 @@ namespace KBEA.App.Branding;
 /// <summary>
 /// 品牌配置：程序目录 <c>branding/</c> 下的固化配置（logo + 文案 + 强调色系）。
 /// 发行方或二次开发者只需替换该目录里的文件即可换品牌，无需改代码。
-/// 字段与 branding.yaml 一一对应（YAML 用 camelCase / kebab-case 均可，解析时忽略大小写与连字符）。
+/// 字段与 branding.yaml 一一对应。YAML 键必须用 kebab-case（如 <c>product-name</c>）：
+/// 反序列化用 <c>HyphenatedNamingConvention</c>，写成 camelCase（<c>productName</c>）会被静默忽略并回退默认值。
 /// </summary>
 public sealed class BrandingOptions
 {

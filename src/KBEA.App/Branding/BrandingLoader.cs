@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -69,17 +70,42 @@ public static class BrandingLoader
         if (path is null) return fallback;
         try
         {
+            var yaml = File.ReadAllText(path);
+            WarnNonKebabKeys(yaml, path);
             var deserializer = new DeserializerBuilder()
                 .WithNamingConvention(HyphenatedNamingConvention.Instance)
                 .IgnoreUnmatchedProperties()
                 .Build();
-            var parsed = deserializer.Deserialize<BrandingOptions>(File.ReadAllText(path));
+            var parsed = deserializer.Deserialize<BrandingOptions>(yaml);
             return Normalize(parsed ?? fallback);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or YamlDotNet.Core.YamlException or InvalidOperationException)
         {
             // 配置文件坏了：用默认值继续跑，不让品牌配置问题挡住启动
             return fallback;
+        }
+    }
+
+    /// <summary>
+    /// 对非 kebab-case 的顶层键写诊断日志：HyphenatedNamingConvention 只认 kebab-case，
+    /// 写错键名会被静默忽略并回退默认值。这里只告警、不改变解析行为。
+    /// </summary>
+    private static void WarnNonKebabKeys(string yaml, string path)
+    {
+        // 只扫顶层键（无前导空白、含冒号、非注释行）；告警是 best-effort，不改变解析行为。
+        foreach (var raw in yaml.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0 || char.IsWhiteSpace(line[0]) || line.TrimStart().StartsWith('#')) continue;
+            var colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            var key = line[..colon].Trim();
+            if (key.Length == 0) continue;
+            // 合法 kebab-case：全小写字母/数字，用单个连字符分隔，首尾不连字符。
+            var isKebab = key.All(c => char.IsLower(c) || char.IsDigit(c) || c == '-') &&
+                          !key.StartsWith('-') && !key.EndsWith('-') && !key.Contains("--");
+            if (!isKebab)
+                Services.DiagLog.Write($"品牌配置键「{key}」不是 kebab-case（{path}），该项会被忽略；请改用连字符小写命名。");
         }
     }
 

@@ -700,6 +700,13 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// <summary>重建「目录 → 空间」树：目录为逻辑分组，空间为物理位置。转发给树协作者。</summary>
     public void RebuildTree() => _tree.RebuildTree();
 
+    /// <summary>插件 IWorkspaceUiCommands 门面：登记本地文件夹为空间（复用宿主新建空间流水线）。</summary>
+    public bool TryAddLocalSpace(string name, string path, Guid? directoryId, out string error) =>
+        _tree.TryAddLocalSpace(name, path, directoryId, out error);
+
+    /// <summary>插件 IWorkspaceUiCommands 门面：列出侧栏逻辑目录。</summary>
+    public IReadOnlyList<KnowledgeDirectoryItem> ListKnowledgeDirectories() => _tree.ListDirectories();
+
     /// <summary>在当前空间执行语义检索：规则解析分面 → 过滤 → 稀疏排序 → 版本簇展开。</summary>
     private async Task RunKnowledgeSearchAsync() => await RunKnowledgeSearchAsync(recordHistory: true);
 

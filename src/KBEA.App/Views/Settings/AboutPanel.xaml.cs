@@ -16,7 +16,7 @@ namespace KBEA.App.Views.Settings;
 ///
 /// 更新流程（检查 / 下载 / 启动）随本面板一起搬离 SettingsWindow——它只被
 /// 「检查更新」按钮触发，与其他面板无交互，留在宿主只会让宿主继续持有
-/// <c>_updateStatusText</c> 这类只为它服务的字段。
+/// 更新状态行这类只为它服务的字段。
 ///
 /// 状态持久化在 %LOCALAPPDATA%\KBEA\Update\state.json：已下载 → 提示启动更新；
 /// 下载中断 → 提示断点续传；否则远程检查 → 询问下载 → 下载完成询问启动。
@@ -28,7 +28,8 @@ public partial class AboutPanel : UserControl
         DefaultRequestHeaders = { { "User-Agent", "rsiKB-settings-window" } }
     };
 
-    private TextBlock? _updateStatusText;
+    /// <summary>所有挂了宿主更新页脚的状态行：主卡片 + 显式声明 UseHostUpdateFooter 的发行方卡片，统一刷新。</summary>
+    private readonly List<TextBlock> _updateStatusTexts = [];
 
     /// <summary>当前版本号（来自程序集，唯一真相源在 Directory.Build.props）。</summary>
     private static string CurrentVersion => AppVersion.Version;
@@ -81,7 +82,9 @@ public partial class AboutPanel : UserControl
             foreach (var card in section.Cards)
             {
                 var isMain = card.CardId.Equals(AboutLayout.MainCardId, StringComparison.OrdinalIgnoreCase);
-                panel.Children.Add(AboutCardRenderer.Render(card, isMain ? BuildUpdateFooter() : null));
+                // 更新页脚只给主卡片与显式声明的发行方卡片；不按 Placement.First 自动附带，避免冒充官方入口。
+                var useUpdateFooter = isMain || card.Card.UseHostUpdateFooter;
+                panel.Children.Add(AboutCardRenderer.Render(card, useUpdateFooter ? BuildUpdateFooter() : null));
             }
         }
 
@@ -103,7 +106,7 @@ public partial class AboutPanel : UserControl
 
         var footer = new StackPanel();
         footer.Children.Add(updateBtn);
-        _updateStatusText = new TextBlock
+        var statusText = new TextBlock
         {
             Text = GetUpdateStatusSummary(),
             Foreground = (System.Windows.Media.Brush)FindResource("SecondaryTextBrush"),
@@ -111,7 +114,8 @@ public partial class AboutPanel : UserControl
             Margin = new Thickness(0, 8, 0, 0),
             Visibility = string.IsNullOrEmpty(GetUpdateStatusSummary()) ? Visibility.Collapsed : Visibility.Visible
         };
-        footer.Children.Add(_updateStatusText);
+        footer.Children.Add(statusText);
+        _updateStatusTexts.Add(statusText);
         return footer;
     }
 
@@ -399,7 +403,8 @@ public partial class AboutPanel : UserControl
 
     private void RefreshUpdateStatus()
     {
-        if (_updateStatusText is not null) _updateStatusText.Text = GetUpdateStatusSummary();
+        var summary = GetUpdateStatusSummary();
+        foreach (var statusText in _updateStatusTexts) statusText.Text = summary;
     }
 
 }
