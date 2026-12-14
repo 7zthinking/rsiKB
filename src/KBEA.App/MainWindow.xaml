@@ -1115,7 +1115,7 @@
                 <Border x:Name="AssistantHost" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,16,2">
                     <Grid>
                         <!-- 静默提醒气泡：间歇弹出，插件可扩展推送源；打开搜索时自动隐藏 -->
-                        <Border Margin="0,0,0,56" HorizontalAlignment="Right" MaxWidth="300"
+                        <Border Margin="0,0,0,76" HorizontalAlignment="Right" MaxWidth="300"
                                 Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}"
                                 BorderThickness="1" CornerRadius="10" Padding="12,10"
                                 Visibility="{Binding Assistant.IsBubbleVisible, Converter={StaticResource BoolToVisibility}}">

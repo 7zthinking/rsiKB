@@ -25,6 +25,9 @@ public sealed class AssistantMascot : ContentControl
     // 设计稿坐标（56×42）：圆心 (28,26)、半径 26，底部 1/3 切平 → 切线 y = 26 + 26/3 ≈ 34.67
     public const double DesignWidth = 56;
     public const double DesignHeight = 42;
+
+    /// <summary>呈现放大系数：精灵图缩到 72px 后偏糊，整体放大 1/3 显示（内部设计坐标与实际裁切不变）。</summary>
+    private const double DisplayScale = 4.0 / 3.0;
     private const double BodyRadius = 26;
     private const double BodyCenterX = 28;
     private const double BodyCenterY = 26;
@@ -89,14 +92,15 @@ public sealed class AssistantMascot : ContentControl
         var canvas = _rootCanvas;
 
         // 精灵图层：默认形象；simple 模式下隐藏
-        _spriteImage = new Image
+        // 单帧 256px 缩到显示尺寸会经过 Viewbox 再采样，显式 HighQuality 避免放大后发糊
+        RenderOptions.SetBitmapScalingMode(_spriteImage = new Image
         {
             Width = SpriteDesignSize,
             Height = SpriteDesignSize,
             Stretch = Stretch.Uniform,
             SnapsToDevicePixels = true,
             Visibility = Visibility.Collapsed
-        };
+        }, BitmapScalingMode.HighQuality);
         canvas.Children.Add(_spriteImage);
 
         // 身体层：矢量 2/3 圆 + 短脚（贴图模式下整体隐藏）
@@ -230,8 +234,10 @@ public sealed class AssistantMascot : ContentControl
         var sprite = _mode == AssistantMode.Sprite;
         _rootCanvas.Width = sprite ? SpriteDesignSize : DesignWidth;
         _rootCanvas.Height = sprite ? SpriteDesignSize : DesignHeight;
-        Width = _rootCanvas.Width;
-        Height = _rootCanvas.Height;
+        // 对外呈现放大 1/3：内部设计坐标与精灵裁切保持原尺寸，交给 Viewbox 等比放大，
+        // 这样身体几何、眼睛布局、静态降级图都不用改，且放大的是高质量重采样后的像素。
+        Width = _rootCanvas.Width * DisplayScale;
+        Height = _rootCanvas.Height * DisplayScale;
         _spriteImage.Visibility = sprite ? Visibility.Visible : Visibility.Collapsed;
         _bodyLayer.Visibility = sprite ? Visibility.Collapsed : Visibility.Visible;
         _bodyImage.Visibility = sprite || _bodyImage.Source is null ? Visibility.Collapsed : Visibility.Visible;

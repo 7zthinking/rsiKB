@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows.Controls;
 using System.Windows.Input;
+using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 
 namespace KBEA.Plugin.Sample;
@@ -10,10 +11,16 @@ namespace KBEA.Plugin.Sample;
 /// Init 时把示例元数据插件注册进 PluginManager，使 .sampletxt 文件在整理时获得扩展属性。
 /// P4：再演示四个扩展点——详情字段（IMetadataFieldContribution）、预览接手（IPreviewContribution）、
 /// 设置页（ISettingsContribution）、关于卡片（IAboutContribution）。设置项持久化由插件自行负责（示例为内存态，重启还原默认）。
+/// P5：演示 LLM 功能贡献（ILlmFeatureContribution）——声明一个需要大模型的功能，用户可在
+/// 「设置 → 模型配置 → 功能指定」里为它挑模型，插件再经 LlmSettingsProvider.Resolve(featureId) 读回结果。
 /// </summary>
 public sealed class SamplePlugin : IPluginEntryPoint, IToolbarContribution,
-    IMetadataFieldContribution, IPreviewContribution, ISettingsContribution, IAboutContribution
+    IMetadataFieldContribution, IPreviewContribution, ISettingsContribution, IAboutContribution,
+    ILlmFeatureContribution
 {
+    /// <summary>本插件声明的 LLM 功能 id（配置 FeatureModels 的键，建议 插件id.功能名）。</summary>
+    public const string DemoFeatureId = "kbea-plugin-sample.text-polish";
+
     private IPluginHostContext? _context;
 
     // 设置页示例状态（内存态）：真实插件应自行落盘（如写自己的数据文件）
@@ -49,8 +56,47 @@ public sealed class SamplePlugin : IPluginEntryPoint, IToolbarContribution,
                         _context?.Ui.SetGlobalStatus(
                             $"示例插件按钮已点击，当前目录：{browser?.CurrentPath ?? "（无）"}");
                     })
+                },
+                new ToolbarButtonVm
+                {
+                    Icon = ToolbarIcon.Settings,
+                    Label = "LLM 配置",
+                    Tooltip = "示例插件：读取「设置 → 模型配置 → 功能指定」为本功能选中的模型",
+                    Command = new RelayCommand(ShowResolvedLlmModel)
                 }
             ]
+        }
+    ];
+
+    /// <summary>
+    /// 演示插件读取 LLM 配置结果：按自己的 FeatureId 解析出用户为该功能挑的模型。
+    /// 未指定时用默认模型（Resolution.Model.Source 会标明来源），未配置则拿到明确的失败原因。
+    /// </summary>
+    private void ShowResolvedLlmModel()
+    {
+        var resolution = LlmSettingsProvider.Resolve(DemoFeatureId);
+        var text = resolution.Model is { } model
+            ? $"示例功能「{DemoFeatureId}」使用模型：{model.Model}（{model.EndpointName}，来源：{(model.Source == LlmModelSource.Feature ? "功能指定" : "默认模型")}，能力：{model.Capabilities}）"
+            : $"示例功能「{DemoFeatureId}」未配置模型：{resolution.Error}";
+        _context?.Ui.SetGlobalStatus(text);
+    }
+
+    // ==================== LLM 功能贡献（P5） ====================
+
+    /// <summary>
+    /// 声明一个需要大模型的功能。宿主会把它列进「设置 → 模型配置 → 功能指定」，
+    /// 用户挑模型后写入 AppConfiguration.FeatureModels[DemoFeatureId]；
+    /// 插件在运行时用 <see cref="LlmSettingsProvider.Resolve(string)"/> 读回。
+    /// 需要 manifest capabilities 含 "llmfeature" 才会被宿主收集。
+    /// </summary>
+    public IReadOnlyList<LlmFeatureInfo> GetLlmFeatures() =>
+    [
+        new LlmFeatureInfo
+        {
+            FeatureId = DemoFeatureId,
+            Title = "示例 · 文本润色",
+            Description = "示例插件声明的 LLM 功能：演示插件如何在「功能指定」里被配置并读回结果。",
+            RequiredCapabilities = LlmCapability.Text
         }
     ];
 
@@ -93,6 +139,26 @@ public sealed class SamplePlugin : IPluginEntryPoint, IToolbarContribution,
         });
         panel.Children.Add(new TextBlock { Text = "示例备注", FontWeight = System.Windows.FontWeights.SemiBold });
         panel.Children.Add(noteBox);
+
+        // 演示插件读取 LLM 配置结果：窗口打开时按自己的 FeatureId 解析出用户挑的模型。
+        // 在「模型配置 → 功能指定」改完后重开本页即可看到变化（宿主保存时会刷新 provider）。
+        panel.Children.Add(new TextBlock
+        {
+            Text = "LLM 功能配置（读回演示）",
+            FontWeight = System.Windows.FontWeights.SemiBold,
+            Margin = new System.Windows.Thickness(0, 10, 0, 4)
+        });
+        var resolution = LlmSettingsProvider.Resolve(DemoFeatureId);
+        var current = resolution.Model is { } model
+            ? $"{model.Model}（{model.EndpointName}，来源：{(model.Source == LlmModelSource.Feature ? "功能指定" : "默认模型")}）"
+            : $"未配置：{resolution.Error}";
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"功能 id：{DemoFeatureId}\n当前模型：{current}\n\n可在「模型配置 → 功能指定」为「示例 · 文本润色」挑模型，重开本页查看。",
+            TextWrapping = System.Windows.TextWrapping.Wrap,
+            Foreground = System.Windows.Media.Brushes.Gray
+        });
+
         return new SettingsPageVm
         {
             Title = "示例设置",
