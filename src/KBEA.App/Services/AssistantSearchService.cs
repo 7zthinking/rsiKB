@@ -88,13 +88,16 @@ public sealed class AssistantSearchService
             }
 
             // 模型不支持 tools 或调用失败：退化为「LLM 改写查询 + 宿主跨库语义检索」
+            // 关键：改写只做「补充」而不是「替换」——原始输入的词必须保留，且与改写词同权重。
+            // 否则用户输入「AI」被模型改写成「生成」后，原词彻底丢失，语义检索结果与意图不符。
             var rewritten = await RewriteQueryAsync(model, question, ct);
-            var fallbackOutcome = RunUnifiedSearch(config, rewritten ?? question, scope);
+            var query = MergeRewriteQuery(question, rewritten);
+            var fallbackOutcome = RunUnifiedSearch(config, query, scope);
             var note = result.ToolsSupported
                 ? "模型未能完成工具调用，已用改写后的查询直接检索。"
                 : "当前模型不支持工具调用，已改写查询后直接检索。";
             return new AssistantReply(
-                $"{note}\n\n检索词：{rewritten ?? question}",
+                $"{note}\n\n检索词：{query}",
                 fallbackOutcome, result.Traces, note);
         }
 
@@ -179,10 +182,50 @@ public sealed class AssistantSearchService
         return question;
     }
 
+    /// <summary>
+    /// 合并「原始输入词」与「LLM 改写词」，两者同权重交给语义检索。
+    /// <para>QueryFts 按空白切 token 且每个 token 独立加权，因此拼接即为同权重关键词；
+    /// 无空格的中文输入（如「帮我找AI资料」）额外抽出其中的 ASCII 词，
+    /// 保证「AI」这类原词不会被整段吞掉。</para>
+    /// </summary>
+    private static string MergeRewriteQuery(string question, string? rewritten)
+    {
+        var original = question?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(rewritten)) return original;
+
+        var tokens = new List<string>();
+        void AddTokens(string text)
+        {
+            foreach (var part in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                tokens.Add(part);
+                var start = -1;
+                for (var i = 0; i <= part.Length; i++)
+                {
+                    var ascii = i < part.Length && IsAsciiWordChar(part[i]);
+                    if (ascii && start < 0) start = i;
+                    if (!ascii && start >= 0)
+                    {
+                        if (i - start >= 2) tokens.Add(part[start..i]);
+                        start = -1;
+                    }
+                }
+            }
+        }
+
+        AddTokens(original);
+        AddTokens(rewritten);
+        return tokens.Count == 0 ? original : string.Join(" ", tokens.Distinct(StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static bool IsAsciiWordChar(char c) =>
+        c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' or '+' or '#';
+
     /// <summary>让模型把问题改写成一句检索词（退化路径）。</summary>
     private static async Task<string?> RewriteQueryAsync(ResolvedLlmModel model, string question, CancellationToken ct)
     {
-        var prompt = $"把下面这个问题改写成一句用于知识库检索的关键词（只输出关键词本身，不要解释）：\n{question}";
+        var prompt = $"把下面这个问题改写成一句用于知识库检索的关键词（只输出关键词本身，不要解释）。" +
+                     "必须原样保留用户输入里的英文词、缩写与专有名词（如 AI、GPT、PDF），不得替换或翻译。\n" + question;
         var reply = await LlmClient.ChatAsync(model.Endpoint, model.Token, model.Model, prompt, maxTokens: 120, ct);
         return string.IsNullOrWhiteSpace(reply) ? null : reply.Trim();
     }

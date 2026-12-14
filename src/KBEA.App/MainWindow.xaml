@@ -1013,6 +1013,12 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
 
+                        <!-- 空结果提示：限定在左侧命中列（Column=0），不与右侧预览面板重叠 -->
+                        <TextBlock Grid.Column="0" Text="没有匹配结果。可调整描述，或在「◈ 知识WIKI」中重新构建标签与描述。"
+                                   Foreground="{DynamicResource SecondaryTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Top"
+                                   Margin="0,16" IsHitTestVisible="False"
+                                   Visibility="{Binding KnowledgeSearch.ShowEmptyHint, Converter={StaticResource BoolToVisibility}}" />
+
                         <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
                                       Background="Transparent" Margin="0,0,2,6" />
 
@@ -1073,11 +1079,7 @@
                         </Border>
                     </Grid>
 
-                    <!-- 空结果提示 -->
-                    <TextBlock Grid.Row="1" Text="没有匹配结果。可调整描述，或在「◈ 知识WIKI」中重新构建标签与描述。" Foreground="{DynamicResource SecondaryTextBrush}"
-                               HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16"
-                               Visibility="{Binding KnowledgeSearch.ShowEmptyHint, Converter={StaticResource BoolToVisibility}}" />
-                    </Grid>
+                </Grid>
                 </Grid>
 
                 <Grid Visibility="{Binding IsEmptyView, Converter={StaticResource BoolToVisibility}}" Background="{DynamicResource PanelBackground}">
@@ -1229,11 +1231,11 @@
                                                 <DataTemplate>
                                                     <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="9" Padding="7,2" Margin="0,0,4,0">
                                                         <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="◈ " FontSize="10" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
-                                                            <TextBlock Text="{Binding}" FontSize="10" Foreground="{DynamicResource AccentBrush}"
+                                                            <TextBlock Text="◈" FontSize="10" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                            <TextBlock Text="{Binding Name}" FontSize="10" Foreground="{DynamicResource AccentBrush}"
                                                                        MaxWidth="150" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                                             <Button Content="×" Padding="4,0" Margin="2,0,0,0" Background="Transparent" BorderThickness="0"
-                                                                    FontSize="11" ToolTip="移除该聚焦条件"
+                                                                    FontSize="11" ToolTip="移除该条件"
                                                                     Command="{Binding DataContext.Assistant.RemoveFocusSpaceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                                     CommandParameter="{Binding SpaceId}" />
                                                         </StackPanel>
