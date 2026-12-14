@@ -28,7 +28,7 @@ public partial class AssistantPanel : UserControl
     {
         var panel = SettingsUi.Panel();
 
-        panel.Children.Add(SettingsUi.Title("助手"));
+        panel.Children.Add(SettingsUi.Title("智能助手"));
         panel.Children.Add(SettingsUi.Hint(
             "右下角助手有两种模式：静默提醒（间歇气泡）与知识库搜索（点击圆钮展开对话）。" +
             "打开搜索时静默提醒自动暂停；点别处收起对话框即回到静默提醒。",

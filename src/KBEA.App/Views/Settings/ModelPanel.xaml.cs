@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Media;
 using KBEA.App.Services;
 using KBEA.Core.Models;
@@ -12,9 +13,9 @@ namespace KBEA.App.Views.Settings;
 /// <summary>
 /// 「模型配置」面板：两个子选项卡。
 /// <list type="bullet">
-/// <item><b>模型连接</b>：默认模型（只读显示，由列表「设为默认」决定，可清除）+ 端点列表
-/// （名称 / 模型名 / 端点 URL / Token / 能力均为只读显示，点行尾「编辑」打开竖排表单，
-/// 另有「测试连接」与「设为默认」）。</item>
+/// <item><b>模型连接</b>：默认模型（只读显示，由列表「设为默认」决定，可清除）+ 端点一行摘要
+/// （名称 · 模型名 · 端点 · Token · 能力，鼠标移上去自动横向滚动看全文；
+/// 点行尾「编辑」打开竖排表单，另有「测试连接」与「设为默认」）。</item>
 /// <item><b>功能指定</b>：列出所有需要 LLM 的功能（宿主内置 + 插件声明），每个功能下拉选已配好的模型；
 /// 未指定则用默认模型；未设默认模型时调用会失败并明确报错。</item>
 /// </list>
@@ -31,8 +32,15 @@ public partial class ModelPanel : UserControl
     private TextBlock _defaultModelText = null!;
     private ContentControl _connectionHost = null!;
     private ContentControl _featureHost = null!;
+    private ContentControl _endpointListHost = null!;
     private Button _tabConnection = null!;
     private Button _tabFeature = null!;
+
+    private LlmEndpointConfig? _selectedEndpoint;
+    private readonly System.Windows.Threading.DispatcherTimer _marqueeTimer =
+        new() { Interval = TimeSpan.FromMilliseconds(40) };
+    private ScrollViewer? _marqueeViewer;
+    private double _marqueeOffset;
 
     public ModelPanel(AppConfiguration configuration,
         ObservableCollection<LlmEndpointConfig> endpoints,
@@ -155,148 +163,151 @@ public partial class ModelPanel : UserControl
             "默认模型由下方列表的「设为默认」决定，不能直接编辑；未设置默认模型时，未单独指定模型的功能会调用失败。",
             new Thickness(0, 0, 0, 10)));
 
-        panel.Children.Add(BuildEndpointGrid());
+        _endpointListHost = new ContentControl { Content = BuildEndpointList() };
+        panel.Children.Add(_endpointListHost);
         panel.Children.Add(BuildEndpointButtons());
         RefreshDefaultModel();
         return panel;
     }
 
-    private DataGrid BuildEndpointGrid()
+    /// <summary>端点一行摘要列表：不用表格，长文本鼠标移上去自动横向滚动。</summary>
+    private FrameworkElement BuildEndpointList()
     {
-        var grid = new DataGrid
+        var list = new StackPanel();
+        if (_endpoints.Count == 0)
         {
-            ItemsSource = _endpoints,
-            CanUserAddRows = false,
-            CanUserDeleteRows = false,
-            AutoGenerateColumns = false,
-            // 列表只读：编辑统一走行尾「编辑」按钮打开的竖排表单（原来一行内直接编辑太挤）
-            IsReadOnly = true,
-            Height = 240,
-            SelectionMode = DataGridSelectionMode.Single
-        };
-
-        grid.Columns.Add(new DataGridTextColumn
-        {
-            Header = "名称",
-            Binding = new Binding(nameof(LlmEndpointConfig.Name)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
-            Width = new DataGridLength(1, DataGridLengthUnitType.Star)
-        });
-        grid.Columns.Add(new DataGridTextColumn
-        {
-            Header = "模型名",
-            Binding = new Binding(nameof(LlmEndpointConfig.Model)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
-            Width = new DataGridLength(1, DataGridLengthUnitType.Star)
-        });
-        grid.Columns.Add(new DataGridTextColumn
-        {
-            Header = "端点 URL",
-            Binding = new Binding(nameof(LlmEndpointConfig.Endpoint)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
-            Width = new DataGridLength(1.5, DataGridLengthUnitType.Star)
-        });
-        grid.Columns.Add(new DataGridTextColumn
-        {
-            Header = "API Token",
-            Binding = new Binding(nameof(LlmEndpointConfig.Token)) { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged },
-            Width = new DataGridLength(1.2, DataGridLengthUnitType.Star)
-        });
-        grid.Columns.Add(BuildCapabilityColumn());
-        grid.Columns.Add(new DataGridTemplateColumn
-        {
-            Header = "操作",
-            Width = new DataGridLength(240),
-            CellTemplate = BuildActionCellTemplate()
-        });
-
-        return grid;
-    }
-
-    /// <summary>
-    /// 模型能力勾选列：文本 / 识图 / 工具调用 / 思考推理。
-    /// 调度器据此判断扩展所需能力是否满足，不满足则跳过该扩展并提示（避免空转）。
-    /// </summary>
-    private DataGridTemplateColumn BuildCapabilityColumn()
-    {
-        var factory = new FrameworkElementFactory(typeof(StackPanel));
-        factory.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-        factory.SetValue(StackPanel.VerticalAlignmentProperty, VerticalAlignment.Center);
-
-        void AddCheck(string label, string prop, double width)
-        {
-            var cbFactory = new FrameworkElementFactory(typeof(CheckBox));
-            cbFactory.SetValue(CheckBox.ContentProperty, label);
-            cbFactory.SetValue(CheckBox.WidthProperty, width);
-            cbFactory.SetValue(CheckBox.IsEnabledProperty, false); // 只读显示；修改走「编辑」表单
-            cbFactory.SetValue(CheckBox.ToolTipProperty, $"该模型是否具备「{label}」能力（点「编辑」修改）");
-            cbFactory.SetBinding(CheckBox.IsCheckedProperty, new Binding(prop) { Mode = BindingMode.OneWay });
-            factory.AppendChild(cbFactory);
+            list.Children.Add(SettingsUi.Hint("尚未配置模型，点下方「＋ 添加模型」新建。"));
+            return list;
         }
-
-        AddCheck("文本", nameof(LlmEndpointConfig.CanText), 44);
-        AddCheck("识图", nameof(LlmEndpointConfig.CanVision), 44);
-        AddCheck("工具", nameof(LlmEndpointConfig.CanToolCall), 44);
-        AddCheck("思考", nameof(LlmEndpointConfig.CanReasoning), 44);
-
-        return new DataGridTemplateColumn
-        {
-            Header = "能力",
-            Width = new DataGridLength(190),
-            CellTemplate = new DataTemplate { VisualTree = factory }
-        };
+        foreach (var endpoint in _endpoints)
+            list.Children.Add(BuildEndpointRow(endpoint));
+        return list;
     }
 
-    private DataTemplate BuildActionCellTemplate()
+    private FrameworkElement BuildEndpointRow(LlmEndpointConfig endpoint)
     {
-        // 模板里拿不到外部方法，用 Loaded 事件在视觉树就绪后挂按钮逻辑
-        var factory = new FrameworkElementFactory(typeof(StackPanel));
-        factory.SetValue(StackPanel.OrientationProperty, Orientation.Horizontal);
-        factory.SetValue(StackPanel.VerticalAlignmentProperty, VerticalAlignment.Center);
-        factory.AddHandler(FrameworkElement.LoadedEvent, new RoutedEventHandler(OnActionCellLoaded));
-        return new DataTemplate { VisualTree = factory };
+        var border = new Border
+        {
+            Tag = endpoint,
+            Background = (Brush)Application.Current.FindResource("CardBackground"),
+            BorderBrush = (Brush)Application.Current.FindResource(
+                ReferenceEquals(endpoint, _selectedEndpoint) ? "AccentBrush" : "BorderBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, 0, 0, 6),
+            Cursor = Cursors.Hand
+        };
+        border.MouseLeftButtonUp += (_, _) =>
+        {
+            _selectedEndpoint = endpoint;
+            HighlightSelectedRow();
+        };
+
+        var summary = string.Join("   ·   ",
+            endpoint.Name,
+            string.IsNullOrWhiteSpace(endpoint.Model) ? "（未填模型名）" : endpoint.Model,
+            string.IsNullOrWhiteSpace(endpoint.Endpoint) ? "（未填端点）" : endpoint.Endpoint,
+            $"Token:{(string.IsNullOrWhiteSpace(endpoint.Token) ? "未配置" : endpoint.Token)}",
+            $"能力:{AbilityText(endpoint)}");
+
+        var scroller = new ScrollViewer
+        {
+            Content = new TextBlock
+            {
+                Text = summary,
+                FontSize = 12,
+                TextWrapping = TextWrapping.NoWrap,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = summary
+            },
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        scroller.MouseEnter += (_, _) => StartMarquee(scroller);
+        scroller.MouseLeave += (_, _) => StopMarquee();
+
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(scroller, 0);
+        grid.Children.Add(scroller);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        actions.Children.Add(MakeRowButton("编辑", endpoint, OnEditClick));
+        actions.Children.Add(MakeRowButton("测试连接", endpoint, OnTestConnectionClick));
+        actions.Children.Add(MakeRowButton("设为默认", endpoint, OnSetDefaultClick));
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+
+        border.Child = grid;
+        return border;
     }
 
-    private void OnActionCellLoaded(object sender, RoutedEventArgs e)
+    private static Button MakeRowButton(string label, LlmEndpointConfig endpoint, RoutedEventHandler click)
     {
-        if (sender is not StackPanel host) return;
-        // 同一容器只挂一次按钮（模板复用时 Loaded 会重复触发）
-        if (host.Children.Count > 0) return;
-
-        var editButton = new Button
+        var button = new Button
         {
-            Content = "编辑",
+            Content = label,
+            Tag = endpoint,
             Padding = new Thickness(8, 3, 8, 3),
-            Margin = new Thickness(0, 0, 6, 0),
-            Tag = host
+            Margin = new Thickness(0, 0, 6, 0)
         };
-        editButton.Click += OnEditClick;
-
-        var testButton = new Button
-        {
-            Content = "测试连接",
-            Padding = new Thickness(8, 3, 8, 3),
-            Margin = new Thickness(0, 0, 6, 0),
-            Tag = host
-        };
-        testButton.Click += OnTestConnectionClick;
-
-        var defaultButton = new Button
-        {
-            Content = "设为默认",
-            Padding = new Thickness(8, 3, 8, 3),
-            Tag = host
-        };
-        defaultButton.Click += OnSetDefaultClick;
-
-        host.Children.Add(editButton);
-        host.Children.Add(testButton);
-        host.Children.Add(defaultButton);
+        button.Click += click;
+        return button;
     }
 
-    private LlmEndpointConfig? EndpointOf(object sender)
+    private static string AbilityText(LlmEndpointConfig endpoint)
     {
-        if (sender is not Button { Tag: FrameworkElement host }) return null;
-        // DataGrid 行容器即宿主；CellTemplate 的 DataContext 就是行数据
-        return host.DataContext as LlmEndpointConfig;
+        var parts = new List<string>();
+        if (endpoint.CanText) parts.Add("文本");
+        if (endpoint.CanVision) parts.Add("识图");
+        if (endpoint.CanToolCall) parts.Add("工具");
+        if (endpoint.CanReasoning) parts.Add("思考");
+        return parts.Count == 0 ? "无" : string.Join("/", parts);
     }
+
+    private void HighlightSelectedRow()
+    {
+        if (_endpointListHost.Content is not StackPanel list) return;
+        foreach (var border in list.Children.OfType<Border>())
+            border.BorderBrush = (Brush)Application.Current.FindResource(
+                ReferenceEquals(border.Tag, _selectedEndpoint) ? "AccentBrush" : "BorderBrush");
+    }
+
+    // ---- 悬停文字滚动：只滚当前行，移开即复位 ----
+
+    private void StartMarquee(ScrollViewer viewer)
+    {
+        StopMarquee();
+        _marqueeViewer = viewer;
+        _marqueeOffset = 0;
+        viewer.ScrollToHorizontalOffset(0);
+        _marqueeTimer.Tick += OnMarqueeTick;
+        _marqueeTimer.Start();
+    }
+
+    private void StopMarquee()
+    {
+        _marqueeTimer.Stop();
+        _marqueeTimer.Tick -= OnMarqueeTick;
+        _marqueeViewer?.ScrollToHorizontalOffset(0);
+        _marqueeViewer = null;
+    }
+
+    private void OnMarqueeTick(object? sender, EventArgs e)
+    {
+        if (_marqueeViewer is not { } viewer) { _marqueeTimer.Stop(); return; }
+        var max = Math.Max(0, viewer.ExtentWidth - viewer.ViewportWidth);
+        if (max <= 0) return;
+        _marqueeOffset += 2;
+        if (_marqueeOffset > max + 24) _marqueeOffset = 0; // 到末尾稍停后循环
+        viewer.ScrollToHorizontalOffset(Math.Min(_marqueeOffset, max));
+    }
+
+    private static LlmEndpointConfig? EndpointOf(object sender) =>
+        sender is Button { Tag: LlmEndpointConfig endpoint } ? endpoint : null;
 
     private async void OnTestConnectionClick(object sender, RoutedEventArgs e)
     {
@@ -470,7 +481,7 @@ public partial class ModelPanel : UserControl
                         _config.FeatureModels[key] = draft.Name;
             }
 
-            RefreshEndpointGrid();
+            RefreshEndpointList();
             RefreshDefaultModel();
             RefreshFeatureTab();
             window.DialogResult = true;
@@ -494,19 +505,31 @@ public partial class ModelPanel : UserControl
         };
 
         var addButton = new Button { Content = "＋ 添加模型", Margin = new Thickness(0, 0, 8, 0) };
-        addButton.Click += (_, _) => _endpoints.Add(new LlmEndpointConfig
+        addButton.Click += (_, _) =>
         {
-            Name = $"模型 {_endpoints.Count + 1}",
-            Endpoint = "http://localhost:11434/v1",
-            Model = string.Empty
-        });
+            _endpoints.Add(new LlmEndpointConfig
+            {
+                Name = $"模型 {_endpoints.Count + 1}",
+                Endpoint = "http://localhost:11434/v1",
+                Model = string.Empty
+            });
+            RefreshEndpointList();
+        };
 
         var removeButton = new Button { Content = "－ 移除选中" };
         removeButton.Click += (_, _) =>
         {
-            if (FindGrid()?.SelectedItem is not LlmEndpointConfig endpoint) return;
+            if (_selectedEndpoint is not { } endpoint)
+            {
+                MessageBox.Show(Window.GetWindow(this), "请先点选一行模型。", "模型配置",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             _endpoints.Remove(endpoint);
+            _selectedEndpoint = null;
+            RefreshEndpointList();
             RefreshDefaultModel();
+            RefreshFeatureTab();
         };
 
         row.Children.Add(addButton);
@@ -514,26 +537,13 @@ public partial class ModelPanel : UserControl
         return row;
     }
 
-    private DataGrid? FindGrid()
-    {
-        // 端点表格是「模型连接」页里唯一的 DataGrid
-        return _connectionHost.Content is StackPanel panel
-            ? panel.Children.OfType<DataGrid>().FirstOrDefault()
-            : null;
-    }
-
     /// <summary>
-    /// LlmEndpointConfig 不实现 INotifyPropertyChanged：弹窗保存后必须重建 ItemsSource，
-    /// 否则列表仍显示编辑前的旧值。
+    /// 列表纯代码构建且模型类无属性通知：增删改后整体重建（先停掉正在进行的滚动）。
     /// </summary>
-    private void RefreshEndpointGrid()
+    private void RefreshEndpointList()
     {
-        if (FindGrid() is not { } grid) return;
-        var selected = grid.SelectedItem;
-        var source = grid.ItemsSource;
-        grid.ItemsSource = null;
-        grid.ItemsSource = source;
-        if (selected is not null) grid.SelectedItem = selected;
+        StopMarquee();
+        _endpointListHost.Content = BuildEndpointList();
     }
 
     private void RefreshDefaultModel()

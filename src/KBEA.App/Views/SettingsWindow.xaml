@@ -1,7 +1,7 @@
 <Window x:Class="KBEA.App.Views.SettingsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="账号与设置" Width="720" Height="560" MinWidth="600" MinHeight="440"
+        Title="账号与设置" Width="780" Height="640" MinWidth="640" MinHeight="480"
         ResizeMode="CanResize"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
     <Grid>
@@ -24,9 +24,9 @@
                     <ListBoxItem Content="个人信息" Tag="profile" />
                     <ListBoxItem Content="知识访问" Tag="kbaccess" />
                     <ListBoxItem Content="模型配置" Tag="model" />
-                    <ListBoxItem Content="助手" Tag="assistant" />
-                    <ListBoxItem Content="Git 与凭证" Tag="git" />
+                    <ListBoxItem Content="智能助手" Tag="assistant" />
                     <ListBoxItem Content="外观与行为" Tag="appearance" />
+                    <ListBoxItem Content="Git 与凭证" Tag="git" />
                     <ListBoxItem Content="服务与进程" Tag="service" />
                     <ListBoxItem Content="组织与共享" Tag="organization" />
                     <ListBoxItem Content="插件管理" Tag="plugins" />
