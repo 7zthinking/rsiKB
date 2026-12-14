@@ -95,13 +95,31 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         _teamShare = new TeamShareController(this, _dialogs, _team, _files, _ownsTeam);
         // 右下角助手：静默提醒（插件推送源）+ 知识库搜索（LLM 调 MCP 工具，命中灌进检索视图）
         var assistantSearch = new Services.AssistantSearchService(() => _configuration);
+        // 检索在后台线程逐库推进：每批命中同步封送回 UI 线程后追加到助手标签的结果视图。
+        // 用 Invoke（非 BeginInvoke）是为了保证 AppendBatch 排完队后 AskAsync 才继续，
+        // 否则 FinishAssistantOutcome 可能先于批次到达而提前收起 loading。
+        assistantSearch.OnBatch = outcome =>
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is null || dispatcher.CheckAccess())
+            {
+                var (_, session) = EnsureAssistantSearchTab();
+                session.AppendBatch(outcome);
+            }
+            else dispatcher.Invoke(new Action(() =>
+            {
+                var (_, session) = EnsureAssistantSearchTab();
+                session.AppendBatch(outcome);
+            }));
+        };
         Assistant = new AssistantViewModel(
             _configuration,
             (question, scope, ct) => assistantSearch.AskAsync(question, scope, ct),
             () => SelectedTab?.CurrentPath,
             () => SelectedTab?.SelectedFile is { IsDirectory: false } file ? Path.GetExtension(file.Name) : null,
             () => PluginBridge.Instance?.GetAssistantNotifications() ?? [],
-            outcome => ApplyAssistantOutcome(outcome));
+            outcome => FinishAssistantOutcome(outcome),
+            question => BeginAssistantSearch(question));
         Services.PluginBridge.Assistant = Assistant;
         _tree = new WorkspaceTreeController(this, _dialogs, _worker, _monitor, _teamShare.RemoveSpaceShares);
         NewSpaceCommand = new AsyncRelayCommand(_tree.NewSpaceAsync);
@@ -419,23 +437,33 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public AssistantViewModel Assistant { get; }
 
     /// <summary>
-    /// 把助手的跨库检索命中灌进专属「助手搜索」标签的独立检索视图：
-    /// 复用同一个标签（首次新建、之后刷新），不再抢占当前浏览窗口、不与右侧预览叠加。
+    /// 助手提问一开始（UI 线程）就切到专属搜索标签并进入 loading，
+    /// 命中由 AssistantSearchService.OnBatch 逐批流入，不抢占当前浏览窗口。
     /// </summary>
-    private void ApplyAssistantOutcome(KBEA.Core.Knowledge.KnowledgeSearchService.SearchOutcome outcome)
+    private void BeginAssistantSearch(string question)
     {
         var (tab, session) = EnsureAssistantSearchTab();
-        session.Apply(outcome);
-        session.ResultTitle = Assistant.ScopeLabel + session.ResultTitle;
-        session.IsSearching = true;
-        IsCatalogView = false;
+        session.BeginSearch(question, Assistant.ScopeLabel);
         if (!ReferenceEquals(SelectedTab, tab)) SelectedTab = tab;
+        IsCatalogView = false;
         OnPropertyChanged(nameof(IsSearchView));
         OnPropertyChanged(nameof(IsBrowserView));
         OnPropertyChanged(nameof(IsEmptyView));
-        GlobalStatus = outcome.Hits.Count == 0
+        GlobalStatus = "助手正在检索知识库…";
+    }
+
+    /// <summary>
+    /// 助手检索结束的收尾：等待逐批揭示的命中全部落位后收起 loading。
+    /// OnBatch 已把命中灌进 session，这里不再整体覆盖，避免抹掉流入动画。
+    /// </summary>
+    private void FinishAssistantOutcome(KBEA.Core.Knowledge.KnowledgeSearchService.SearchOutcome outcome)
+    {
+        var (_, session) = EnsureAssistantSearchTab();
+        session.FinishSearch();
+        var count = session.Hits.Count + session.HitCountPending;
+        GlobalStatus = count == 0
             ? "助手检索未找到匹配文件。"
-            : $"助手检索命中 {outcome.Hits.Count} 项（候选 {outcome.TotalCandidates} 项）。";
+            : $"助手检索命中 {count} 项。";
     }
 
     /// <summary>取（或首次创建）复用型助手搜索标签及其独立 SearchSession。</summary>
@@ -699,8 +727,20 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             var metadataPath = Path.Combine(SpaceMount.Of(space), ".7z");
             var catalogDirectory = Path.Combine(metadataPath, "catalog");
 
+            // 交互顺序：先在当前标签切到检索视图并显示 loading，再做后台检索；
+            // 命中返回后逐批流入，与助手搜索同一套动态效果。
+            KnowledgeSearch.BeginSearch(query);
+            OnPropertyChanged(nameof(IsSearchView));
+            OnPropertyChanged(nameof(IsBrowserView));
+            OnPropertyChanged(nameof(IsEmptyView));
+            OnPropertyChanged(nameof(IsBrowserChromeVisible));
+
+            // 索引检查、语义检索、团队命中合并全部在后台线程完成，UI 只负责展示。
+            var hasCatalog = await Task.Run(() =>
+                Directory.Exists(catalogDirectory) && Directory.EnumerateFiles(catalogDirectory, "*.json").Any());
+
             // 尚未整理过索引时给出明确指引，而不是返回空结果
-            if (!Directory.Exists(catalogDirectory) || !Directory.EnumerateFiles(catalogDirectory, "*.json").Any())
+            if (!hasCatalog)
             {
                 KnowledgeSearch.Reset();
                 // 指引文案必须与当前工具栏一致：插件化改造后「整理知识索引」已下线，
@@ -710,10 +750,13 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             }
 
             var service = new KnowledgeSearchService(metadataPath);
-            var outcome = await Task.Run(() => service.Search(query));
-            KnowledgeSearch.Apply(outcome);
-            _teamShare.MergeTeamHits(query);
-            KnowledgeSearch.IsSearching = true;
+            var (outcome, teamHits) = await Task.Run(() =>
+                (service.Search(query), _teamShare.BuildTeamHits(query)));
+            KnowledgeSearch.AppendBatch(outcome);
+            KnowledgeSearch.AppendHits(teamHits);
+            KnowledgeSearch.FinishSearch();
+            if (teamHits.Count > 0)
+                GlobalStatus = $"本地命中之外，团队共享另有 {teamHits.Count} 项（点击取回预览）。";
             // 地址栏切到 search:// 协议并入历史（后退可回到检索结果）
             tab.EnterSearchLocation(query, space.Name, recordHistory);
             IsCatalogView = false;

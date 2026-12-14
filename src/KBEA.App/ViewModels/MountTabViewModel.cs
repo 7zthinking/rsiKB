@@ -290,7 +290,7 @@ public sealed partial class MountTabViewModel : ObservableObject
         UpCommand = new RelayCommand(Up, CanGoUp);
         RefreshCommand = new RelayCommand(Refresh);
         OpenCommand = new RelayCommand(OpenSelected, () => SelectedFile is not null);
-        SearchCommand = new RelayCommand(Search);
+        SearchCommand = new AsyncRelayCommand(SearchAsync);
         NavigateAddressCommand = new RelayCommand(NavigateAddress);
         TogglePreviewCommand = new RelayCommand(() => IsPreviewVisible = !IsPreviewVisible);
         CopyCommand = new RelayCommand(CopySelected, () => SelectedFile is not null);
@@ -431,7 +431,7 @@ public sealed partial class MountTabViewModel : ObservableObject
     public RelayCommand UpCommand { get; private set; } = null!;
     public RelayCommand RefreshCommand { get; private set; } = null!;
     public RelayCommand OpenCommand { get; private set; } = null!;
-    public RelayCommand SearchCommand { get; private set; } = null!;
+    public AsyncRelayCommand SearchCommand { get; private set; } = null!;
     public RelayCommand NavigateAddressCommand { get; private set; } = null!;
     public RelayCommand TogglePreviewCommand { get; private set; } = null!;
     public RelayCommand CopyCommand { get; private set; } = null!;
@@ -1316,13 +1316,18 @@ public sealed partial class MountTabViewModel : ObservableObject
         NotifyHistoryChanged();
     }
 
-    private void Search()
+    private async Task SearchAsync()
     {
         if (IsComputer) { LoadComputer(); return; }
-        if (string.IsNullOrWhiteSpace(SearchText)) { Refresh(); return; }
-        LoadFiles(_metadata is null
-            ? _files.SearchEntries(CurrentPath, CurrentPath, SearchText)
-            : _metadata.Search(SearchText));
+        var query = SearchText;
+        if (string.IsNullOrWhiteSpace(query)) { Refresh(); return; }
+        // 文件名检索（目录枚举 / 元数据查询）放后台线程，LoadFiles 回到 UI 线程执行。
+        var metadata = _metadata;
+        var currentPath = CurrentPath;
+        var entries = await Task.Run(() => metadata is null
+            ? _files.SearchEntries(currentPath, currentPath, query)
+            : metadata.Search(query));
+        LoadFiles(entries);
     }
 
     private void UpdatePreview()

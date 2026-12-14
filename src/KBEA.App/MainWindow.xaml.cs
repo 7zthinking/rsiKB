@@ -979,6 +979,26 @@ public partial class MainWindow : Window
     private void AssistantPopup_Closed(object? sender, EventArgs e) => ViewModel.Assistant.Close();
 
     /// <summary>
+    /// 附加条件面板「点外面就关」：Popup 内任意按下都先经过这里（隧道事件）。
+    /// 只要点击源既不在条件面板、也不在 ✦ 开关按钮内，就收起面板。
+    /// </summary>
+    private void AssistantPopupBorder_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (!ViewModel.Assistant.IsConditionPanelOpen) return;
+        if (e.OriginalSource is DependencyObject source &&
+            (IsVisualDescendantOf(source, AssistantConditionPanel) || IsVisualDescendantOf(source, AssistantConditionToggle)))
+            return;
+        ViewModel.Assistant.IsConditionPanelOpen = false;
+    }
+
+    private static bool IsVisualDescendantOf(DependencyObject node, DependencyObject ancestor)
+    {
+        for (var current = VisualTreeHelper.GetParent(node); current is not null; current = VisualTreeHelper.GetParent(current))
+            if (ReferenceEquals(current, ancestor)) return true;
+        return false;
+    }
+
+    /// <summary>
     /// 小助手形象 branding 定制：身体贴图（透明 PNG 替换矢量形象）+ 眼睛动画开关 +
     /// 眼睛层位置/间距/颜色。任何一步失败都回落内置形象，与 logo 的容错策略一致。
     /// </summary>

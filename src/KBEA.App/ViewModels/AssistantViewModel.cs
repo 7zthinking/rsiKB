@@ -31,6 +31,9 @@ public sealed record AssistantSourceItem(string Id, string Title, string KindLab
 /// <summary>附加条件面板里的一个知识库勾选项（会话级聚焦条件）。</summary>
 public sealed record FocusSpaceOption(Guid SpaceId, string Name, bool IsFocused);
 
+/// <summary>输入框前的聚焦条件面包屑：显示知识库名称而非内部 Guid。</summary>
+public sealed record FocusSpaceChip(Guid SpaceId, string Name);
+
 /// <summary>
 /// 右下角助手：两种模式。
 /// <list type="bullet">
@@ -53,6 +56,7 @@ public sealed partial class AssistantViewModel : ObservableObject
     private readonly Func<string?> _selectedExtension;
     private readonly Func<IReadOnlyList<AssistantNotification>> _notifications;
     private readonly Action<KnowledgeSearchService.SearchOutcome> _applyOutcome;
+    private readonly Action<string> _onSearchStarting;
     private readonly DispatcherTimer _timer;
 
     private readonly Dictionary<string, DateTimeOffset> _lastShown = new(StringComparer.OrdinalIgnoreCase);
@@ -71,7 +75,8 @@ public sealed partial class AssistantViewModel : ObservableObject
         Func<string?> currentPath,
         Func<string?> selectedExtension,
         Func<IReadOnlyList<AssistantNotification>> notifications,
-        Action<KnowledgeSearchService.SearchOutcome> applyOutcome)
+        Action<KnowledgeSearchService.SearchOutcome> applyOutcome,
+        Action<string>? onSearchStarting = null)
     {
         _configuration = configuration;
         _ask = ask;
@@ -79,6 +84,7 @@ public sealed partial class AssistantViewModel : ObservableObject
         _selectedExtension = selectedExtension;
         _notifications = notifications;
         _applyOutcome = applyOutcome;
+        _onSearchStarting = onSearchStarting ?? (_ => { });
 
         OpenSearchCommand = new RelayCommand(OpenSearch);
         CloseCommand = new RelayCommand(Close);
@@ -194,6 +200,11 @@ public sealed partial class AssistantViewModel : ObservableObject
     /// </summary>
     public ObservableCollection<Guid> FocusSpaceIds { get; } = [];
 
+    /// <summary>输入框前的面包屑：已勾选知识库的名称（非 Guid）。</summary>
+    public IReadOnlyList<FocusSpaceChip> FocusChips => FocusSpaceIds
+        .Select(id => new FocusSpaceChip(id, _configuration.Spaces.FirstOrDefault(s => s.Id == id)?.Name ?? "未知知识库"))
+        .ToList();
+
     /// <summary>可选知识库（条件面板的复选框列表，来自当前配置）。</summary>
     public IReadOnlyList<FocusSpaceOption> FocusOptions => _configuration.Spaces
         .Where(s => !string.IsNullOrWhiteSpace(s.Path))
@@ -254,6 +265,7 @@ public sealed partial class AssistantViewModel : ObservableObject
         IsOpen = false;
         Mode = AssistantMode.Silent;
         IsBubbleVisible = false;
+        IsConditionPanelOpen = false;
     }
 
     // ==================== 知识库搜索 ====================
@@ -270,12 +282,18 @@ public sealed partial class AssistantViewModel : ObservableObject
         IsBusy = true;
         StatusText = "正在检索知识库…";
 
+        // 交互顺序：先在 UI 线程打开专属搜索标签并进入 loading，再做后台检索；
+        // 命中随后逐批流入结果视图，用户不必等到整库检索完才有反馈。
+        _onSearchStarting(question);
+
         try
         {
             var scope = FocusSpaceIds.Count > 0 ? FocusSpaceIds.ToList() : null;
-            var reply = await _ask(question, scope, CancellationToken.None);
+            // 问答（LLM 网络调用 + 逐库 SQLite 检索）整体放后台线程，UI 保持可响应。
+            var reply = await Task.Run(() => _ask(question, scope, CancellationToken.None));
             Messages.Add(new AssistantMessage("assistant", reply.Answer, reply.Status));
             StatusText = reply.Status;
+            // 结果已由 AssistantSearchService.OnBatch 逐批灌入；这里只做兜底与收尾。
             if (reply.Outcome is { } outcome) _applyOutcome(outcome);
         }
         catch (Exception ex)
@@ -298,6 +316,7 @@ public sealed partial class AssistantViewModel : ObservableObject
         if (FocusSpaceIds.Contains(spaceId)) FocusSpaceIds.Remove(spaceId);
         else FocusSpaceIds.Add(spaceId);
         OnPropertyChanged(nameof(FocusOptions));
+        OnPropertyChanged(nameof(FocusChips));
         OnPropertyChanged(nameof(ScopeLabel));
         OnPropertyChanged(nameof(HasFocus));
     }
@@ -306,6 +325,7 @@ public sealed partial class AssistantViewModel : ObservableObject
     {
         if (!FocusSpaceIds.Remove(spaceId)) return;
         OnPropertyChanged(nameof(FocusOptions));
+        OnPropertyChanged(nameof(FocusChips));
         OnPropertyChanged(nameof(ScopeLabel));
         OnPropertyChanged(nameof(HasFocus));
     }
@@ -315,6 +335,7 @@ public sealed partial class AssistantViewModel : ObservableObject
         if (FocusSpaceIds.Count == 0) return;
         FocusSpaceIds.Clear();
         OnPropertyChanged(nameof(FocusOptions));
+        OnPropertyChanged(nameof(FocusChips));
         OnPropertyChanged(nameof(ScopeLabel));
         OnPropertyChanged(nameof(HasFocus));
     }

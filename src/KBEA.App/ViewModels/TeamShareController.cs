@@ -428,15 +428,19 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
         return team.Cache.Put(key, bytes);
     }
 
-    /// <summary>合并团队共享元数据命中（追加在本地命中之后）。</summary>
-    public void MergeTeamHits(string query)
+    /// <summary>
+    /// 在后台线程构建团队共享元数据命中（返回列表，不碰 UI 集合）。
+    /// 调用方把返回的命中封送回 UI 线程后追加到检索视图。
+    /// </summary>
+    public IReadOnlyList<KnowledgeSearchService.SearchHit> BuildTeamHits(string query)
     {
         try
         {
             var teamHits = team.SearchShared(query);
+            var hits = new List<KnowledgeSearchService.SearchHit>();
             foreach (var (entry, source) in teamHits.Take(50))
             {
-                var hit = new KnowledgeSearchService.SearchHit
+                hits.Add(new KnowledgeSearchService.SearchHit
                 {
                     Hash = $"team:{entry.Hash}",
                     RelativePath = entry.Path,
@@ -460,17 +464,14 @@ internal sealed class TeamShareController(IShellContext shell, IDialogService di
                             $"type/来自 {source.OwnerNickname}·{source.SpaceName}",
                             source.Online ? "team/共享" : "team/共享 · 离线副本"],
                     Score = 0.1
-                };
-                var item = new SearchHitItem(hit);
-                item.BuildTags();
-                shell.KnowledgeSearch.Hits.Add(item);
+                });
             }
-            if (teamHits.Count > 0)
-                shell.GlobalStatus = $"本地命中之外，团队共享另有 {teamHits.Count} 项（点击取回预览）。";
+            return hits;
         }
         catch (Exception ex)
         {
-            shell.GlobalStatus = $"团队检索合并失败：{ex.Message}";
+            Services.DiagLog.Exception("团队检索合并失败", ex);
+            return [];
         }
     }
 

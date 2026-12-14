@@ -37,6 +37,9 @@ public sealed class AssistantSearchService
         IReadOnlyList<LlmToolTrace> Traces,
         string Status);
 
+    /// <summary>逐空间检索完成时回调，宿主据此把命中分批灌进结果视图（后台线程）。</summary>
+    public Action<KnowledgeSearchService.SearchOutcome>? OnBatch { get; set; }
+
     /// <summary>系统提示：约束模型只用工具、不编造，并说明知识库检索不支持物理路径。</summary>
     private const string SystemPrompt = """
         你是知识库助手。用户会提出关于本机知识库的问题，你只能通过提供的工具检索后回答。
@@ -223,6 +226,16 @@ public sealed class AssistantSearchService
                     hit.FullPath = Path.Combine(root, hit.RelativePath);
                 }
                 hits.AddRange(outcome.Hits);
+                // 边搜边推：每完成一个空间就把该批命中交给宿主动态追加，用户不必等全库搜完。
+                OnBatch?.Invoke(new KnowledgeSearchService.SearchOutcome
+                {
+                    Hits = outcome.Hits,
+                    Query = outcome.Query,
+                    TotalEntries = outcome.TotalEntries,
+                    TotalCandidates = outcome.TotalCandidates,
+                    UsedFts = outcome.UsedFts,
+                    IsFallback = outcome.IsFallback,
+                });
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {

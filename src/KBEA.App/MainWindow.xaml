@@ -900,6 +900,11 @@
                                 <TextBlock Text="语义检索" Foreground="{DynamicResource AccentBrush}" FontSize="12" FontWeight="SemiBold" />
                             </Border>
                             <TextBlock Text="{Binding KnowledgeSearch.ResultTitle}" FontSize="16" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center"
+                                        Visibility="{Binding KnowledgeSearch.IsLoading, Converter={StaticResource BoolToVisibility}}">
+                                <ProgressBar Width="60" Height="4" IsIndeterminate="True" Margin="0,0,6,0" />
+                                <TextBlock Text="检索中…" FontSize="11" Foreground="{DynamicResource SecondaryTextBrush}" />
+                            </StackPanel>
                         </StackPanel>
                         <ItemsControl ItemsSource="{Binding KnowledgeSearch.Understanding}" Margin="0,6,0,0">
                             <ItemsControl.ItemsPanel>
@@ -1071,7 +1076,7 @@
                     <!-- 空结果提示 -->
                     <TextBlock Grid.Row="1" Text="没有匹配结果。可调整描述，或在「◈ 知识WIKI」中重新构建标签与描述。" Foreground="{DynamicResource SecondaryTextBrush}"
                                HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,16"
-                               Visibility="{Binding KnowledgeSearch.HasResult, Converter={StaticResource InverseBoolToVisibility}, ConverterParameter=Inverse}" />
+                               Visibility="{Binding KnowledgeSearch.ShowEmptyHint, Converter={StaticResource BoolToVisibility}}" />
                     </Grid>
                 </Grid>
 
@@ -1150,7 +1155,7 @@
                                Closed="AssistantPopup_Closed">
                             <Border x:Name="AssistantPopupBorder" Width="360" Height="300" Background="{DynamicResource CardBackground}"
                                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="16,10,16,16" Margin="0,0,0,10"
-                                    helpers:SmoothScroll.Enabled="True">
+                                    helpers:SmoothScroll.Enabled="True" PreviewMouseDown="AssistantPopupBorder_PreviewMouseDown">
                                 <Border.Effect>
                                     <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.34" Color="#FF000000" />
                                 </Border.Effect>
@@ -1217,7 +1222,7 @@
                                     <Grid Grid.Row="4">
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <!-- 聚焦面包屑：附加的搜索条件，点 × 移除；空 = 全知识库 -->
-                                            <ItemsControl Grid.Row="0" ItemsSource="{Binding Assistant.FocusSpaceIds}" Margin="0,0,0,4"
+                                            <ItemsControl Grid.Row="0" ItemsSource="{Binding Assistant.FocusChips}" Margin="0,0,0,4"
                                                       Visibility="{Binding Assistant.HasFocus, Converter={StaticResource BoolToVisibility}}">
                                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
@@ -1230,7 +1235,7 @@
                                                             <Button Content="×" Padding="4,0" Margin="2,0,0,0" Background="Transparent" BorderThickness="0"
                                                                     FontSize="11" ToolTip="移除该聚焦条件"
                                                                     Command="{Binding DataContext.Assistant.RemoveFocusSpaceCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                    CommandParameter="{Binding}" />
+                                                                    CommandParameter="{Binding SpaceId}" />
                                                         </StackPanel>
                                                     </Border>
                                                 </DataTemplate>
@@ -1240,14 +1245,14 @@
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                             <TextBox Text="{Binding Assistant.InputText, UpdateSourceTrigger=PropertyChanged}" KeyDown="Assistant_KeyDown"
                                                      Height="32" VerticalAlignment="Center" ToolTip="输入问题后按 Enter 发送（不指定知识库则全库搜索）" />
-                                            <Button Grid.Column="1" Content="✦" Margin="6,0,0,0" Padding="10,4" FontSize="14"
+                                            <Button x:Name="AssistantConditionToggle" Grid.Column="1" Content="✦" Margin="6,0,0,0" Padding="10,4" FontSize="14"
                                                     Command="{Binding Assistant.ToggleConditionPanelCommand}"
                                                     ToolTip="附加条件：聚焦知识库" AutomationProperties.Name="附加搜索条件" />
                                             <Button Grid.Column="2" Content="发送" Margin="6,0,0,0" Padding="14,4"
                                                     Command="{Binding Assistant.SendCommand}" AutomationProperties.Name="发送" />
                                         </Grid>
                                         <!-- 附加条件浮动面板：勾选聚焦的知识库（会话级），只在✨点开时出现 -->
-                                        <Border Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,38"
+                                        <Border x:Name="AssistantConditionPanel" Grid.Row="1" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,38"
                                                 Panel.ZIndex="10" Padding="10" CornerRadius="8" MinWidth="220" MaxHeight="240"
                                                 Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                                 Visibility="{Binding Assistant.IsConditionPanelOpen, Converter={StaticResource BoolToVisibility}}">
