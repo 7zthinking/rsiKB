@@ -17,6 +17,8 @@
 
 ## 这是什么
 
+**KBEA 最基础的功能，是把你本地的文件夹变成一个 AI 可以精准查询的知识库。** 挂接一个普通文件夹，KBEA 在旁边建立索引与语义元数据（不改你的原始文件），然后通过内置 MCP 服务把这些资料开放给 Claude、Cursor、Cline 等 Agent —— Agent 按空间、目录、关键词、标签精准检索并读取你的资料，数据始终留在本机。
+
 KBEA 不是"又一个网盘客户端"，而是一套**把知识库的存储、组织与演化交还给每台机器自身**的桌面优先架构。
 
 没有中心服务器，没有云端账号，没有按容量计费。你的业务文件始终在你自己的目录里，KBEA 只在旁边的 `.7z/` 目录里维护索引与元数据。
@@ -36,6 +38,7 @@ KBEA 不是"又一个网盘客户端"，而是一套**把知识库的存储、�
 | **WebDAV** | 任意程序经 UNC（`\\ip@端口\空间名`）访问共享空间；Basic 认证（成员签名令牌 24h 自动续期，cmdkey 自动写凭据） |
 | **传输安全** | App 内通道 HTTPS（每机身份自签证书 + 成员表公钥钉扎防中间人）、文件 Range 断点续传 |
 | **预览与索引** | 文本/图片预览、SQLite 文件名 FTS 索引、名称/路径/扩展名搜索、后台知识索引增量构建；**文件与文件夹的语义摘要支持单条「编辑 / 重新生成」**，空目录直接落「空文件夹」不调模型；排除格式与提示词模板可在设置里配置 |
+| **MCP 知识服务** | 内置只读 MCP 服务端（Streamable HTTP，`127.0.0.1` 本机），把空间/目录/文件/语义摘要暴露成 9 个工具 + 资源，**配置到 Claude / Cursor / Cline 等 Agent 即可精准查询本地知识库**；托管在后台 Worker 进程，关掉界面仍可用，详见[下方小节](#让-agent-查询你的知识库mcp) |
 | **智能助手** | 右下角浮动助手 V2 五动作精灵动画（查看/思考/看看/睡觉/疑问），空闲随机动作、检索无结果显示疑问表情；点击打开独立知识库搜索标签页；`sprite`/`simple` 双形象模式由 branding 切换 |
 | **资料编目** | 多级分类、一文件挂多分类、跨挂载文件夹汇总、SHA-256 指纹、快照导出 |
 | **Git 集成** | 初始化、main 默认分支、远程绑定、状态角标、提交并推送、拉取、历史记录、HEAD 基线 vs 工作区双屏文本比对（DiffPlex）、冲突标记解决 |
@@ -62,6 +65,31 @@ dotnet test tests/KBEA.Tests/KBEA.Tests.csproj -c Release
 ```
 
 Windows 用户也可直接运行仓库内的 `run-source.bat`、`build.bat`、`test.bat`；Git Bash 用户可用 `bash eng/dotnet.sh build KBEA.sln`。
+
+## 让 Agent 查询你的知识库（MCP）
+
+KBEA 内置一个**只读 MCP 服务端**，把本机知识库暴露成标准工具与资源，让 Claude Desktop、Cursor、Cline、Continue 等支持 MCP 的 Agent 直接精准查询你的本地资料。服务跑在后台 Worker 进程里 —— 关掉主界面照样可用；只监听 `127.0.0.1`，数据不出本机。
+
+**1. 启用并配置**：设置 → **知识访问**，确认「启用 MCP 服务」，记下端口（默认 `52245`）与访问令牌（可留空）。设置页会按当前配置自动生成 Claude/Cursor/Python/Node 的接入片段，可直接复制。改动重启后台服务后生效。
+
+**2. 配置到 Agent**：把下面片段加入 Agent 的 MCP 配置文件（如 Claude Desktop 的 `claude_desktop_config.json`），把 `YOUR_TOKEN` 换成设置里的令牌（令牌留空则删掉 `headers` 一行）：
+
+```json
+{
+  "mcpServers": {
+    "rsiKB": {
+      "url": "http://127.0.0.1:52245/mcp",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+    }
+  }
+}
+```
+
+配置后重启 Agent，让它列出 MCP 工具确认连通（或浏览器打开 `http://127.0.0.1:52245/mcp` 看健康检查 JSON）。建议 Agent 接入时先读资源 `kbea://guide`（工具选择决策树、二次查询流程与常见陷阱），再按空间检索。
+
+**提供的工具（9 个，只读）**：`list_spaces`（空间清单）、`kb_overview`（空间概览）、`list_facets`（分面/标签）、`search_kb`（关键词 + 分面精准检索）、`get_entry`、`get_related`、`list_directory`、`get_file`、`get_file_metadata`。资源包括 `kbea://guide`、`kbea://spaces` 及各空间的 `kbea://space/{名称}/overview` 地图。
+
+**安全边界**：服务只读、仅本机可达；令牌非空时要求 `Authorization: Bearer <令牌>`，不匹配返回 `-32001 Unauthorized`。元数据（索引、语义摘要）需先在「知识 WIKI」投递任务生成，Agent 才能查到摘要层内容。
 
 ## 使用流程
 
