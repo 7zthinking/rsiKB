@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Web;
+using KBEA.Core.Logging;
 using KBEA.Core.Models;
 using KBEA.Core.Team;
 using Microsoft.AspNetCore.Builder;
@@ -145,6 +147,47 @@ public sealed class TeamShareServer : IDisposable
             }
             ctx.Items[DavUserItemKey] = user;
             await next();
+        });
+
+        // ---- DAV 文件内容操作日志：只记 GET（读取）/ PUT（写入），浏览与锁定不记 ----
+        // 放在鉴权之后：只记录通过认证的实际读写；被拒请求仍由上面的 [鉴权] 文本日志保留。
+        app.Use(async (ctx, next) =>
+        {
+            if (!DavLogPolicy.ShouldLog(ctx.Request.Method, ctx.Request.Path.Value))
+            {
+                await next();
+                return;
+            }
+
+            var requester = ctx.Items[DavUserItemKey] as string ?? string.Empty;
+            var (space, relative) = DavLogPolicy.SplitPath(ctx.Request.Path.Value);
+            var isPut = HttpMethods.IsPut(ctx.Request.Method);
+            var stopwatch = Stopwatch.StartNew();
+            var originalResponse = ctx.Response.Body;
+            var originalRequest = ctx.Request.Body;
+            using var responseCounter = new CountingStream(originalResponse);
+            using var requestCounter = new CountingStream(originalRequest);
+            ctx.Response.Body = responseCounter;
+            ctx.Request.Body = requestCounter;
+            try
+            {
+                await next();
+            }
+            finally
+            {
+                ctx.Response.Body = originalResponse;
+                ctx.Request.Body = originalRequest;
+                stopwatch.Stop();
+                ServiceLogStore.Instance.WriteDavOperation(new DavOperationLog(
+                    DateTimeOffset.UtcNow,
+                    requester,
+                    ctx.Request.Method.ToUpperInvariant(),
+                    space,
+                    relative,
+                    isPut ? requestCounter.BytesRead : responseCounter.BytesWritten,
+                    ctx.Response.StatusCode,
+                    stopwatch.ElapsedMilliseconds));
+            }
         });
 
         // ---- HTTP 端点 ----
@@ -629,6 +672,82 @@ public sealed class TeamShareServer : IDisposable
         <d:getlastmodified>{info.LastWriteTimeUtc:r}</d:getlastmodified>
         </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
         """;
+
+    /// <summary>统计 DAV 读写字节数的流包装：不拥有内部流，Dispose 不关闭它。</summary>
+    private sealed class CountingStream : Stream
+    {
+        private readonly Stream _inner;
+
+        public long BytesRead { get; private set; }
+        public long BytesWritten { get; private set; }
+
+        public CountingStream(Stream inner) => _inner = inner;
+
+        public override bool CanRead => _inner.CanRead;
+        public override bool CanWrite => _inner.CanWrite;
+        public override bool CanSeek => _inner.CanSeek;
+        public override long Length => _inner.Length;
+        public override long Position { get => _inner.Position; set => _inner.Position = value; }
+        public override void Flush() => _inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            BytesRead += read;
+            return read;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            var read = _inner.Read(buffer);
+            BytesRead += read;
+            return read;
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var read = await _inner.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            BytesRead += read;
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            BytesRead += read;
+            return read;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+        public override void SetLength(long value) => _inner.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            _inner.Write(buffer, offset, count);
+            BytesWritten += count;
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            _inner.Write(buffer);
+            BytesWritten += buffer.Length;
+        }
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            await _inner.WriteAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            BytesWritten += count;
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            BytesWritten += buffer.Length;
+        }
+
+        protected override void Dispose(bool disposing) { /* 内部流由 Kestrel 管理，不关闭 */ }
+    }
 }
 
 /// <summary>远端共享空间的文件条目。</summary>
