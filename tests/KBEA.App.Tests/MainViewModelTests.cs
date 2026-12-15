@@ -217,7 +217,8 @@ public class MainViewModelTests
         vm.OpenLocal(host.MakeDirectory("目录"));
 
         Assert.True(vm.RefreshCommand.CanExecute(null));
-        Assert.True(vm.OpenIgnoreConfigCommand.CanExecute(null));
+        // OpenIgnoreConfig 依赖 CanUseGit；测试宿主不加载 Git 插件 → 恒不可用（见 Git命令_非Git目录不可用）
+        Assert.False(vm.OpenIgnoreConfigCommand.CanExecute(null));
         // 收藏对「我的电脑」不可用（IsComputer），对普通目录可用
         Assert.True(vm.AddFavoriteCommand.CanExecute(null));
     }
