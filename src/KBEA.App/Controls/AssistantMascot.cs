@@ -29,8 +29,8 @@ public sealed class AssistantMascot : ContentControl
     public const double DesignWidth = 56;
     public const double DesignHeight = 42;
 
-    /// <summary>呈现放大系数：精灵图缩到 72px 后偏糊，整体放大 1/3 显示（内部设计坐标与实际裁切不变）。</summary>
-    private const double DisplayScale = 4.0 / 3.0;
+    /// <summary>呈现放大系数：在原先 4/3 的基础上再放大 1/3（4/3 × 4/3 = 16/9），内部设计坐标与实际裁切不变，交给 Viewbox 高质量等比放大。</summary>
+    private const double DisplayScale = 16.0 / 9.0;
     private const double BodyRadius = 26;
     private const double BodyCenterX = 28;
     private const double BodyCenterY = 26;
