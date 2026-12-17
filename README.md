@@ -243,7 +243,7 @@ branding/
 
 改动后重启程序生效。目录或文件缺失、YAML 写坏、颜色值非法时程序自动回落到内置默认值，不会启动失败。
 
-> ⚠️ Windows 任务栏与资源管理器里的 exe 图标来自编译期的 `app.ico`，运行时无法替换 —— 需要换图标请改 `src/KBEA.App/Assets/app.ico` 后重新构建。
+**exe 图标**：`branding/logo.png` 在打包时会被自动生成多尺寸 `branding-app.ico`，嵌入到 `KBEA.exe` 和后台 `KBEA.Worker.exe`（资源管理器/任务栏图标）——换品牌只需替换这张 logo 并重新打包，两个程序会同步生效。缺文件时回落到内置 `app.ico`。exe 图标是编译期资源，运行时不随 `branding/` 目录变化，必须重新打包才会更新。
 
 ## 默认启用哪些插件
 
