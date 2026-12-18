@@ -79,6 +79,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
         // 知识WIKI 语义摘要配置（排除格式 + 提示词模板）：单条更新在 App 进程内直调插件，需要即时可用
         KBEA.Core.Knowledge.WikiSemanticOptionsProvider.Update(_configuration);
         KBEA.Core.Models.LlmClient.Log = message => DiagLog.Write(message);
+        KBEA.Core.Models.LlmToolChat.Log = message => DiagLog.Write($"[助手工具] {message}");
         // MCP 只读服务承载在 Worker 后台进程（GUI 关闭后仍可用）——本进程不再启动；
         // 状态在 设置 → 服务与进程 查看。确保 Worker 拉起（已运行则复用）。
         _worker.EnsureWorkerRunning();

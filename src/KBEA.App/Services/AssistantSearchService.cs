@@ -129,7 +129,10 @@ public sealed class AssistantSearchService
             var fallbackOutcome = RunUnifiedSearch(config, query, scope);
             var note = result.ToolsSupported
                 ? "模型未能完成工具调用，已用改写后的查询直接检索。"
-                : "当前模型不支持工具调用，已改写查询后直接检索。";
+                : !string.IsNullOrWhiteSpace(result.Error)
+                    ? $"模型工具调用失败（{result.Error}），已改写查询后直接检索。"
+                    : "当前模型不支持工具调用，已改写查询后直接检索。";
+            DiagLog.Write($"[助手] 工具调用未成功：{note}");
             var fallbackReply = $"{note}\n\n检索词：{query}";
             _session.AppendAssistant(fallbackReply);
             return new AssistantReply(

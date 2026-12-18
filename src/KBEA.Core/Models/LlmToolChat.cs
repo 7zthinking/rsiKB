@@ -83,7 +83,12 @@ public static class LlmToolChat
         for (var round = 0; round < maxRounds; round++)
         {
             var (ok, reply, toolCalls, error) = await SendAsync(endpoint, token, model, history, tools, ollama, ct);
-            if (!ok) return new LlmToolChatResult(false, null, traces, false, error);
+            if (!ok)
+            {
+                // 已经成功跑过工具轮次后的失败属于「工具调用中途失败」，不是「模型不支持 tools」，
+                // 否则 UI 会把超时/HTTP 错误误报成「当前模型不支持工具调用」。
+                return new LlmToolChatResult(false, null, traces, round > 0 || traces.Count > 0, error);
+            }
 
             if (toolCalls.Count == 0)
             {
@@ -153,9 +158,15 @@ public static class LlmToolChat
             using var response = await Http.SendAsync(request, ct);
             var body = await response.Content.ReadAsStringAsync(ct);
             if (!response.IsSuccessStatusCode)
-                return (false, null, [], $"HTTP {(int)response.StatusCode}：{Snippet(body)}");
+            {
+                var error = $"HTTP {(int)response.StatusCode}：{Snippet(body)}";
+                Log?.Invoke($"助手模型请求失败（{url}, model={model}）：{error}");
+                return (false, null, [], error);
+            }
 
-            return ollama ? ParseOllama(body) : ParseOpenAi(body);
+            var parsed = ollama ? ParseOllama(body) : ParseOpenAi(body);
+            if (!parsed.Ok) Log?.Invoke($"助手模型响应解析失败（{url}, model={model}）：{parsed.Error}");
+            return parsed;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
