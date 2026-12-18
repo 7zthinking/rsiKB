@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Input;
+using KBEA.Core.Models;
 using KBEA.Core.Plugins;
 using KBEA.Core.Versioning;
 using KBEA.App.ViewModels;
@@ -29,6 +30,9 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
     private readonly List<IRemoteLocationContribution> _remoteLocationContributors = [];
     private readonly List<ILlmFeatureContribution> _llmFeatureContributors = [];
     private readonly List<IAssistantNotificationContribution> _assistantNotificationContributors = [];
+    private readonly List<IAssistantContextContribution> _assistantContextContributors = [];
+    private readonly List<IAssistantRuleContribution> _assistantRuleContributors = [];
+    private readonly List<(IAssistantSkillContribution Contributor, string PluginId)> _assistantSkillContributors = [];
     private readonly Dictionary<string, string> _pluginStatuses = new(StringComparer.OrdinalIgnoreCase);
 
     public PluginHostService(MainViewModel main)
@@ -124,6 +128,15 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             // 助手静默提醒推送源：宿主做频率上限、来源标注与逐源静音
             if (manifest.HasCapability("assistantnotification") && plugin.Instance is IAssistantNotificationContribution notifications)
                 _assistantNotificationContributors.Add(notifications);
+            // 助手上下文贡献：插件注入只读上下文块，宿主拼进 system prompt 并做长度护栏
+            if (manifest.HasCapability("assistantcontext") && plugin.Instance is IAssistantContextContribution assistantContext)
+                _assistantContextContributors.Add(assistantContext);
+            // 助手通用规则：插件追加全局规则（进 system prompt「通用规则」段）
+            if (manifest.HasCapability("assistantrule") && plugin.Instance is IAssistantRuleContribution assistantRules)
+                _assistantRuleContributors.Add(assistantRules);
+            // 助手技能：插件声明技能，用户在设置里按需启用
+            if (manifest.HasCapability("assistantskill") && plugin.Instance is IAssistantSkillContribution assistantSkills)
+                _assistantSkillContributors.Add((assistantSkills, manifest.Id));
         }
     }
 
@@ -212,6 +225,100 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             }
         }
         return result;
+    }
+
+    /// <summary>
+    /// 汇总各插件声明的助手上下文块（助手发起模型请求前调用；单个插件失败不影响其余）。
+    /// 宿主护栏：单块截断到 1200 字符、最多 8 块，过滤空白内容。
+    /// </summary>
+    public IReadOnlyList<string> GetAssistantContextBlocks()
+    {
+        var blocks = new List<string>();
+        foreach (var contributor in _assistantContextContributors)
+        {
+            if (blocks.Count >= 8) break;
+            IReadOnlyList<string>? added;
+            try { added = contributor.GetContextBlocks() ?? []; }
+            catch (Exception ex)
+            {
+                DiagLog.Exception($"插件 {contributor.GetType().Name} 读取助手上下文失败", ex);
+                continue;
+            }
+            foreach (var block in added)
+            {
+                if (blocks.Count >= 8) break;
+                if (string.IsNullOrWhiteSpace(block)) continue;
+                blocks.Add(Clip(block, 1200));
+            }
+        }
+        return blocks;
+    }
+
+    /// <summary>
+    /// 汇总插件声明的通用规则（助手发起模型请求前调用；单个插件失败不影响其余）。
+    /// 宿主护栏：每条截断到 300 字符、最多 16 条，过滤空白内容。
+    /// </summary>
+    public IReadOnlyList<string> GetAssistantRules()
+    {
+        var rules = new List<string>();
+        foreach (var contributor in _assistantRuleContributors)
+        {
+            if (rules.Count >= 16) break;
+            IReadOnlyList<string>? added;
+            try { added = contributor.GetRules() ?? []; }
+            catch (Exception ex)
+            {
+                DiagLog.Exception($"插件 {contributor.GetType().Name} 读取助手规则失败", ex);
+                continue;
+            }
+            foreach (var rule in added)
+            {
+                if (rules.Count >= 16) break;
+                if (string.IsNullOrWhiteSpace(rule)) continue;
+                rules.Add(Clip(rule, 300));
+            }
+        }
+        return rules;
+    }
+
+    /// <summary>
+    /// 汇总插件声明的助手技能（设置 → 助手 列表与发起模型请求时调用；单个插件失败不影响其余）。
+    /// 宿主护栏：技能 id 统一加 plugin:&lt;pluginId&gt;: 前缀（稳定且跨插件不冲突），字段截断、最多 32 个。
+    /// </summary>
+    public IReadOnlyList<AssistantSkill> GetAssistantSkills()
+    {
+        var skills = new List<AssistantSkill>();
+        foreach (var (contributor, pluginId) in _assistantSkillContributors)
+        {
+            if (skills.Count >= 32) break;
+            IReadOnlyList<AssistantSkill>? added;
+            try { added = contributor.GetSkills() ?? []; }
+            catch (Exception ex)
+            {
+                DiagLog.Exception($"插件 {contributor.GetType().Name} 读取助手技能失败", ex);
+                continue;
+            }
+            foreach (var skill in added)
+            {
+                if (skills.Count >= 32) break;
+                if (skill is null || string.IsNullOrWhiteSpace(skill.Id)
+                    || string.IsNullOrWhiteSpace(skill.Name) || string.IsNullOrWhiteSpace(skill.Instruction))
+                    continue;
+                var rawId = skill.Id.Trim();
+                var fullId = rawId.StartsWith("plugin:", StringComparison.OrdinalIgnoreCase)
+                    ? rawId
+                    : $"plugin:{pluginId}:{rawId}";
+                skills.Add(skill with
+                {
+                    Id = fullId,
+                    Name = Clip(skill.Name, 40),
+                    Description = Clip(skill.Description ?? string.Empty, 160),
+                    Instruction = Clip(skill.Instruction, 2000),
+                    Source = $"plugin:{pluginId}"
+                });
+            }
+        }
+        return skills;
     }
 
     private static string Clip(string value, int max) =>

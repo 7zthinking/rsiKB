@@ -162,6 +162,7 @@ public sealed class SamplePlugin : IPluginEntryPoint, IToolbarContribution,
         return new SettingsPageVm
         {
             Title = "示例设置",
+            Icon = ToolbarIcon.Edit,
             Description = "由 kbea-plugin-sample 经 ISettingsContribution 贡献。",
             Content = panel
         };

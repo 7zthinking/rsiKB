@@ -1,4 +1,5 @@
 using KBEA.Core.Plugins;
+using KBEA.Core.Models;
 
 namespace KBEA.App.Services;
 
@@ -39,6 +40,18 @@ public static class PluginBridge
     /// <summary>助手静默提醒推送源（已过护栏；频率与静音由 AssistantViewModel 负责）。</summary>
     public static IReadOnlyList<AssistantNotification> GetAssistantNotifications() =>
         Instance?.GetAssistantNotifications() ?? [];
+
+    /// <summary>助手上下文块（已过护栏；由 AssistantSearchService 拼进 system prompt）。</summary>
+    public static IReadOnlyList<string> GetAssistantContextBlocks() =>
+        Instance?.GetAssistantContextBlocks() ?? [];
+
+    /// <summary>助手通用规则（插件声明；已过护栏，由 AssistantSearchService 拼进 system prompt）。</summary>
+    public static IReadOnlyList<string> GetAssistantRules() =>
+        Instance?.GetAssistantRules() ?? [];
+
+    /// <summary>助手技能（插件声明；已过护栏，设置页展示与 system prompt 注入共用）。</summary>
+    public static IReadOnlyList<AssistantSkill> GetAssistantSkills() =>
+        Instance?.GetAssistantSkills() ?? [];
 
     /// <summary>当前助手视图模型（设置 → 助手 面板用；未创建时为 null）。</summary>
     public static ViewModels.AssistantViewModel? Assistant { get; set; }

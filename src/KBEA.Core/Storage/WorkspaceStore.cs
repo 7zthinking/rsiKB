@@ -37,6 +37,37 @@ public sealed class WorkspaceStore
                 // 远程位置只支持 UNC/WebDAV/FTP/SFTP；旧配置里登记的 Git/rsync 条目（数值 0/1）直接清除
                 if (configuration.RemoteLocations.RemoveAll(x => x.Kind is RemoteLocationKind.Git or RemoteLocationKind.Rsync) > 0)
                     migrated = true;
+                // 旧配置没有内置知识 WIKI MCP 时补上（默认启用；用户可在设置里关掉，但不提供删除）
+                configuration.AssistantMcpServers ??= [];
+                if (!configuration.AssistantMcpServers.Any(s => s is not null && s.IsBuiltInWiki))
+                {
+                    configuration.AssistantMcpServers.Insert(0, new AssistantMcpServerConfig
+                    {
+                        Id = AssistantMcpServerConfig.BuiltInWikiId,
+                        Name = "wiki",
+                        Enabled = true
+                    });
+                    migrated = true;
+                }
+                // 播种一次内置「知识库检索约束」技能（约束模型别整篇读文件，控制 token 开销）；用户删除后不恢复
+                if (!configuration.AssistantSkillsSeeded)
+                {
+                    configuration.AssistantSkills ??= [];
+                    configuration.AssistantSkills.Insert(0, new AssistantSkillConfig
+                    {
+                        Id = AssistantSkillDocs.BuiltInKbRetrievalSkillId,
+                        Name = "知识库检索约束",
+                        Description = "控制检索轮次与正文读取，避免 token 超耗",
+                        Instruction = AssistantSkillDocs.BuiltInKbRetrievalInstruction
+                    });
+                    configuration.AssistantSkillsSeeded = true;
+                    migrated = true;
+                }
+                if (configuration.AssistantMaxToolRounds is < 1 or > 12)
+                {
+                    configuration.AssistantMaxToolRounds = 4;
+                    migrated = true;
+                }
                 if (migrated) Save(configuration);
                 return configuration;
             }

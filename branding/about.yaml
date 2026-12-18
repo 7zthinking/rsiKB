@@ -8,7 +8,8 @@
 # ---- 卡片 id ----
 #   host.main            宿主主卡片（开源出处与版权信息；可调序、可换分组，**不可隐藏**）
 #   dep.dotnet / dep.mvvm / dep.sqlite / dep.diffplex /
-#   dep.libgit2sharp / dep.mdns / dep.yamldotnet / dep.di    内置开源依赖卡（可隐藏）
+#   dep.libgit2sharp / dep.mdns / dep.yamldotnet / dep.di /
+#   dep.deepseekharness                                   内置开源依赖卡（可隐藏）
 #   plugin.<manifestId>  插件卡（插件未声明 CardId 时的回退 id；插件也可自报 CardId）
 #
 # ---- 内置分组 id ----

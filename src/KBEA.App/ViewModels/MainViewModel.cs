@@ -109,7 +109,10 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             OnPropertyChanged(nameof(IsBrowserChromeVisible));
         };
         // 右下角助手：静默提醒（插件推送源）+ 知识库搜索（LLM 调 MCP 工具，命中灌进检索视图）
-        var assistantSearch = new Services.AssistantSearchService(() => _configuration);
+        var assistantSearch = new Services.AssistantSearchService(() => _configuration,
+            () => PluginBridge.GetAssistantContextBlocks(),
+            () => PluginBridge.GetAssistantRules(),
+            () => PluginBridge.GetAssistantSkills());
         // 检索在后台线程逐库推进：每批命中同步封送回 UI 线程后追加到助手标签的结果视图。
         // 用 Invoke（非 BeginInvoke）是为了保证 AppendBatch 排完队后 AskAsync 才继续，
         // 否则 FinishAssistantOutcome 可能先于批次到达而提前收起 loading。

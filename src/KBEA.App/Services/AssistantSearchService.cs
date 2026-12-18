@@ -27,8 +27,35 @@ public sealed class AssistantSearchService
     };
 
     private readonly Func<AppConfiguration> _configuration;
+    private readonly Func<IReadOnlyList<string>>? _contextBlocks;
+    private readonly Func<IReadOnlyList<string>>? _ruleBlocks;
+    private readonly Func<IReadOnlyList<AssistantSkill>>? _skillBlocks;
+    private readonly McpClient _mcp = new();
 
-    public AssistantSearchService(Func<AppConfiguration> configuration) => _configuration = configuration;
+    /// <summary>单会话 append-only 日志：历史消息由日志推导，压缩以追加摘要事件表达。</summary>
+    private readonly AssistantSession _session = new();
+
+    /// <summary>上下文压缩器：超预算时把较早一段对话压成摘要（参考 DSH compaction）。</summary>
+    private readonly AssistantContextCompactor _compactor = new();
+
+    public AssistantSearchService(Func<AppConfiguration> configuration,
+        Func<IReadOnlyList<string>>? contextBlocks = null,
+        Func<IReadOnlyList<string>>? ruleBlocks = null,
+        Func<IReadOnlyList<AssistantSkill>>? skillBlocks = null)
+    {
+        _configuration = configuration;
+        _contextBlocks = contextBlocks;
+        _ruleBlocks = ruleBlocks;
+        _skillBlocks = skillBlocks;
+        _compactor.Log = message => DiagLog.Write(message);
+        _mcp.Log = message => DiagLog.Write(message);
+    }
+
+    /// <summary>清空当前会话上下文（新对话用）。</summary>
+    public void ResetContext() => _session.Clear();
+
+    /// <summary>当前会话日志（诊断/测试用）。</summary>
+    public AssistantSession Session => _session;
 
     /// <summary>一次助手问答的结果。</summary>
     public sealed record AssistantReply(
@@ -64,25 +91,32 @@ public sealed class AssistantSearchService
         var config = _configuration();
         var scope = NormalizeScope(config, focusSpaceIds);
         var resolution = LlmModelResolver.Resolve(config, LlmFeatures.AssistantSearch);
-        var tools = BuildTools(config);
-        var systemPrompt = BuildSystemPrompt(config, scope);
+        var contextBlocks = SafeContextBlocks();
+        var rules = CollectRules(config);
+        var skills = ResolveSkills(config);
+        var systemPrompt = BuildSystemPrompt(config, scope, contextBlocks, rules, skills);
 
         // ---- 首选：function calling ----
         if (resolution.Model is { } model)
         {
-            var messages = new List<LlmMessage>
-            {
-                new("system", systemPrompt),
-                new("user", question),
-            };
+            var toolset = await BuildToolsetAsync(config, ct).ConfigureAwait(false);
+
+            // 上下文管理（参考 DeepSeek Harness session + compaction）：
+            // 1) 用户消息先追加进 append-only 会话日志；2) 超预算时压缩较早历史为摘要事件；
+            // 3) 送给模型的消息永远由日志推导（system + surface），而不是另存一份历史。
+            _session.AppendUser(question);
+            await _compactor.CompactIfNeededAsync(_session, systemPrompt, model, ct).ConfigureAwait(false);
+            var messages = _session.DeriveMessages(systemPrompt);
 
             var result = await LlmToolChat.ChatAsync(
-                model.Endpoint, model.Token, model.Model, messages, tools,
-                (call, token) => InvokeToolAsync(config, call, token),
+                model.Endpoint, model.Token, model.Model, messages, toolset.Tools,
+                (call, token) => InvokeToolAsync(config, call, toolset, token),
+                maxRounds: Math.Clamp(config.AssistantMaxToolRounds, 1, 12),
                 ct: ct);
 
             if (result.Ok && result.Content is { Length: > 0 } answer)
             {
+                _session.AppendAssistant(answer);
                 var outcome = RunUnifiedSearch(config, ExtractFinalQuery(question, result.Traces), scope);
                 return new AssistantReply(answer, outcome, result.Traces, BuildStatus(result));
             }
@@ -96,8 +130,10 @@ public sealed class AssistantSearchService
             var note = result.ToolsSupported
                 ? "模型未能完成工具调用，已用改写后的查询直接检索。"
                 : "当前模型不支持工具调用，已改写查询后直接检索。";
+            var fallbackReply = $"{note}\n\n检索词：{query}";
+            _session.AppendAssistant(fallbackReply);
             return new AssistantReply(
-                $"{note}\n\n检索词：{query}",
+                fallbackReply,
                 fallbackOutcome, result.Traces, note);
         }
 
@@ -117,13 +153,103 @@ public sealed class AssistantSearchService
         return scope.Count == 0 ? null : scope;
     }
 
-    /// <summary>系统提示注入聚焦条件：模型调 search_kb 时不得越出聚焦的知识库。</summary>
-    private static string BuildSystemPrompt(AppConfiguration config, HashSet<Guid>? scope)
+    /// <summary>系统提示注入聚焦条件、通用规则、技能与插件上下文：聚焦是硬约束，规则/技能由组装器统一截断。</summary>
+    private static string BuildSystemPrompt(AppConfiguration config, HashSet<Guid>? scope,
+        IReadOnlyList<string> contextBlocks, IReadOnlyList<string> rules, IReadOnlyList<AssistantSkill> skills)
     {
-        if (scope is null) return SystemPrompt;
-        var names = config.Spaces.Where(s => scope.Contains(s.Id)).Select(s => s.Name).ToList();
-        return SystemPrompt + $"\n\n【附加条件】本次只在以下知识库中检索：{string.Join("、", names)}。" +
-               "调用 search_kb 时必须传这些库的 space 参数，不要检索其他知识库。";
+        var basePrompt = SystemPrompt;
+        if (scope is not null)
+        {
+            var names = config.Spaces.Where(s => scope.Contains(s.Id)).Select(s => s.Name).ToList();
+            basePrompt += $"\n\n【附加条件】本次只在以下知识库中检索：{string.Join("、", names)}。" +
+                          "调用 search_kb 时必须传这些库的 space 参数，不要检索其他知识库。";
+        }
+        var prompt = AssistantPromptComposer.Compose(basePrompt, rules, skills);
+        // 插件上下文贡献（参考 DSH context 插件组）：只注入只读背景，不改变工具白名单
+        if (contextBlocks.Count > 0)
+            prompt += "\n\n【扩展上下文】\n" + string.Join("\n---\n", contextBlocks);
+        return prompt;
+    }
+
+    /// <summary>合并用户配置的通用规则与插件声明的规则（用户在前）。</summary>
+    private IReadOnlyList<string> CollectRules(AppConfiguration config)
+    {
+        var rules = new List<string>();
+        if (config.AssistantRules is { Count: > 0 }) rules.AddRange(config.AssistantRules);
+        if (_ruleBlocks is not null)
+        {
+            try { rules.AddRange(_ruleBlocks() ?? []); }
+            catch (Exception ex) { DiagLog.Exception("读取助手插件规则失败", ex); }
+        }
+        return rules;
+    }
+
+    /// <summary>合并用户自建技能与插件技能，过滤掉被禁用的 id。</summary>
+    private IReadOnlyList<AssistantSkill> ResolveSkills(AppConfiguration config)
+    {
+        var disabled = (config.AssistantDisabledSkills ?? [])
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = new List<AssistantSkill>();
+        // 技能来源 1：配置里的内置种子技能（如「知识库检索约束」，id 以 builtin: 开头）
+        foreach (var skill in config.AssistantSkills ?? [])
+        {
+            if (skill is null || string.IsNullOrWhiteSpace(skill.Id)
+                || string.IsNullOrWhiteSpace(skill.Name) || string.IsNullOrWhiteSpace(skill.Instruction)) continue;
+            if (!skill.Id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase)) continue;
+            if (disabled.Contains(skill.Id)) continue;
+            result.Add(new AssistantSkill
+            {
+                Id = skill.Id,
+                Name = skill.Name,
+                Description = skill.Description ?? string.Empty,
+                Instruction = skill.Instruction,
+                Source = "builtin"
+            });
+        }
+        // 技能来源 2：技能文档文件夹里的每个 .md/.txt（名称 = 文件名，内容 = 指令）
+        foreach (var doc in AssistantSkillDocs.List(config))
+        {
+            var content = AssistantSkillDocs.Read(config, doc);
+            if (string.IsNullOrWhiteSpace(content)) continue;
+            var id = "user:doc:" + doc;
+            if (disabled.Contains(id)) continue;
+            result.Add(new AssistantSkill
+            {
+                Id = id,
+                Name = Path.GetFileNameWithoutExtension(doc),
+                Description = "技能文档：" + doc,
+                Instruction = content,
+                Source = "user"
+            });
+        }
+        if (_skillBlocks is not null)
+        {
+            try
+            {
+                foreach (var skill in _skillBlocks() ?? [])
+                {
+                    if (skill is null || string.IsNullOrWhiteSpace(skill.Id)
+                        || string.IsNullOrWhiteSpace(skill.Name) || string.IsNullOrWhiteSpace(skill.Instruction)) continue;
+                    if (disabled.Contains(skill.Id)) continue;
+                    result.Add(skill);
+                }
+            }
+            catch (Exception ex) { DiagLog.Exception("读取助手插件技能失败", ex); }
+        }
+        return result;
+    }
+
+    /// <summary>安全读取插件上下文块：单个贡献失败不影响问答。</summary>
+    private IReadOnlyList<string> SafeContextBlocks()
+    {
+        if (_contextBlocks is null) return [];
+        try { return _contextBlocks() ?? []; }
+        catch (Exception ex)
+        {
+            DiagLog.Exception("读取助手扩展上下文失败", ex);
+            return [];
+        }
     }
 
     private static string BuildStatus(LlmToolChatResult result) =>
@@ -131,19 +257,121 @@ public sealed class AssistantSearchService
             ? "模型直接作答（未调用检索工具）"
             : $"模型调用了 {result.Traces.Count} 次工具：{string.Join("、", result.Traces.Select(t => t.Name).Distinct())}";
 
-    /// <summary>把 MCP 工具转成模型可见的工具声明（只放白名单里的）。</summary>
-    private static IReadOnlyList<LlmTool> BuildTools(AppConfiguration config)
+    /// <summary>外部 MCP 工具路由：暴露给模型的名字 → 服务器配置 + 远端原始工具名。</summary>
+    private sealed record AssistantToolRoute(string ExposedName, AssistantMcpServerConfig Server, string RemoteName);
+
+    /// <summary>一次请求的工具集合：内置白名单工具 + 已启用外部 MCP 服务器工具。</summary>
+    private sealed record AssistantToolset(
+        IReadOnlyList<LlmTool> Tools,
+        IReadOnlyDictionary<string, AssistantToolRoute> Routes);
+
+    /// <summary>
+    /// 组装工具声明：内置只读工具（白名单）+ 已启用外部 MCP 服务器的 tools/list。
+    /// 外部工具名统一成 &lt;服务器别名&gt;__&lt;工具名&gt;，避免与内置/其他服务器冲突；
+    /// 单个服务器不可用只跳过并记日志，不影响问答。
+    /// </summary>
+    private async Task<AssistantToolset> BuildToolsetAsync(AppConfiguration config, CancellationToken ct)
     {
-        var tools = KbMcpTools.Build(() => config);
-        return tools
-            .Where(t => AllowedTools.Contains(t.Name))
-            .Select(t => new LlmTool(t.Name, t.Description, t.InputSchemaJson))
-            .ToList();
+        var tools = new List<LlmTool>();
+        var routes = new Dictionary<string, AssistantToolRoute>(StringComparer.OrdinalIgnoreCase);
+        var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var builtin in KbMcpTools.Build(() => config).Where(t => AllowedTools.Contains(t.Name)))
+        {
+            tools.Add(new LlmTool(builtin.Name, builtin.Description, builtin.InputSchemaJson));
+            usedNames.Add(builtin.Name);
+        }
+
+        var servers = new List<AssistantMcpServerConfig>();
+        foreach (var configured in config.AssistantMcpServers ?? [])
+        {
+            if (servers.Count >= 8) break;
+            if (configured is null) continue;
+            var effective = AssistantMcpServerConfig.ResolveEffective(configured, config);
+            if (effective is not null) servers.Add(effective);
+        }
+        var totalExternal = 0;
+        for (var index = 0; index < servers.Count; index++)
+        {
+            if (totalExternal >= 64) break;
+            var server = servers[index];
+            var listed = await _mcp.ListToolsAsync(server, ct).ConfigureAwait(false);
+            if (!listed.Ok)
+            {
+                DiagLog.Write($"[助手] MCP 服务器「{server.Name}」不可用，已跳过：{listed.Error}");
+                continue;
+            }
+            var alias = SanitizeToolPart(server.Name, $"mcp{index + 1}");
+            var perServer = 0;
+            foreach (var remote in listed.Tools)
+            {
+                if (totalExternal >= 64 || perServer >= 32) break;
+                // 内置 wiki MCP 的 list_spaces/search_kb/get_entry 已由进程内直调提供，跳过避免同名工具重复
+                if (server.IsBuiltInWiki && AllowedTools.Contains(remote.Name)) continue;
+                var exposed = BuildExposedToolName(alias, remote.Name, usedNames);
+                usedNames.Add(exposed);
+                var description = $"（MCP: {server.Name}）{remote.Description}";
+                if (description.Length > 500) description = description[..500] + "…";
+                tools.Add(new LlmTool(exposed, description, NormalizeSchema(remote.InputSchemaJson)));
+                routes[exposed] = new AssistantToolRoute(exposed, server, remote.Name);
+                totalExternal++;
+                perServer++;
+            }
+        }
+        return new AssistantToolset(tools, routes);
     }
 
-    /// <summary>进程内直调 MCP 工具 handler，返回 JSON 文本（超长由 LlmToolChat 截断）。</summary>
-    private static async Task<string> InvokeToolAsync(AppConfiguration config, LlmToolCall call, CancellationToken ct)
+    private static string SanitizeToolPart(string? text, string fallback)
     {
+        if (string.IsNullOrWhiteSpace(text)) return fallback;
+        var chars = text.Trim()
+            .Select(ch => char.IsAsciiLetterOrDigit(ch) || ch is '_' or '-' ? ch : '_')
+            .ToArray();
+        var cleaned = new string(chars).Trim('_');
+        if (cleaned.Length == 0) return fallback;
+        return cleaned.Length <= 24 ? cleaned : cleaned[..24];
+    }
+
+    private static string BuildExposedToolName(string alias, string toolName, HashSet<string> usedNames)
+    {
+        var exposed = $"{alias}__{SanitizeToolPart(toolName, "tool")}";
+        if (exposed.Length > 64) exposed = exposed[..64];
+        var candidate = exposed;
+        var suffix = 2;
+        while (usedNames.Contains(candidate))
+        {
+            var tag = $"_{suffix++}";
+            candidate = exposed.Length + tag.Length > 64 ? exposed[..(64 - tag.Length)] + tag : exposed + tag;
+        }
+        return candidate;
+    }
+
+    private static string NormalizeSchema(string? schema)
+    {
+        const string DefaultSchema = """{"type":"object","properties":{}}""";
+        if (string.IsNullOrWhiteSpace(schema)) return DefaultSchema;
+        try
+        {
+            using var doc = JsonDocument.Parse(schema);
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? schema : DefaultSchema;
+        }
+        catch (JsonException)
+        {
+            return DefaultSchema;
+        }
+    }
+
+    /// <summary>执行一次工具调用：外部 MCP 走客户端转发，内置走进程内直调 MCP handler。</summary>
+    private async Task<string> InvokeToolAsync(AppConfiguration config, LlmToolCall call, AssistantToolset toolset,
+        CancellationToken ct)
+    {
+        if (toolset.Routes.TryGetValue(call.Name, out var route))
+        {
+            var remote = await _mcp.CallToolAsync(route.Server, route.RemoteName, call.ArgumentsJson, ct)
+                .ConfigureAwait(false);
+            return remote.Ok ? remote.Text : $"MCP 工具调用失败：{remote.Error}";
+        }
+
         var tool = KbMcpTools.Build(() => config)
             .FirstOrDefault(t => string.Equals(t.Name, call.Name, StringComparison.OrdinalIgnoreCase));
         if (tool is null) return $"未知工具：{call.Name}";

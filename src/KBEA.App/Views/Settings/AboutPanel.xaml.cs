@@ -236,6 +236,13 @@ public partial class AboutPanel : UserControl
             Version = "8.0.1",
             Description = "宿主服务依赖注入容器。",
             LinkUrl = "https://github.com/dotnet/runtime"
+        },
+        new()
+        {
+            CardId = "dep.deepseekharness",
+            Title = "DeepSeek Harness",
+            Description = "致谢：助手会话上下文管理参考其 append-only session log、compaction 摘要替换与 context 插件上下文设计（MIT）。",
+            LinkUrl = "https://github.com/deepseek-ai/deepseek-harness"
         }
     ];
 

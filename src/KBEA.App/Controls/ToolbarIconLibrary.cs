@@ -88,6 +88,14 @@ public static class ToolbarIconLibrary
             [ToolbarIcon.More]     = PackIconLucideKind.Ellipsis,
             [ToolbarIcon.Play]     = PackIconLucideKind.Play,
             [ToolbarIcon.Stop]     = PackIconLucideKind.Square,
+
+            // —— 设置导航 ——
+            [ToolbarIcon.User]     = PackIconLucideKind.User,
+            [ToolbarIcon.Palette]  = PackIconLucideKind.Palette,
+            [ToolbarIcon.Bot]      = PackIconLucideKind.Bot,
+            [ToolbarIcon.Plug]     = PackIconLucideKind.Puzzle,
+            [ToolbarIcon.Server]   = PackIconLucideKind.Server,
+            [ToolbarIcon.Share]    = PackIconLucideKind.Share2,
         };
 
     /// <summary>按当前前景色构造矢量图标（DrawingImage，不依赖 WPF Dispatcher）。</summary>

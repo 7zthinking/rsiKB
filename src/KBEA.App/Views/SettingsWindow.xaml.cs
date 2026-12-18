@@ -68,13 +68,14 @@ public partial class SettingsWindow : Window
         _panels["git"] = new Settings.GitPanel(dc);
         _panels["appearance"] = new Settings.AppearancePanel(dc);
         _panels["model"] = new Settings.ModelPanel(dc, LlmEndpoints, llmFeatures);
-        if (assistant is not null) _panels["assistant"] = new Settings.AssistantPanel(assistant);
+        if (assistant is not null) _panels["assistant"] = new Settings.AssistantPanel(assistant, dc);
         _panels["service"] = new Settings.ServicePanel(dc);
         _panels["organization"] = new Settings.OrganizationPanel(dc); // 已并入原「共享设置」内容
         _panels["plugins"] = new Settings.PluginsPanel();
         _panels["about"] = new Settings.AboutPanel();
 
-        // P4：插件设置页追加到左列表（「插件：<Title>」），内容由插件构建的元素承载
+        // P4：插件设置页（经 PluginHostService 收集）先记下，导航构建时归入「插件扩展」组
+        var pluginNavItems = new List<(string Title, string Tag, ToolbarIcon Icon)>();
         if (pluginPages is not null)
         {
             for (var i = 0; i < pluginPages.Count; i++)
@@ -84,12 +85,96 @@ public partial class SettingsWindow : Window
                 var panel = page.Content as FrameworkElement
                     ?? new TextBlock { Text = page.Content?.ToString() ?? string.Empty, TextWrapping = TextWrapping.Wrap };
                 _panels[tag] = panel;
-                CategoryList.Items.Add(new ListBoxItem { Content = $"插件：{page.Title}", Tag = tag });
+                pluginNavItems.Add((page.Title, tag, page.Icon));
             }
         }
 
-        // 默认选中第一个分类
-        CategoryList.SelectedIndex = 0;
+        BuildNavigation(pluginNavItems);
+
+        // 默认选中第一个实际设置项（跳过不可选的分组标题）
+        var firstNav = CategoryList.Items.OfType<ListBoxItem>().FirstOrDefault(item => item.Tag is string);
+        if (firstNav is not null) CategoryList.SelectedItem = firstNav;
+    }
+
+    // ==================== 两级导航 ====================
+
+    /// <summary>
+    /// 构建两级设置导航：一级分组（不可选），二级为具体设置项（带约定图标）。
+    /// 分组：通用设置 / 知识与模型 / 服务与共享 / 插件扩展。
+    /// </summary>
+    private void BuildNavigation(IReadOnlyList<(string Title, string Tag, ToolbarIcon Icon)> pluginPages)
+    {
+        AddGroupHeader("通用设置");
+        AddNavItem("个人信息", "profile", ToolbarIcon.User);
+        AddNavItem("外观与行为", "appearance", ToolbarIcon.Palette);
+        AddNavItem("关于我们", "about", ToolbarIcon.Info);
+
+        AddGroupHeader("知识与模型");
+        AddNavItem("知识访问", "kbaccess", ToolbarIcon.Metadata);
+        AddNavItem("知识WIKI", "wiki", ToolbarIcon.Wiki);
+        AddNavItem("模型配置", "model", ToolbarIcon.Layer);
+        if (_panels.ContainsKey("assistant")) AddNavItem("智能助手", "assistant", ToolbarIcon.Bot);
+
+        AddGroupHeader("服务与共享");
+        AddNavItem("Git 与凭证", "git", ToolbarIcon.Branch);
+        AddNavItem("服务与进程", "service", ToolbarIcon.Server);
+        AddNavItem("组织与共享", "organization", ToolbarIcon.Share);
+
+        AddGroupHeader("插件扩展");
+        AddNavItem("插件管理", "plugins", ToolbarIcon.Plug);
+        foreach (var (title, tag, icon) in pluginPages)
+            AddNavItem(title, tag, icon);
+    }
+
+    private void AddGroupHeader(string title)
+    {
+        CategoryList.Items.Add(new ListBoxItem
+        {
+            IsEnabled = false,
+            Focusable = false,
+            Margin = new Thickness(0, 14, 0, 2),
+            Content = new TextBlock
+            {
+                Text = title,
+                FontSize = 10.5,
+                FontWeight = FontWeights.Medium,
+                Opacity = 0.55,
+                Foreground = KBEA.App.Views.Settings.SettingsUi.SecondaryText(),
+                Margin = new Thickness(11, 0, 0, 0)
+            }
+        });
+    }
+
+    private void AddNavItem(string title, string tag, ToolbarIcon icon = ToolbarIcon.None)
+    {
+        // 没配图标就用通用图标（Settings）
+        if (icon == ToolbarIcon.None) icon = ToolbarIcon.Settings;
+        var color = (Application.Current?.TryFindResource("TextBrush") as System.Windows.Media.SolidColorBrush)?.Color
+                    ?? System.Windows.Media.Colors.Black;
+        var iconSource = KBEA.App.Controls.ToolbarIconLibrary.Create(icon, color);
+
+        var content = new StackPanel { Orientation = Orientation.Horizontal };
+        if (iconSource is not null)
+        {
+            content.Children.Add(new Image
+            {
+                Source = iconSource,
+                Width = 15,
+                Height = 15,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Opacity = 0.85
+            });
+        }
+        content.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+
+        CategoryList.Items.Add(new ListBoxItem
+        {
+            Content = content,
+            Tag = tag,
+            Margin = new Thickness(16, 0, 0, 0),
+            Padding = new Thickness(8, 4, 8, 4)
+        });
     }
 
     // ==================== 分类切换 ====================
@@ -126,6 +211,10 @@ public partial class SettingsWindow : Window
         _configuration.FeatureModels = edited.FeatureModels;
         _configuration.AssistantSilentEnabled = edited.AssistantSilentEnabled;
         _configuration.AssistantMutedSources = edited.AssistantMutedSources;
+        _configuration.AssistantRules = edited.AssistantRules;
+        _configuration.AssistantSkills = edited.AssistantSkills;
+        _configuration.AssistantDisabledSkills = edited.AssistantDisabledSkills;
+        _configuration.AssistantMcpServers = edited.AssistantMcpServers;
         _configuration.Organizations = edited.Organizations;
         _configuration.OrganizationShares = edited.OrganizationShares;
         _configuration.TeamCacheLimitGb = edited.TeamCacheLimitGb;

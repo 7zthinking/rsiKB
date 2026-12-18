@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows.Input;
 using KBEA.Core.Knowledge;
+using KBEA.Core.Models;
 
 namespace KBEA.Core.Plugins;
 
@@ -641,7 +642,10 @@ public enum ToolbarIcon
     Wiki, Metadata, Catalog2, Index, Tag2, Layer, Chart, ColorDot,
 
     // —— 通用 ——
-    Settings, Info, Warning, Error, Check, Close, Add, Remove, More, Play, Stop
+    Settings, Info, Warning, Error, Check, Close, Add, Remove, More, Play, Stop,
+
+    // —— 设置导航 ——
+    User, Palette, Bot, Plug, Server, Share
 }
 
 /// <summary>
@@ -732,6 +736,9 @@ public sealed record SettingsPageVm
 {
     /// <summary>左列表项标题（宿主显示为「插件：<Title>」）。</summary>
     public string Title { get; init; } = string.Empty;
+
+    /// <summary>设置导航项图标（约定图标；不配置则宿主使用通用图标）。</summary>
+    public ToolbarIcon Icon { get; init; } = ToolbarIcon.None;
 
     /// <summary>页首说明文字（可空）。</summary>
     public string Description { get; init; } = string.Empty;
@@ -1125,6 +1132,41 @@ public sealed record AssistantNotification
 public interface IAssistantNotificationContribution
 {
     IReadOnlyList<AssistantNotification> GetNotifications();
+}
+
+/// <summary>
+/// 助手上下文贡献：插件为助手对话注入一段只读上下文（当前知识库说明、目录约定等）。
+/// <para>
+/// 参考 DeepSeek Harness 的 context 插件组（packages/context）：上下文以插件声明、宿主收集并注入
+/// system prompt，随会话日志一起参与上下文压缩。宿主只做长度护栏，插件不直接接触模型请求。
+/// </para>
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"assistantcontext"</c>。
+/// </summary>
+public interface IAssistantContextContribution
+{
+    /// <summary>返回当前要注入的上下文块（空列表 = 本次不注入；每块会经宿主截断）。</summary>
+    IReadOnlyList<string> GetContextBlocks();
+}
+
+/// <summary>
+/// 助手通用规则贡献：插件声明全局生效的规则（追加到助手 system prompt 的「通用规则」段）。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"assistantrule"</c>。
+/// </summary>
+public interface IAssistantRuleContribution
+{
+    /// <summary>返回规则列表（每条会经宿主去空、截断，最多 16 条）。</summary>
+    IReadOnlyList<string> GetRules();
+}
+
+/// <summary>
+/// 助手技能贡献：插件声明自己提供的技能，用户在「设置 → 助手 → 技能」里按需启用/禁用。
+/// 参考 DeepSeek Harness 的 skills 模型：插件只声明技能内容，启用开关与注入由宿主统一管理。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"assistantskill"</c>。
+/// </summary>
+public interface IAssistantSkillContribution
+{
+    /// <summary>返回技能列表（Id / Name / Instruction 必填；宿主会加 plugin:&lt;pluginId&gt;: 前缀）。</summary>
+    IReadOnlyList<AssistantSkill> GetSkills();
 }
 
 // ==================== 预览面板段落扩展（v0.8） ====================

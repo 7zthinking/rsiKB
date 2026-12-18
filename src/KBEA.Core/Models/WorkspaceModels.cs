@@ -53,6 +53,38 @@ public sealed class AppConfiguration
     /// <summary>被用户静音的推送源 id（插件声明的 <see cref="KBEA.Core.Plugins.AssistantNotification.Id"/>）。</summary>
     public List<string> AssistantMutedSources { get; set; } = [];
 
+    /// <summary>用户自定义通用规则（逐条追加到助手 system prompt）。</summary>
+    public List<string> AssistantRules { get; set; } = [];
+
+    /// <summary>用户自定义技能（启用后注入 system prompt）。</summary>
+    public List<AssistantSkillConfig> AssistantSkills { get; set; } = [];
+
+    /// <summary>工具调用轮数上限（1-12；每轮可含多个并行工具调用）。</summary>
+    public int AssistantMaxToolRounds { get; set; } = 4;
+
+    /// <summary>技能文档文件夹（空 = 自动落在系统知识库 rsiKB 空间的 data\assistant-skills）。</summary>
+    public string AssistantSkillDocsFolder { get; set; } = string.Empty;
+
+    /// <summary>内置默认技能是否已播种（播种一次；用户删除后不再恢复）。</summary>
+    public bool AssistantSkillsSeeded { get; set; }
+
+    /// <summary>被禁用的技能 id（用户技能 / 插件技能统一按 id 禁用；未列出 = 启用）。</summary>
+    public List<string> AssistantDisabledSkills { get; set; } = [];
+
+    /// <summary>
+    /// 助手对接的外部 MCP 服务器（Streamable HTTP）；启用的服务器工具会并入助手工具列表。
+    /// 默认带一条内置知识 WIKI MCP（地址/令牌跟随 <see cref="McpPort"/>/<see cref="McpToken"/>）。
+    /// </summary>
+    public List<AssistantMcpServerConfig> AssistantMcpServers { get; set; } =
+    [
+        new AssistantMcpServerConfig
+        {
+            Id = AssistantMcpServerConfig.BuiltInWikiId,
+            Name = "wiki",
+            Enabled = true
+        }
+    ];
+
     // ---- 知识WIKI（知识WIKI 设置页） ----
     /// <summary>不做 LLM 语义摘要的文件格式（format 标识，如 code/database）；这些条目只落「格式 + 扩展名」的机械描述。</summary>
     public List<string> WikiSemanticExcludedFormats { get; set; } = ["code", "database"];
