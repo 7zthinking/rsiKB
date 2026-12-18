@@ -79,12 +79,12 @@ public partial class AssistantPanel : UserControl
             "每行一条，追加到助手 system prompt，对所有提问生效。插件也可贡献规则（只读，随插件启用生效）。");
 
         var roundsRow = SettingsUi.MakeRow("工具调用轮数上限",
-            new TextBox { Text = _dc.AssistantMaxToolRounds.ToString(), ToolTip = "一次提问里模型最多发起几轮工具调用（1-12，每轮可并行多个工具）。轮数越多 token 消耗越大。" });
+            new TextBox { Text = _dc.AssistantMaxToolRounds.ToString(), ToolTip = "一次提问里模型最多发起几轮工具调用（1-50，每轮可并行多个工具）。轮数越多 token 消耗越大。" });
         var roundsBox = (TextBox)((StackPanel)roundsRow).Children[1];
         roundsBox.TextChanged += (_, _) =>
         {
             if (int.TryParse(roundsBox.Text.Trim(), out var value))
-                _dc.AssistantMaxToolRounds = Math.Clamp(value, 1, 12);
+                _dc.AssistantMaxToolRounds = Math.Clamp(value, 1, 50);
         };
         card.Children.Add(roundsRow);
 
@@ -136,7 +136,7 @@ public partial class AssistantPanel : UserControl
     private void BuildSkillsSection(StackPanel panel)
     {
         var card = SettingsUi.AddCard(panel, "技能",
-            "启用的技能会把指令注入 system prompt；技能文档保存在系统知识库 data\\assistant-skills 文件夹，每个 .md/.txt 即一个可调度技能。");
+            "启用的技能会把指令注入 system prompt；用户技能文档放在系统知识库 data\\assistant-skills，系统技能在 assistant-skills-system（均列出、可打开编辑），每个 .md/.txt 即一个可调度技能。");
 
         _skillHost = new StackPanel();
         card.Children.Add(_skillHost);
@@ -167,28 +167,38 @@ public partial class AssistantPanel : UserControl
     }
 
     /// <summary>
-    /// 技能列表（只读展示，不做编辑）：可调度技能 = 内置种子技能 + 技能文档文件夹里的每个 .md/.txt + 插件声明技能。
-    /// 文档随系统知识库（rsiKB 空间）一起被索引；被禁用的技能标注「已停用」。
+    /// 技能列表：系统技能（含自动落盘的内置技能，可打开编辑）+ 用户技能文档（可打开编辑）+ 插件声明技能。
+    /// 被禁用的技能标注「已停用」。
     /// </summary>
     private void RefreshSkills()
     {
         _skillHost.Children.Clear();
         var disabled = new HashSet<string>(_dc.AssistantDisabledSkills ?? [], StringComparer.OrdinalIgnoreCase);
-        var rows = new List<(string Name, string Detail, string ToolTip, bool Off)>();
+        var rows = new List<(string Name, string Detail, string ToolTip, bool Off, Action? Open)>();
 
-        // 内置种子技能（如「知识库检索约束」）
-        foreach (var skill in _dc.AssistantSkills ?? [])
+        // 系统技能：自动落盘内置「知识库检索约束」，打开即可编辑（内容即时生效）
+        foreach (var doc in AssistantSkillDocs.ListSystem(_dc))
         {
-            if (skill is null || !skill.Id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase)) continue;
-            rows.Add((skill.Name, $"内置技能 · {skill.Description}", skill.Instruction, disabled.Contains(skill.Id)));
+            var isBuiltIn = doc.Equals(AssistantSkillDocs.BuiltInKbRetrievalFileName, StringComparison.OrdinalIgnoreCase);
+            var id = isBuiltIn ? AssistantSkillDocs.BuiltInKbRetrievalSkillId : "system:doc:" + doc;
+            var name = isBuiltIn
+                ? AssistantSkillDocs.BuiltInKbRetrievalSkillName
+                : Path.GetFileNameWithoutExtension(doc);
+            var fileName = doc;
+            rows.Add((name, $"系统技能 · {doc}", AssistantSkillDocs.ReadSystem(_dc, doc) ?? string.Empty,
+                disabled.Contains(id), () => AssistantSkillDocs.OpenSystemInEditor(_dc, fileName)));
         }
-        // 技能文档：文件夹里每个 .md/.txt 即一个技能（名称 = 文件名，内容 = 指令）
+        // 用户技能文档：用户名下的技能文件夹
         foreach (var doc in AssistantSkillDocs.List(_dc))
+        {
+            var fileName = doc;
             rows.Add((Path.GetFileNameWithoutExtension(doc), $"技能文档 · {doc}",
-                AssistantSkillDocs.Read(_dc, doc) ?? string.Empty, disabled.Contains("user:doc:" + doc)));
+                AssistantSkillDocs.Read(_dc, doc) ?? string.Empty,
+                disabled.Contains("user:doc:" + doc), () => AssistantSkillDocs.OpenInEditor(_dc, fileName)));
+        }
         // 插件声明技能
         foreach (var skill in PluginBridge.GetAssistantSkills())
-            rows.Add((skill.Name, $"插件 · {skill.Description}", skill.Instruction, disabled.Contains(skill.Id)));
+            rows.Add((skill.Name, $"插件 · {skill.Description}", skill.Instruction, disabled.Contains(skill.Id), null));
 
         if (rows.Count == 0)
         {
@@ -198,17 +208,21 @@ public partial class AssistantPanel : UserControl
             return;
         }
 
-        foreach (var (name, detail, tooltip, off) in rows)
+        foreach (var (name, detail, tooltip, off, open) in rows)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-            row.Children.Add(new TextBlock
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var text = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0) };
+            text.Children.Add(new TextBlock
             {
                 Text = off ? $"{name}（已停用）" : name,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = string.IsNullOrWhiteSpace(tooltip) ? null : tooltip
             });
-            row.Children.Add(new TextBlock
+            text.Children.Add(new TextBlock
             {
                 Text = detail,
                 FontSize = 11,
@@ -217,6 +231,18 @@ public partial class AssistantPanel : UserControl
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Foreground = SettingsUi.SecondaryText()
             });
+            Grid.SetColumn(text, 0);
+            row.Children.Add(text);
+
+            if (open is not null)
+            {
+                var openBtn = SettingsUi.MakeLinkButton("打开编辑");
+                openBtn.VerticalAlignment = VerticalAlignment.Center;
+                var openAction = open;
+                openBtn.Click += (_, _) => openAction();
+                Grid.SetColumn(openBtn, 1);
+                row.Children.Add(openBtn);
+            }
             _skillHost.Children.Add(row);
         }
     }
@@ -227,9 +253,33 @@ public partial class AssistantPanel : UserControl
     {
         var card = SettingsUi.AddCard(panel, "MCP 对接",
             "MCP 连接器把外部 MCP 服务器的工具并入助手（Streamable HTTP）。工具名自动加服务器前缀；连接不可用时该服务器本次跳过，不影响问答。");
-        card.Children.Add(SettingsUi.Hint("添加连接器：粘贴下面这种格式的配置 JSON（本机知识 WIKI 已内置，无需重复添加）：",
+
+        _mcpHost = new StackPanel();
+        card.Children.Add(_mcpHost);
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 8) };
+        var addBtn = SettingsUi.MakeLinkButton("新增连接器");
+        var testBtn = SettingsUi.MakeLinkButton("检测全部");
+        testBtn.Margin = new Thickness(16, 0, 0, 0);
+        buttons.Children.Add(addBtn);
+        buttons.Children.Add(testBtn);
+        card.Children.Add(buttons);
+
+        // 输入面板默认隐藏，点「新增连接器」才展开
+        var importPanel = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            Background = (Brush)Application.Current.FindResource("PanelBackground"),
+            BorderBrush = (Brush)Application.Current.FindResource("BorderBrush"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12),
+            Margin = new Thickness(0, 2, 0, 4)
+        };
+        var importStack = new StackPanel();
+        importStack.Children.Add(SettingsUi.Hint("粘贴 MCP 连接配置 JSON（本机知识 WIKI 已内置，无需重复添加）：",
             new Thickness(0, 0, 0, 4)));
-        card.Children.Add(new TextBox
+        importStack.Children.Add(new TextBox
         {
             Text = "{\n  \"mcpServers\": {\n    \"rsiKB\": {\n      \"url\": \"http://127.0.0.1:" + _dc.McpPort + "/mcp\"\n    }\n  }\n}",
             IsReadOnly = true,
@@ -240,8 +290,6 @@ public partial class AssistantPanel : UserControl
             Background = (Brush)Application.Current.FindResource("PanelBackground"),
             Margin = new Thickness(0, 0, 0, 8)
         });
-
-        card.Children.Add(SettingsUi.Hint("粘贴要添加的连接器配置：", new Thickness(0, 0, 0, 4)));
         var importBox = new TextBox
         {
             AcceptsReturn = true,
@@ -251,11 +299,25 @@ public partial class AssistantPanel : UserControl
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             ToolTip = "支持 {\"mcpServers\": {\"名称\": {\"url\": \"...\", \"token\": \"可选\"}}} 或 {\"名称\": {\"url\": \"...\"}}"
         };
-        card.Children.Add(importBox);
+        importStack.Children.Add(importBox);
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 12) };
-        var addBtn = SettingsUi.MakeLinkButton("识别并添加连接器");
+        var importButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        var confirmBtn = SettingsUi.MakeLinkButton("添加");
+        var cancelBtn = SettingsUi.MakeLinkButton("取消");
+        importButtons.Children.Add(confirmBtn);
+        importButtons.Children.Add(cancelBtn);
+        importStack.Children.Add(importButtons);
+        importPanel.Child = importStack;
+        card.Children.Add(importPanel);
+
         addBtn.Click += (_, _) =>
+        {
+            importPanel.Visibility = Visibility.Visible;
+            importBox.Text = string.Empty;
+            importBox.Focus();
+        };
+        cancelBtn.Click += (_, _) => importPanel.Visibility = Visibility.Collapsed;
+        confirmBtn.Click += (_, _) =>
         {
             var (connectors, error) = McpConnectorImport.Parse(importBox.Text);
             if (error is not null)
@@ -283,15 +345,13 @@ public partial class AssistantPanel : UserControl
                 added++;
             }
             importBox.Text = string.Empty;
+            importPanel.Visibility = Visibility.Collapsed;
             RefreshMcpServers();
             MessageBox.Show(Application.Current?.MainWindow,
                 added > 0 ? $"已添加 {added} 个连接器（点「检测全部」验证连接）。" : "配置里的连接器均已存在，未重复添加。",
                 "添加 MCP 连接器", MessageBoxButton.OK, MessageBoxImage.Information);
         };
-        buttons.Children.Add(addBtn);
 
-        var testBtn = SettingsUi.MakeLinkButton("检测全部");
-        testBtn.Margin = new Thickness(16, 0, 0, 0);
         testBtn.Click += async (_, _) =>
         {
             testBtn.IsEnabled = false;
@@ -305,11 +365,6 @@ public partial class AssistantPanel : UserControl
             testBtn.IsEnabled = true;
             testBtn.Content = "检测全部";
         };
-        buttons.Children.Add(testBtn);
-        card.Children.Add(buttons);
-
-        _mcpHost = new StackPanel();
-        card.Children.Add(_mcpHost);
 
         RefreshMcpServers();
     }

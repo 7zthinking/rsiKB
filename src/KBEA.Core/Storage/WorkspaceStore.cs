@@ -56,14 +56,14 @@ public sealed class WorkspaceStore
                     configuration.AssistantSkills.Insert(0, new AssistantSkillConfig
                     {
                         Id = AssistantSkillDocs.BuiltInKbRetrievalSkillId,
-                        Name = "知识库检索约束",
-                        Description = "控制检索轮次与正文读取，避免 token 超耗",
+                        Name = AssistantSkillDocs.BuiltInKbRetrievalSkillName,
+                        Description = AssistantSkillDocs.BuiltInKbRetrievalSkillDescription,
                         Instruction = AssistantSkillDocs.BuiltInKbRetrievalInstruction
                     });
                     configuration.AssistantSkillsSeeded = true;
                     migrated = true;
                 }
-                if (configuration.AssistantMaxToolRounds is < 1 or > 12)
+                if (configuration.AssistantMaxToolRounds is < 1 or > 50)
                 {
                     configuration.AssistantMaxToolRounds = 4;
                     migrated = true;

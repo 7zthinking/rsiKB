@@ -68,9 +68,9 @@ internal static class SettingsUi
     public static StackPanel MakeRow(string label, Control input)
     {
         var row = new StackPanel();
-        row.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold });
+        row.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 1) });
         input.Height = 32;
-        input.Margin = new Thickness(0, 6, 0, 10);
+        input.Margin = new Thickness(0, 6, 0, 12);
         row.Children.Add(input);
         return row;
     }

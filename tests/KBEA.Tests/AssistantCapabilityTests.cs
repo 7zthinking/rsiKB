@@ -137,6 +137,31 @@ public class AssistantCapabilityTests
     }
 
     [Fact]
+    public void AssistantSkillDocs_系统技能自动落盘且与用户文件夹分离()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "kbea-skill-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var config = new AppConfiguration();
+            config.Spaces.Add(new SpaceDefinition { Name = "rsiKB", Path = root });
+            Assert.Equal(Path.Combine(root, "data", "assistant-skills-system"),
+                AssistantSkillDocs.ResolveSystemFolder(config));
+
+            var systemDocs = AssistantSkillDocs.ListSystem(config);
+            Assert.Contains(AssistantSkillDocs.BuiltInKbRetrievalFileName, systemDocs);
+            Assert.Contains("检索知识库时遵循以下约束",
+                AssistantSkillDocs.ReadSystem(config, AssistantSkillDocs.BuiltInKbRetrievalFileName));
+
+            // 系统技能不会混进用户技能文件夹
+            Assert.DoesNotContain(AssistantSkillDocs.BuiltInKbRetrievalFileName, AssistantSkillDocs.List(config));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public async Task PromptComposer_技能文档内容追加在指令后()
     {
         var prompt = AssistantPromptComposer.Compose("base", null,

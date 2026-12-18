@@ -132,15 +132,15 @@ public partial class SettingsWindow : Window
         {
             IsEnabled = false,
             Focusable = false,
-            Margin = new Thickness(0, 14, 0, 2),
+            Margin = new Thickness(0, 16, 0, 4),
             Content = new TextBlock
             {
                 Text = title,
-                FontSize = 10.5,
+                FontSize = 11,
                 FontWeight = FontWeights.Medium,
                 Opacity = 0.55,
                 Foreground = KBEA.App.Views.Settings.SettingsUi.SecondaryText(),
-                Margin = new Thickness(11, 0, 0, 0)
+                Margin = new Thickness(10, 0, 0, 0)
             }
         });
     }
@@ -161,19 +161,19 @@ public partial class SettingsWindow : Window
                 Source = iconSource,
                 Width = 15,
                 Height = 15,
-                Margin = new Thickness(0, 0, 8, 0),
+                Margin = new Thickness(0, 0, 9, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Opacity = 0.85
             });
         }
-        content.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+        content.Children.Add(new TextBlock { Text = title, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
 
         CategoryList.Items.Add(new ListBoxItem
         {
             Content = content,
             Tag = tag,
-            Margin = new Thickness(16, 0, 0, 0),
-            Padding = new Thickness(8, 4, 8, 4)
+            Margin = new Thickness(14, 1, 0, 1),
+            Padding = new Thickness(8, 7, 8, 7)
         });
     }
 
@@ -215,6 +215,8 @@ public partial class SettingsWindow : Window
         _configuration.AssistantSkills = edited.AssistantSkills;
         _configuration.AssistantDisabledSkills = edited.AssistantDisabledSkills;
         _configuration.AssistantMcpServers = edited.AssistantMcpServers;
+        _configuration.AssistantMaxToolRounds = edited.AssistantMaxToolRounds;
+        _configuration.AssistantSkillDocsFolder = edited.AssistantSkillDocsFolder;
         _configuration.Organizations = edited.Organizations;
         _configuration.OrganizationShares = edited.OrganizationShares;
         _configuration.TeamCacheLimitGb = edited.TeamCacheLimitGb;

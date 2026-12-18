@@ -232,6 +232,13 @@ public static class AssistantSkillDocs
     /// <summary>内置默认技能 id：约束知识库检索行为，避免模型整篇读文件烧 token。</summary>
     public const string BuiltInKbRetrievalSkillId = "builtin:kb-retrieval";
 
+    /// <summary>内置默认技能落盘文件名（位于系统技能文件夹，可打开编辑）。</summary>
+    public const string BuiltInKbRetrievalFileName = "kb-retrieval.md";
+
+    public const string BuiltInKbRetrievalSkillName = "知识库检索约束";
+
+    public const string BuiltInKbRetrievalSkillDescription = "控制检索轮次与正文读取，避免 token 超耗";
+
     public const string BuiltInKbRetrievalInstruction =
         "检索知识库时遵循以下约束：\n" +
         "1. 先用 list_spaces 确认目标空间，再用 search_kb 定位条目，一次只围绕一个主题检索；\n" +
@@ -239,26 +246,63 @@ public static class AssistantSkillDocs
         "3. get_file 每次只读一个文件、最多前 2000 字符，不要连续整篇读多个文件；\n" +
         "4. 结论必须注明依据的条目路径；检索不到就如实说未找到，不要编造。";
 
-    /// <summary>解析技能文档文件夹（不强制存在；调用方按需 CreateDirectory）。</summary>
-    public static string ResolveFolder(AppConfiguration config)
+    /// <summary>数据根目录：系统知识库（rsiKB 空间）的 data 目录，找不到则退回 %APPDATA%\KBEA\data。</summary>
+    private static string ResolveDataRoot(AppConfiguration config)
     {
-        if (!string.IsNullOrWhiteSpace(config.AssistantSkillDocsFolder))
-            return config.AssistantSkillDocsFolder;
         var systemSpace = (config.Spaces ?? [])
             .FirstOrDefault(s => s is not null && !s.IsRemote
                 && s.Name.Equals("rsiKB", StringComparison.OrdinalIgnoreCase)
                 && !string.IsNullOrWhiteSpace(s.Path));
         if (systemSpace is not null)
-            return Path.Combine(systemSpace.Path, "data", "assistant-skills");
+            return Path.Combine(systemSpace.Path, "data");
         return Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "KBEA", "data", "assistant-skills");
+            "KBEA", "data");
     }
 
-    /// <summary>列出文档（*.md / *.txt，按名称排序）；目录不存在返回空列表。</summary>
-    public static IReadOnlyList<string> List(AppConfiguration config)
+    /// <summary>解析用户技能文档文件夹（不强制存在；调用方按需 CreateDirectory）。</summary>
+    public static string ResolveFolder(AppConfiguration config)
     {
-        var folder = ResolveFolder(config);
+        if (!string.IsNullOrWhiteSpace(config.AssistantSkillDocsFolder))
+            return config.AssistantSkillDocsFolder;
+        return Path.Combine(ResolveDataRoot(config), "assistant-skills");
+    }
+
+    /// <summary>解析系统技能文件夹（与用户技能文件夹分离，放内置/系统级技能）。</summary>
+    public static string ResolveSystemFolder(AppConfiguration config)
+        => Path.Combine(ResolveDataRoot(config), "assistant-skills-system");
+
+    /// <summary>
+    /// 确保系统技能文件存在并列出文件名：内置「知识库检索约束」会自动落盘为 kb-retrieval.md，
+    /// 用户可在设置里打开编辑或直接改文件，内容即时生效；删掉后再次访问会按默认内容重建。
+    /// </summary>
+    public static IReadOnlyList<string> ListSystem(AppConfiguration config)
+    {
+        var folder = ResolveSystemFolder(config);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            var builtIn = Path.Combine(folder, BuiltInKbRetrievalFileName);
+            if (!File.Exists(builtIn)) File.WriteAllText(builtIn, BuiltInKbRetrievalInstruction);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or System.Security.SecurityException or ArgumentException) { }
+        return ListIn(folder);
+    }
+
+    /// <summary>读系统技能文档内容（超长截断）；文件不存在返回 null。</summary>
+    public static string? ReadSystem(AppConfiguration config, string fileName)
+        => ReadIn(ResolveSystemFolder(config), fileName);
+
+    /// <summary>用系统默认编辑器打开系统技能文档（记事本兜底）；失败静默。</summary>
+    public static void OpenSystemInEditor(AppConfiguration config, string fileName)
+        => OpenInEditor(SafePathIn(ResolveSystemFolder(config), fileName));
+
+    /// <summary>列出文档（*.md / *.txt，按名称排序）；目录不存在返回空列表。</summary>
+    public static IReadOnlyList<string> List(AppConfiguration config) => ListIn(ResolveFolder(config));
+
+    private static IReadOnlyList<string> ListIn(string folder)
+    {
         if (!Directory.Exists(folder)) return [];
         return Directory.EnumerateFiles(folder)
             .Where(f => f.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
@@ -270,8 +314,11 @@ public static class AssistantSkillDocs
 
     /// <summary>读文档内容（超长截断）；文件不存在返回 null。</summary>
     public static string? Read(AppConfiguration config, string fileName)
+        => ReadIn(ResolveFolder(config), fileName);
+
+    private static string? ReadIn(string folder, string fileName)
     {
-        var full = SafePath(config, fileName);
+        var full = SafePathIn(folder, fileName);
         if (full is null || !File.Exists(full)) return null;
         try
         {
@@ -287,7 +334,7 @@ public static class AssistantSkillDocs
     /// <summary>创建/覆盖文档；文件名非法返回 false。</summary>
     public static bool Write(AppConfiguration config, string fileName, string content)
     {
-        var full = SafePath(config, fileName, allowCreate: true);
+        var full = SafePathIn(ResolveFolder(config), fileName, allowCreate: true);
         if (full is null) return false;
         try
         {
@@ -305,14 +352,17 @@ public static class AssistantSkillDocs
     /// <summary>删除文档；返回是否删除成功（不存在也算成功）。</summary>
     public static bool Delete(AppConfiguration config, string fileName)
     {
-        var full = SafePath(config, fileName);
+        var full = SafePathIn(ResolveFolder(config), fileName);
         if (full is null || !File.Exists(full)) return true;
         try { File.Delete(full); return true; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    /// <summary>把文件名约束在文档文件夹内（拒绝路径穿越与非法字符）。</summary>
+    /// <summary>把文件名约束在用户技能文档文件夹内（拒绝路径穿越与非法字符）。</summary>
     public static string? SafePath(AppConfiguration config, string fileName, bool allowCreate = false)
+        => SafePathIn(ResolveFolder(config), fileName, allowCreate);
+
+    private static string? SafePathIn(string folder, string fileName, bool allowCreate = false)
     {
         if (string.IsNullOrWhiteSpace(fileName)) return null;
         var name = fileName.Trim();
@@ -321,7 +371,6 @@ public static class AssistantSkillDocs
         if (allowCreate && !(name.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
             || name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)))
             name += ".md";
-        var folder = ResolveFolder(config);
         var full = Path.GetFullPath(Path.Combine(folder, name));
         var folderFull = Path.GetFullPath(folder);
         return full.StartsWith(folderFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
@@ -332,8 +381,10 @@ public static class AssistantSkillDocs
 
     /// <summary>用系统默认编辑器打开文档（记事本兜底）；失败静默。</summary>
     public static void OpenInEditor(AppConfiguration config, string fileName)
+        => OpenInEditor(SafePath(config, fileName));
+
+    private static void OpenInEditor(string? full)
     {
-        var full = SafePath(config, fileName);
         if (full is null || !File.Exists(full)) return;
         try
         {

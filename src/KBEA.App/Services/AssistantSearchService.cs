@@ -111,7 +111,7 @@ public sealed class AssistantSearchService
             var result = await LlmToolChat.ChatAsync(
                 model.Endpoint, model.Token, model.Model, messages, toolset.Tools,
                 (call, token) => InvokeToolAsync(config, call, toolset, token),
-                maxRounds: Math.Clamp(config.AssistantMaxToolRounds, 1, 12),
+                maxRounds: Math.Clamp(config.AssistantMaxToolRounds, 1, 50),
                 ct: ct);
 
             if (result.Ok && result.Content is { Length: > 0 } answer)
@@ -191,20 +191,23 @@ public sealed class AssistantSearchService
             .Where(id => !string.IsNullOrWhiteSpace(id))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var result = new List<AssistantSkill>();
-        // 技能来源 1：配置里的内置种子技能（如「知识库检索约束」，id 以 builtin: 开头）
-        foreach (var skill in config.AssistantSkills ?? [])
+        // 技能来源 1：系统技能文件夹（含自动落盘的内置「知识库检索约束」，可打开编辑）
+        foreach (var doc in AssistantSkillDocs.ListSystem(config))
         {
-            if (skill is null || string.IsNullOrWhiteSpace(skill.Id)
-                || string.IsNullOrWhiteSpace(skill.Name) || string.IsNullOrWhiteSpace(skill.Instruction)) continue;
-            if (!skill.Id.StartsWith("builtin:", StringComparison.OrdinalIgnoreCase)) continue;
-            if (disabled.Contains(skill.Id)) continue;
+            var content = AssistantSkillDocs.ReadSystem(config, doc);
+            if (string.IsNullOrWhiteSpace(content)) continue;
+            var isBuiltIn = doc.Equals(AssistantSkillDocs.BuiltInKbRetrievalFileName, StringComparison.OrdinalIgnoreCase);
+            var id = isBuiltIn ? AssistantSkillDocs.BuiltInKbRetrievalSkillId : "system:doc:" + doc;
+            if (disabled.Contains(id)) continue;
             result.Add(new AssistantSkill
             {
-                Id = skill.Id,
-                Name = skill.Name,
-                Description = skill.Description ?? string.Empty,
-                Instruction = skill.Instruction,
-                Source = "builtin"
+                Id = id,
+                Name = isBuiltIn
+                    ? AssistantSkillDocs.BuiltInKbRetrievalSkillName
+                    : Path.GetFileNameWithoutExtension(doc),
+                Description = "系统技能：" + doc,
+                Instruction = content,
+                Source = "system"
             });
         }
         // 技能来源 2：技能文档文件夹里的每个 .md/.txt（名称 = 文件名，内容 = 指令）
