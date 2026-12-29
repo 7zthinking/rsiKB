@@ -42,6 +42,10 @@ if ([string]::IsNullOrWhiteSpace($THUMB)) {
 }
 $ARTIFACTS = Join-Path $PSScriptRoot 'artifacts'
 $CACHE_DIR = Join-Path $ARTIFACTS '.sign-cache'
+# 签名缓存清理：缓存按内容键存放已签名副本且永不过期，每次构建 Portable 单文件
+# (~200MB) 或 Setup (~270MB) 都会新增一份，历史会累积到几十 GB。
+# 每次签名结束只保留「当前 artifacts 产物引用的键」+「最近 N 天内生成的条目」。
+$CACHE_KEEP_DAYS = 7
 
 # Multiple RFC3161 timestamp servers — first reachable wins.
 $TS_SERVERS = @(
@@ -181,6 +185,8 @@ function Sign-One {
 
 $files = Get-ChildItem $ARTIFACTS -Recurse -Include *.exe,*.dll |
     Where-Object { $_.DirectoryName -ne $CACHE_DIR }
+# 清理时要保留的缓存键：当前 artifacts 产物引用的全部内容键
+$keepKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $count = $files.Count
 $skipSigned = 0
 $cacheHit   = 0
@@ -196,6 +202,7 @@ for ($i = 0; $i -lt $count; $i++) {
     $rel = $f.FullName.Replace("$ARTIFACTS\", '')
 
     $key = Get-ContentKey $f.FullName
+    if ($key) { [void]$keepKeys.Add($key + $f.Extension) }
     $cachedPath = if ($key) { Join-Path $CACHE_DIR ($key + $f.Extension) } else { $null }
     $alreadySigned = Test-SignatureValid $f.FullName
 
@@ -266,6 +273,23 @@ foreach ($f in $files) {
     }
 }
 Write-Host "Verify valid : $vOK   invalid : $vBad" -ForegroundColor $(if ($vBad -eq 0) {'Green'} else {'Yellow'})
+
+# ---- 清理旧签名缓存：只保留当前产物键 + 最近 $CACHE_KEEP_DAYS 天 ----
+$cutoff = (Get-Date).AddDays(-$CACHE_KEEP_DAYS)
+$prunedCount = 0
+$prunedBytes = [long]0
+foreach ($c in Get-ChildItem $CACHE_DIR -File -ErrorAction SilentlyContinue) {
+    if ($keepKeys.Contains($c.Name)) { continue }
+    if ($c.LastWriteTime -ge $cutoff) { continue }
+    $len = $c.Length
+    try {
+        Remove-Item -LiteralPath $c.FullName -Force -ErrorAction Stop
+        $prunedCount++
+        $prunedBytes += $len
+    } catch { }
+}
+$keptCount = @(Get-ChildItem $CACHE_DIR -File -ErrorAction SilentlyContinue).Count
+Write-Host ("Cache pruned : {0} old file(s), {1:N1} MB removed; {2} kept" -f $prunedCount, ($prunedBytes / 1MB), $keptCount)
 
 if ($fail -gt 0) {
     Write-Host ""
