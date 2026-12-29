@@ -407,7 +407,7 @@ public sealed class GitService : IGitOperations
     /// <summary>向 git 标准输入送路径（check-ignore --stdin 用），一次性判定整批路径。</summary>
     private static GitCommandResult RunWithStdin(string root, string stdin, params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("git")
+        var startInfo = new ProcessStartInfo(GitLocator.ResolveExecutable())
         {
             WorkingDirectory = root,
             RedirectStandardInput = true,
@@ -436,7 +436,7 @@ public sealed class GitService : IGitOperations
     /// <summary>读取 git 命令的原始二进制输出（用于 HEAD 文件基线的内容/二进制判定）。</summary>
     private static (bool Ok, byte[] Bytes) RunBinary(string root, params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("git")
+        var startInfo = new ProcessStartInfo(GitLocator.ResolveExecutable())
         {
             WorkingDirectory = root,
             RedirectStandardOutput = true,

@@ -1,13 +1,13 @@
 # ============================================================
 #  KBEA installer build - one command from artifacts to signed Setup.exe.
-#  Steps: publish slim -> pack two payload ZIPs -> compile Inno Setup
-#         -> sign Setup.exe -> verify.
+#  Steps: publish slim -> fetch .NET runtime installers + MinGit
+#         -> pack two payload ZIPs -> compile Inno Setup -> sign Setup.exe -> verify.
 #
 #  Usage:
 #    powershell -NoProfile -ExecutionPolicy Bypass -File eng/build-installer.ps1
 #    ... -SkipPublish        (reuse existing artifacts/KBEA-Slim)
 #    ... -SkipSign           (compile only, no signature)
-#    ... -SkipFetch          (reuse cached runtime installers, no network)
+#    ... -SkipFetch          (reuse cached runtime installers + MinGit, no network)
 #    ... -Thumbprint XXXX    (override code-signing cert)
 #
 #  All comments/output ASCII on purpose (no BOM -> PS 5.1 reads ANSI).
@@ -113,17 +113,20 @@ foreach ($d in @($SlimDir, $PortDir)) {
     }
 }
 
-# ---- 2. fetch .NET runtime installers ----
+# ---- 2. fetch .NET runtime installers + MinGit ----
 if ($SkipFetch) {
-    Step 'Runtime fetch skipped (-SkipFetch)'
-    foreach ($n in @('KBEA-Runtime-WindowsDesktop.exe', 'KBEA-Runtime-AspNetCore.exe')) {
+    Step 'Runtime/MinGit fetch skipped (-SkipFetch)'
+    foreach ($n in @('KBEA-Runtime-WindowsDesktop.exe', 'KBEA-Runtime-AspNetCore.exe', 'KBEA-MinGit.zip')) {
         $p = Join-Path $PayloadDir $n
-        if (-not (Test-Path $p)) { Write-Host "[ERROR] missing cached runtime: $p" -ForegroundColor Red; exit 1 }
+        if (-not (Test-Path $p)) { Write-Host "[ERROR] missing cached payload: $p" -ForegroundColor Red; exit 1 }
     }
 } else {
     Step 'Fetching .NET 8 runtime installers'
     & (Join-Path $Root 'eng/fetch-dotnet-runtime.ps1')
     if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] runtime fetch failed ($LASTEXITCODE)" -ForegroundColor Red; exit $LASTEXITCODE }
+    Step 'Fetching Git for Windows MinGit (bundled git CLI)'
+    & (Join-Path $Root 'eng/fetch-git.ps1')
+    if ($LASTEXITCODE -ne 0) { Write-Host "[ERROR] MinGit fetch failed ($LASTEXITCODE)" -ForegroundColor Red; exit $LASTEXITCODE }
 }
 
 # ---- 3. pack payloads ----

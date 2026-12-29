@@ -14,6 +14,11 @@
 ;  installs whichever framework is missing (elevated via runas). On
 ;  failure or UAC decline it falls back to the self-contained edition.
 ;  Set NetBootstrap to 0 to restore the old "missing .NET -> portable" flow.
+;  GitBootstrap embeds Git for Windows MinGit (portable git CLI). Setup
+;  detects a system Git (PATH + common install dirs); when missing, a wizard
+;  page offers to unpack the bundled MinGit into {app}\git (app-local, no
+;  admin, untouched system PATH). Set GitBootstrap to 0 to disable.
+;  Pass /FORCEGIT=1 to install the bundled Git even when system Git exists.
 ;  AppGuard detects a running KBEA/KBEA.Worker before install, closes it
 ;  gracefully (WM_CLOSE, then force-kill on timeout) so files are not locked,
 ;  and relaunches it after install only if it was running before.
@@ -31,6 +36,8 @@
 #define MyAppExeName "KBEA.exe"
 #define CertEnabled 1
 #define NetBootstrap 1
+#define GitBootstrap 1
+#define BundledGitVersion "2.56.1.2"
 #define AutoUpdate 1
 #define AppGuard 1
 
@@ -77,6 +84,11 @@ Source: "..\artifacts\installer\payload\KBEA-Portable.zip"; DestDir: "{tmp}"; Fl
 ; Official MS-signed offline runtime installers, embedded (not extracted unless needed).
 Source: "..\artifacts\installer\payload\KBEA-Runtime-WindowsDesktop.exe"; DestDir: "{tmp}"; Flags: dontcopy deleteafterinstall
 Source: "..\artifacts\installer\payload\KBEA-Runtime-AspNetCore.exe"; DestDir: "{tmp}"; Flags: dontcopy deleteafterinstall
+#endif
+#if GitBootstrap == 1
+; Official Git for Windows MinGit (portable git CLI), embedded; unpacked to
+; {app}\git only when no system Git is found (or /FORCEGIT=1).
+Source: "..\artifacts\installer\payload\KBEA-MinGit.zip"; DestDir: "{tmp}"; Flags: dontcopy deleteafterinstall
 #endif
 ; Helper scripts used by Code section (never left in install dir).
 Source: "extract-zip.ps1"; DestDir: "{tmp}"; Flags: dontcopy deleteafterinstall
@@ -154,15 +166,22 @@ var
   EditionPage: TWizardPage;
   EnvPage: TWizardPage;
   NetPage: TWizardPage;
+  GitPage: TWizardPage;
   CertPage: TWizardPage;
   SlimRadio: TRadioButton;
   PortableRadio: TRadioButton;
   CertCheck: TCheckBox;
   NetInstallCheck: TCheckBox;
+  GitInstallCheck: TCheckBox;
+  GitInfoLabel: TLabel;
   NetInfoLabel: TLabel;
   HasNetCore, HasDesktop, HasAspNet: Boolean;
   NetStatusLabel: TLabel;
   EnvMemo: TMemo;
+  SystemGitPath: string;
+  HasSystemGit: Boolean;
+  BundledGitRequested: Boolean;
+  ForceBundledGit: Boolean;
   ForcePortable: Boolean;
   DefaultEditionSet: Boolean;
   OldVersion: string;
@@ -265,6 +284,66 @@ end;
 function YN(B: Boolean): string;
 begin
   if B then Result := '是' else Result := '否';
+end;
+
+{ ---------------- Git CLI detection -------------- }
+
+function FindGitInPath: string;
+var
+  Rest, Item: string;
+  P: Integer;
+begin
+  Result := '';
+  Rest := GetEnv('PATH');
+  while Rest <> '' do
+  begin
+    P := Pos(';', Rest);
+    if P > 0 then
+    begin
+      Item := Copy(Rest, 1, P - 1);
+      Delete(Rest, 1, P);
+    end
+    else
+    begin
+      Item := Rest;
+      Rest := '';
+    end;
+    Item := RemoveQuotes(Trim(Item));
+    if (Item <> '') and FileExists(AddBackslash(Item) + 'git.exe') then
+    begin
+      Result := AddBackslash(Item) + 'git.exe';
+      Exit;
+    end;
+  end;
+end;
+
+procedure DetectSystemGit;
+var
+  P: string;
+begin
+  SystemGitPath := FindGitInPath();
+  if SystemGitPath = '' then
+  begin
+    P := ExpandConstant('{pf64}\Git\cmd\git.exe');
+    if not FileExists(P) then P := ExpandConstant('{pf32}\Git\cmd\git.exe');
+    if not FileExists(P) then P := ExpandConstant('{localappdata}\Programs\Git\cmd\git.exe');
+    if FileExists(P) then SystemGitPath := P;
+  end;
+  HasSystemGit := SystemGitPath <> '';
+end;
+
+function GitEnvLine: string;
+begin
+  if HasSystemGit then
+    Result := '是 (' + SystemGitPath + ')'
+  else
+  begin
+    #if GitBootstrap == 1
+    Result := '否（安装包内置 Git，下一步可一键安装）';
+    #else
+    Result := '否（请自行安装 Git 后再使用 Git 功能）';
+    #endif
+  end;
 end;
 
 { ---------------- AppGuard: running-app detection / graceful close -------------- }
@@ -457,11 +536,13 @@ var
   S: string;
 begin
   DetectNetRuntime;
+  DetectSystemGit;
   S := '环境检测结果' + NL +
        '------------------------------' + NL +
        '.NET 8 基础运行时 (NETCore)    : ' + YN(HasNetCore) + NL +
        '.NET 8 桌面运行时 (WPF/WinForms): ' + YN(HasDesktop) + NL +
        '.NET 8 ASP.NET Core 运行时      : ' + YN(HasAspNet) + NL +
+       'Git 命令行 (git.exe)           : ' + GitEnvLine() + NL +
        NL +
        '轻量版(light)：~36 MB，需要上面三项齐全。' + NL +
        '绿色版(portable)：~350 MB，自带全部运行时，任何 Windows 10/11 x64 均可运行。' + NL;
@@ -564,6 +645,33 @@ begin
     '取消勾选则直接使用绿色版。';
 end;
 
+procedure CreateGitPage(AfterPage: TWizardPage);
+begin
+  #if GitBootstrap == 1
+  GitPage := CreateCustomPage(AfterPage.ID, '安装 Git 命令行', '未检测到系统 Git，安装包已内置官方 MinGit（无需管理员权限）');
+  GitInfoLabel := TLabel.Create(WizardForm);
+  GitInfoLabel.Parent := GitPage.Surface;
+  GitInfoLabel.Left := 16; GitInfoLabel.Top := 16;
+  GitInfoLabel.Width := GitPage.SurfaceWidth - 32; GitInfoLabel.Height := 176;
+  GitInfoLabel.WordWrap := True;
+  GitInfoLabel.Caption :=
+    'KBEA 的 Git 功能（绑定仓库、提交并上传、拉取更新、历史记录、比对、忽略）依赖 git 命令行。' + NL +
+    '当前系统未检测到 Git 命令行（git.exe）。' + NL + NL +
+    '安装包已内置 Git for Windows 官方精简版 MinGit {#BundledGitVersion}（解压后约 122 MB）。' + NL +
+    '勾选后，安装程序会把它释放到程序目录的 git\ 子目录：' + NL +
+    '  - 仅 KBEA 使用，不写入系统 PATH，不影响系统中已有的其他 Git；' + NL +
+    '  - 无需管理员权限；卸载 KBEA 时一并删除。' + NL + NL +
+    '如暂不安装，可取消勾选；之后可重新运行安装包或自行安装 Git。';
+  GitInstallCheck := TCheckBox.Create(WizardForm);
+  GitInstallCheck.Parent := GitPage.Surface;
+  GitInstallCheck.Left := 16; GitInstallCheck.Top := 200;
+  GitInstallCheck.Width := GitPage.SurfaceWidth - 32; GitInstallCheck.Height := 52;
+  GitInstallCheck.Caption := '确认随本安装包安装 Git 命令行（推荐）' + NL +
+    '取消勾选则不安装，Git 相关功能在安装 Git 之前不可用。';
+  GitInstallCheck.Checked := True;
+  #endif
+end;
+
 procedure CreateCertPage;
 begin
   CertPage := CreateCustomPage(wpReady, '安装签名证书', '临时步骤 - 使用正式签名后可移除');
@@ -582,11 +690,20 @@ procedure InitializeWizard;
 begin
   ForcePortable := False;
   DefaultEditionSet := False;
+  BundledGitRequested := True;
+  ForceBundledGit := ExpandConstant('{param:FORCEGIT|0}') = '1';
   DetectOldInstall;
   CreateEditionPage;
   CreateEnvPage;
   #if NetBootstrap == 1
   CreateNetPage;
+  #endif
+  #if GitBootstrap == 1
+  #if NetBootstrap == 1
+  CreateGitPage(NetPage);
+  #else
+  CreateGitPage(EnvPage);
+  #endif
   #endif
   #if CertEnabled == 1
   CreateCertPage;
@@ -610,6 +727,10 @@ begin
   if PageID = NetPage.ID then
     Result := (not IsSlimSelected) or NetAllPresent;
   #endif
+  #if GitBootstrap == 1
+  if PageID = GitPage.ID then
+    Result := HasSystemGit and (not ForceBundledGit);
+  #endif
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -630,6 +751,10 @@ begin
   { If user unchecks runtime consent on NetPage, switch to portable. }
   if (CurPageID = NetPage.ID) and (not NetInstallCheck.Checked) then
     PortableRadio.Checked := True;
+  #endif
+  #if GitBootstrap == 1
+  if CurPageID = GitPage.ID then
+    BundledGitRequested := GitInstallCheck.Checked;
   #endif
 end;
 
@@ -805,6 +930,69 @@ begin
   #endif
 end;
 
+function LoadTextFile(const Path: string): string;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+begin
+  Result := '';
+  if LoadStringsFromFile(Path, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      Result := Result + Lines[I] + NL;
+end;
+
+procedure InstallBundledGit;
+var
+  Zip, Dest, Ps, PsArgs, Script, GitExe, ErrLog, Detail: string;
+  R: Integer;
+begin
+  #if GitBootstrap == 1
+  { Bundled MinGit is only needed when the machine has no system Git. }
+  if HasSystemGit and (not ForceBundledGit) then
+  begin
+    Log('[KBEA] system git found, skip bundled git: ' + SystemGitPath);
+    Exit;
+  end;
+  if (not ForceBundledGit) and (not BundledGitRequested) then
+  begin
+    Log('[KBEA] bundled git declined by user');
+    Exit;
+  end;
+  ExtractTemporaryFile('KBEA-MinGit.zip');
+  ExtractTemporaryFile('extract-zip.ps1');
+  Zip := ExpandConstant('{tmp}\KBEA-MinGit.zip');
+  Dest := ExpandConstant('{app}\git');
+  Script := ExpandConstant('{tmp}\extract-zip.ps1');
+  ErrLog := ExpandConstant('{tmp}\KBEA-Git-Extract.log');
+  if FileExists(ErrLog) then DeleteFile(ErrLog);
+  Ps := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  if not FileExists(Ps) then Ps := 'powershell.exe';
+  PsArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" -Zip "' + Zip + '" -Dest "' + Dest + '"' +
+            ' -LogPath "' + ErrLog + '"';
+  Log('[KBEA] extracting bundled MinGit to ' + Dest);
+  if Exec(Ps, PsArgs, '', SW_HIDE, ewWaitUntilTerminated, R) and (R = 0) then
+  begin
+    GitExe := Dest + '\cmd\git.exe';
+    if FileExists(GitExe) then
+      Log('[KBEA] bundled git installed: ' + GitExe)
+    else
+    begin
+      Log('[KBEA] bundled git extracted but git.exe missing');
+      MsgBox('随安装包附带的 Git 命令行解压后未找到 git.exe，Git 相关功能可能不可用。' + NL +
+             '可稍后自行安装 Git 后重启程序。', mbError, MB_OK);
+    end;
+  end
+  else
+  begin
+    Detail := Trim(LoadTextFile(ErrLog));
+    Log('[KBEA] bundled git extraction failed, code=' + IntToStr(R) + ', detail=' + Detail);
+    MsgBox('随安装包附带的 Git 命令行安装失败（退出码 ' + IntToStr(R) + '）。' + NL +
+           Detail + NL + NL +
+           '程序仍可正常使用；如需 Git 功能，可稍后自行安装 Git 或重新运行安装包。', mbError, MB_OK);
+  end;
+  #endif
+end;
+
 procedure ExtractPayload;
 var
   Zip, Dest, Ps, PsArgs, Script: string;
@@ -851,6 +1039,8 @@ begin
     InstallNetRuntime;
     Log('[KBEA] step 4: extract payload');
     ExtractPayload;
+    Log('[KBEA] step 5: bundled git CLI (if needed)');
+    InstallBundledGit;
   end;
   #if AppGuard == 1
   if CurStep = ssDone then

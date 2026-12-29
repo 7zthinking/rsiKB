@@ -19,7 +19,7 @@ public static class GitCli
     /// <summary>带可选 progress 回调：stdout / stderr 按行实时推送，最后返回完整输出。</summary>
     public static GitCommandResult Run(string workingDirectory, IProgress<string>? progress, params string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("git")
+        var startInfo = new ProcessStartInfo(GitLocator.ResolveExecutable())
         {
             WorkingDirectory = workingDirectory,
             RedirectStandardOutput = true,
@@ -67,7 +67,7 @@ public static class GitCli
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
-            throw new GitCommandException("未找到 git 命令行工具，请确认 git 已安装并加入 PATH。", new GitCommandResult(-1, string.Empty, ex.Message));
+            throw new GitCommandException("未找到 git 命令行工具，请确认已安装 Git，或使用 KBEA 官方安装包重新安装（安装包会按需附带 Git 命令行）。", new GitCommandResult(-1, string.Empty, ex.Message));
         }
     }
 

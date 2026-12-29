@@ -57,7 +57,7 @@ public static class GitCredentialService
     {
         try
         {
-            var psi = new ProcessStartInfo("git", arguments)
+            var psi = new ProcessStartInfo(KBEA.Core.Git.GitLocator.ResolveExecutable(), arguments)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,

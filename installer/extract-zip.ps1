@@ -1,14 +1,27 @@
 # ============================================================
 #  Extract a KBEA payload ZIP into the install directory.
 #  Called by KBEA.iss during ssInstall with two args: -Zip -Dest.
+#  Optional -LogPath receives the failure detail (Inno Exec hides
+#  console output, so the setup log reads it back on error).
+#  Each entry is extracted with a few retries: antivirus scanners can
+#  briefly lock a freshly written DLL/EXE and cause a sharing violation.
 #  ASCII-only output (no BOM -> PS 5.1 reads as ANSI).
 # ============================================================
 param(
     [Parameter(Mandatory=$true)][string]$Zip,
-    [Parameter(Mandatory=$true)][string]$Dest
+    [Parameter(Mandatory=$true)][string]$Dest,
+    [string]$LogPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Write-Failure([string]$Message) {
+    if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
+        try { Set-Content -LiteralPath $LogPath -Value $Message -Encoding UTF8 } catch { }
+    }
+    [Console]::Error.WriteLine("[KBEA] extract failed: $Message")
+}
+
 try {
     if (-not (Test-Path $Zip)) { throw "payload not found: $Zip" }
     # Normalize: strip trailing slashes so the prefix guard below is exact.
@@ -29,13 +42,27 @@ try {
             }
             $parent = [System.IO.Path]::GetDirectoryName($target)
             if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+
+            $lastError = $null
+            for ($attempt = 1; $attempt -le 4; $attempt++) {
+                try {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+                    $lastError = $null
+                    break
+                } catch {
+                    $lastError = $_
+                    Start-Sleep -Milliseconds (200 * $attempt)
+                }
+            }
+            if ($null -ne $lastError) {
+                throw ("entry '{0}': {1}" -f $entry.FullName, $lastError.Exception.Message)
+            }
         }
     } finally {
         $archive.Dispose()
     }
     exit 0
 } catch {
-    [Console]::Error.WriteLine("[KBEA] extract failed: $($_.Exception.Message)")
+    Write-Failure $_.Exception.Message
     exit 1
 }
