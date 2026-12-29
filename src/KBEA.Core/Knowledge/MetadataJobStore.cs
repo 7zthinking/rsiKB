@@ -11,6 +11,7 @@ namespace KBEA.Core.Knowledge;
 public sealed class MetadataJobStore
 {
     private readonly string _connectionString;
+    private string? _lastClaimedSpace;
 
     public MetadataJobStore(string? databasePath = null)
     {
@@ -76,10 +77,28 @@ public sealed class MetadataJobStore
         command.ExecuteNonQuery();
     }
 
-    /// <summary>投递一个新任务（排队中）。</summary>
+    /// <summary>
+    /// 投递一个新任务（排队中）。同一空间 + 同一层级已有排队任务时复用该任务，
+    /// 避免「新建空间自动入队」与「手动点知识 WIKI」叠加出多组重复任务。
+    /// </summary>
     public MetadataJob Enqueue(MetadataJob job)
     {
         Initialize();
+        using (var existingConnection = OpenConnection())
+        using (var existing = existingConnection.CreateCommand())
+        {
+            existing.CommandText = """
+                SELECT Id,SpacePath,SpaceName,Kind,State,Trigger,Processed,Total,Stage,Message,CreatedAt,StartedAt,FinishedAt,ScheduleId
+                FROM jobs
+                WHERE State=$queued AND Kind=$kind AND lower(SpacePath)=lower($spacePath)
+                ORDER BY CreatedAt LIMIT 1;
+                """;
+            existing.Parameters.AddWithValue("$queued", (int)MetadataJobState.Queued);
+            existing.Parameters.AddWithValue("$kind", (int)job.Kind);
+            existing.Parameters.AddWithValue("$spacePath", job.SpacePath ?? string.Empty);
+            using var reader = existing.ExecuteReader();
+            if (reader.Read()) return ReadJob(reader);
+        }
         job.State = MetadataJobState.Queued;
         job.CreatedAt = DateTimeOffset.Now;
         using var connection = OpenConnection();
@@ -100,7 +119,12 @@ public sealed class MetadataJobStore
         return job;
     }
 
-    /// <summary>领取最早的排队任务；无排队任务返回 null。</summary>
+    /// <summary>
+    /// 领取下一个排队任务；无排队任务返回 null。
+    /// 公平调度：优先挑「不是上一次领取的空间」里最早的任务，再回退到上一次空间，
+    /// 防止某个大空间的长任务连续独占队列、把新加的空间一直压在后面；
+    /// 同一空间仍严格串行（并发处理会互相抢占 catalog/describe 的写入）。
+    /// </summary>
     public MetadataJob? ClaimNext()
     {
         Initialize();
@@ -108,7 +132,6 @@ public sealed class MetadataJobStore
         using var transaction = connection.BeginTransaction();
         using var select = connection.CreateCommand();
         select.Transaction = transaction;
-        // 同一空间的任务必须串行：并发处理会互相抢占 catalog/describe 的写入
         select.CommandText = """
             SELECT Id,SpacePath,SpaceName,Kind,State,Trigger,Processed,Total,Stage,Message,CreatedAt,StartedAt,FinishedAt,ScheduleId
             FROM jobs j
@@ -116,10 +139,11 @@ public sealed class MetadataJobStore
               AND NOT EXISTS (
                   SELECT 1 FROM jobs r
                   WHERE r.State=$running AND r.SpacePath=j.SpacePath AND r.Id<>j.Id)
-            ORDER BY j.CreatedAt LIMIT 1;
+            ORDER BY CASE WHEN lower(j.SpacePath)=lower($lastSpace) THEN 1 ELSE 0 END, j.CreatedAt LIMIT 1;
             """;
         select.Parameters.AddWithValue("$queued", (int)MetadataJobState.Queued);
         select.Parameters.AddWithValue("$running", (int)MetadataJobState.Running);
+        select.Parameters.AddWithValue("$lastSpace", _lastClaimedSpace ?? string.Empty);
         MetadataJob? job = null;
         using (var reader = select.ExecuteReader())
         {
@@ -143,6 +167,7 @@ public sealed class MetadataJobStore
         update.Parameters.AddWithValue("$id", job.Id);
         update.ExecuteNonQuery();
         transaction.Commit();
+        _lastClaimedSpace = job.SpacePath;
         return job;
     }
 

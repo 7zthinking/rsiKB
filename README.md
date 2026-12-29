@@ -52,7 +52,7 @@ KBEA 不是"又一个网盘客户端"，而是一套**把知识库的存储、�
 ### 绿色版（推荐）
 
 1. 从 [GitHub Releases](https://github.com/7zthinking/rsiKB/releases) 下载对应版本的 Windows x64 ZIP。
-2. 解压后双击 `KBEA.exe`。程序已包含 .NET 8 运行库和 LibGit2Sharp 原生组件，无需另装运行时。
+2. 解压后双击 `KBEA.exe`。程序已包含 .NET 8 运行库，无需另装运行时；Git 功能调用本机 `git` 命令行（支持 SHA-1 / SHA-256 仓库，需安装 git 并加入 PATH）。
 3. 点击**挂接文件夹**选择真实资料目录 —— KBEA 会在旁边创建 `.7z/` 存放索引，不改动你的业务文件。
 
 ### 源码开发

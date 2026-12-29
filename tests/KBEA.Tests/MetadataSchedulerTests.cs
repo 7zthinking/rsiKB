@@ -75,4 +75,48 @@ public sealed class MetadataSchedulerTests
         var after = planStore.Load().GetOrAdd(MetadataLevel.Basic);
         Assert.Equal("基础层已跑完", after.LastResult);
     }
+
+    [Fact]
+    public void Enqueue_DeduplicatesSameSpaceAndKindWhileQueued()
+    {
+        using var directory = new TestDirectory();
+        var jobs = new MetadataJobStore(Path.Combine(directory.Path, "jobs.db"));
+        jobs.Initialize();
+        const string mount = @"C:\Spaces\FishAnywhere";
+
+        var first = jobs.Enqueue(new MetadataJob { SpacePath = mount, SpaceName = "FishAnywhere", Kind = MetadataJobKind.Basic, Trigger = "space-created" });
+        var second = jobs.Enqueue(new MetadataJob { SpacePath = mount, SpaceName = "FishAnywhere", Kind = MetadataJobKind.Basic, Trigger = "manual" });
+        Assert.Equal(first.Id, second.Id);
+        Assert.Single(jobs.List(mount));
+
+        // 不同层级仍正常入队
+        var otherKind = jobs.Enqueue(new MetadataJob { SpacePath = mount, SpaceName = "FishAnywhere", Kind = MetadataJobKind.Type, Trigger = "manual" });
+        Assert.NotEqual(first.Id, otherKind.Id);
+
+        // 完成后再次投递可以新建任务
+        jobs.Complete(first.Id, MetadataJobState.Succeeded, "done");
+        var afterDone = jobs.Enqueue(new MetadataJob { SpacePath = mount, SpaceName = "FishAnywhere", Kind = MetadataJobKind.Basic, Trigger = "manual" });
+        Assert.NotEqual(first.Id, afterDone.Id);
+    }
+
+    [Fact]
+    public void ClaimNext_RoundRobinsAcrossSpaces()
+    {
+        using var directory = new TestDirectory();
+        var jobs = new MetadataJobStore(Path.Combine(directory.Path, "jobs.db"));
+        jobs.Initialize();
+
+        var a1 = jobs.Enqueue(new MetadataJob { SpacePath = "A", SpaceName = "A", Kind = MetadataJobKind.Basic });
+        Thread.Sleep(3);
+        var a2 = jobs.Enqueue(new MetadataJob { SpacePath = "A", SpaceName = "A", Kind = MetadataJobKind.Type });
+        Thread.Sleep(3);
+        var b1 = jobs.Enqueue(new MetadataJob { SpacePath = "B", SpaceName = "B", Kind = MetadataJobKind.Basic });
+
+        Assert.Equal(a1.Id, jobs.ClaimNext()!.Id);
+        // a1 完成后，虽然 a2 比 b1 更早入队，也应先轮到 B 空间
+        jobs.Complete(a1.Id, MetadataJobState.Succeeded, "done");
+        Assert.Equal(b1.Id, jobs.ClaimNext()!.Id);
+        jobs.Complete(b1.Id, MetadataJobState.Succeeded, "done");
+        Assert.Equal(a2.Id, jobs.ClaimNext()!.Id);
+    }
 }

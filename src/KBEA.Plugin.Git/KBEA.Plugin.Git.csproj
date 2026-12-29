@@ -13,11 +13,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Git 实现核心：随插件分发（宿主 Core 已不含 LibGit2Sharp） -->
-    <PackageReference Include="LibGit2Sharp" Version="0.31.0" />
-  </ItemGroup>
-
-  <ItemGroup>
     <None Update="plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

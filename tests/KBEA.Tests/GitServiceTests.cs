@@ -61,4 +61,39 @@ public sealed class GitServiceTests
         Assert.Equal("version 2", File.ReadAllText(Path.Combine(first, "shared.txt")));
         Assert.Equal(2, service.GetHistory(first).Count);
     }
+
+    [Fact]
+    public void Sha256Repository_AllGitOperationsWork()
+    {
+        using var directory = new TestDirectory();
+        var mount = directory.SubDirectory("mount");
+        GitCli.RunOrThrow(directory.Path, "初始化 SHA-256 仓库", null,
+            "init", "--object-format=sha256", "-b", "main", mount);
+        Assert.Equal("sha256", GitCli.RunOrThrow(mount, "查询对象格式", null,
+            "rev-parse", "--show-object-format").StandardOutput.Trim());
+
+        var service = new GitService();
+        Assert.Equal(Path.TrimEndingDirectorySeparator(mount),
+            Path.TrimEndingDirectorySeparator(service.DiscoverRepositoryRoot(mount)!));
+
+        File.WriteAllText(Path.Combine(mount, "README.md"), "hello sha256");
+        var snapshot = service.GetSnapshot(mount);
+        Assert.True(snapshot.Status.IsRepository);
+        Assert.Equal("main", snapshot.Status.Branch);
+        Assert.Equal("新增", snapshot.FileStates["README.md"]);
+
+        var message = service.SaveAndPush(mount, "initial", "Tester", "tester@example.com");
+        Assert.Contains("本地仓库", message);
+        Assert.Equal(0, service.GetStatus(mount).ChangeCount);
+        Assert.Equal("initial", Assert.Single(service.GetHistory(mount)).Message);
+        var head = service.GetHeadFileText(mount, "README.md");
+        Assert.True(head.Found);
+        Assert.Equal("hello sha256", head.Text);
+
+        File.WriteAllText(Path.Combine(mount, "temp.log"), "ignored");
+        service.AddIgnore(mount, "temp.log");
+        Assert.True(service.IsIgnored(mount, "temp.log"));
+        Assert.Equal("忽略", service.GetIgnoredStates(mount, ["temp.log", "README.md"])["temp.log"]);
+        Assert.DoesNotContain(service.GetDetailedStatus(mount), x => x.RelativePath == "temp.log");
+    }
 }

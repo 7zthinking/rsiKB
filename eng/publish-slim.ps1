@@ -85,10 +85,10 @@ if ($Pruned.Count -gt 0) {
 # ---- Plugins: same set/layout as publish.ps1 (host contract dll excluded) ----
 Write-Host "`n[4/6] Copying plugins..." -ForegroundColor Cyan
 $Plugins = @(
-    @{ Name = 'kbea-plugin-git';    Proj = 'KBEA.Plugin.Git';    Native = $true  },
-    @{ Name = 'kbea-plugin-wiki';   Proj = 'KBEA.Plugin.Wiki';   Native = $false },
-    @{ Name = 'kbea-plugin-sample'; Proj = 'KBEA.Plugin.Sample'; Native = $false },
-    @{ Name = 'kbea-plugin-tag';    Proj = 'KBEA.Plugin.Tag';    Native = $false }
+    @{ Name = 'kbea-plugin-git';    Proj = 'KBEA.Plugin.Git'    },
+    @{ Name = 'kbea-plugin-wiki';   Proj = 'KBEA.Plugin.Wiki'   },
+    @{ Name = 'kbea-plugin-sample'; Proj = 'KBEA.Plugin.Sample' },
+    @{ Name = 'kbea-plugin-tag';    Proj = 'KBEA.Plugin.Tag'    }
 )
 foreach ($pl in $Plugins) {
     $proj = Join-Path $Root ("src/" + $pl.Proj + "/" + $pl.Proj + ".csproj")
@@ -99,14 +99,6 @@ foreach ($pl in $Plugins) {
     New-Item -ItemType Directory -Force -Path $dst | Out-Null
     Copy-Item (Join-Path $out "plugin.json") (Join-Path $dst "plugin.json") -Force
     Copy-Item (Join-Path $out ($pl.Proj + ".dll")) (Join-Path $dst ($pl.Proj + ".dll")) -Force
-    if ($pl.Native) {
-        Copy-Item (Join-Path $out "LibGit2Sharp.dll") (Join-Path $dst "LibGit2Sharp.dll") -Force
-        $nativeSrc = Join-Path $out "runtimes/win-x64/native"
-        $nativeDst = Join-Path $dst "runtimes/win-x64/native"
-        New-Item -ItemType Directory -Force -Path $nativeDst | Out-Null
-        Copy-Item (Join-Path $nativeSrc "*.dll") $nativeDst -Force
-        Copy-Item (Join-Path $nativeSrc "*.dll") $dst -Force
-    }
     Write-Host "  => plugins/$($pl.Name)" -ForegroundColor Green
 }
 

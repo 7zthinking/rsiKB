@@ -50,8 +50,8 @@ my-plugin/
 > `KBEA.Core` 自身带 `DiffPlex`、`Microsoft.Data.Sqlite`、`Makaretu.Dns.Multicast` 依赖，引用后会随插件输出。宿主加载插件时 `KBEA.Core` 由宿主提供、不重复加载，因此这些依赖不会造成版本冲突。
 
 > **依赖分发规则**：插件目录里只放「插件自己直接使用」的依赖 + 入口 DLL，**不要**放 `KBEA.Core.dll` 副本。
-> 插件 ALC 会优先从插件目录解析依赖，所以直接使用的第三方库必须随插件目录分发（例：`kbea-plugin-git` 带 `LibGit2Sharp.dll`）。
-> 原生库按「插件目录 + `runtimes/win-x64/native/`」两处都放一份兜底。
+> 插件 ALC 会优先从插件目录解析依赖，所以直接使用的第三方库必须随插件目录分发（例：插件若直接引用 `DiffPlex` 就需自带其 DLL）；宿主已提供的 `KBEA.Core.dll` 不要重复放。当前四个内置插件均无第三方私有依赖（`kbea-plugin-git` 全链路走系统 git CLI）。
+> 若插件带原生库，按「插件目录 + `runtimes/win-x64/native/`」两处都放一份兜底。
 
 **plugin.json**
 

@@ -149,9 +149,10 @@ Write-Host "  => $PortDir/KBEA.Worker.exe" -ForegroundColor Green
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "  => $LightDir/KBEA.Worker.exe" -ForegroundColor Green
 
-# ---- Git plugin: P2 Git 插件拷到两个 artifacts 的 plugins/kbea-plugin-git ----
-# 宿主契约（KBEA.Core.dll）不能拷（与发布脚本顶部 Sample 插件同一原则）；
-# 但 LibGit2Sharp 托管 + git2 本机库是插件私有依赖，必须随插件目录分发。
+# ---- Git plugin: copy P2 Git plugin to both artifacts' plugins/kbea-plugin-git ----
+# Host contract (KBEA.Core.dll) must NOT be copied (same rule as Sample plugin).
+# GitService now uses system git CLI exclusively (no LibGit2Sharp / native git2
+# dependency, supports SHA-256 object format); drop stale files from earlier builds.
 Write-Host "`n[4/7] Copying git plugin..." -ForegroundColor Cyan
 & $Dotnet build (Join-Path $Root "src/KBEA.Plugin.Git/KBEA.Plugin.Git.csproj") --configuration Release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -161,12 +162,13 @@ foreach ($Dir in @($PortDir, $LightDir)) {
     New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
     Copy-Item (Join-Path $GitOut "plugin.json") $PluginDir -Force
     Copy-Item (Join-Path $GitOut "KBEA.Plugin.Git.dll") $PluginDir -Force
-    Copy-Item (Join-Path $GitOut "LibGit2Sharp.dll") $PluginDir -Force
-    # Native libs: keep runtimes/win-x64/native (LibGit2Sharp resolver path) + flat copy as fallback
-    $NativeDir = Join-Path $PluginDir "runtimes/win-x64/native"
-    New-Item -ItemType Directory -Force -Path $NativeDir | Out-Null
-    Copy-Item (Join-Path $GitOut "runtimes/win-x64/native/*.dll") $NativeDir -Force
-    Copy-Item (Join-Path $GitOut "runtimes/win-x64/native/*.dll") $PluginDir -Force
+    # Clean up legacy LibGit2Sharp artifacts from incremental builds
+    foreach ($Legacy in @("LibGit2Sharp.dll", "git2-3f4182d.dll")) {
+        $LegacyPath = Join-Path $PluginDir $Legacy
+        if (Test-Path $LegacyPath) { Remove-Item $LegacyPath -Force }
+    }
+    $LegacyNative = Join-Path $PluginDir "runtimes"
+    if (Test-Path $LegacyNative) { Remove-Item $LegacyNative -Recurse -Force }
 }
 Write-Host "  => plugins/kbea-plugin-git" -ForegroundColor Green
 
