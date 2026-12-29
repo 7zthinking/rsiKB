@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 #  KBEA slim publish - FRAMEWORK-DEPENDENT build for the installer.
 #  Produces artifacts/KBEA-Slim: small payload that needs .NET 8
 #  Desktop Runtime + ASP.NET Core 8 Runtime preinstalled on target.
