@@ -107,7 +107,8 @@ public static class ToolbarIconLibrary
     {
         var brush = new SolidColorBrush(foreground);
         brush.Freeze();
-        var pen = new Pen(brush, 1.1)
+        // 细线（0.9px）对齐标题栏「— / ×」文字字形的笔画粗细
+        var pen = new Pen(brush, 0.9)
         {
             StartLineCap = PenLineCap.Round,
             EndLineCap = PenLineCap.Round,
@@ -116,19 +117,23 @@ public static class ToolbarIconLibrary
         pen.Freeze();
 
         var group = new DrawingGroup();
+        // 关键：DrawingImage 会按几何紧边界拉伸填满 Image（此前导致图标被放大到 16px、笔画变粗）。
+        // 铺一层 16×16 透明底保证自然坐标系与 Image 尺寸 1:1，字形控制在约 8px。
+        group.Children.Add(new GeometryDrawing(
+            Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 16, 16))));
         if (!restored)
         {
-            // 最大化：居中单一窗口方框
+            // 最大化：居中单一窗口方框（约 8px）
             group.Children.Add(new GeometryDrawing(
-                null, pen, new RectangleGeometry(new Rect(3.5, 3.5, 9, 9), 1.2, 1.2)));
+                null, pen, new RectangleGeometry(new Rect(4.5, 4.5, 7, 7), 1.2, 1.2)));
         }
         else
         {
-            // 还原：前窗（左下）+ 后窗（右上错位，只画未被前窗遮挡的外框）
+            // 还原：前窗（左下）+ 后窗（右上错位，只画未被前窗遮挡的外框），整体约 9px
             group.Children.Add(new GeometryDrawing(
-                null, pen, new RectangleGeometry(new Rect(2.5, 5.5, 8, 8), 1.2, 1.2)));
+                null, pen, new RectangleGeometry(new Rect(4, 6, 6, 6), 1.2, 1.2)));
             group.Children.Add(new GeometryDrawing(
-                null, pen, Geometry.Parse("M 5.5,5 V2.5 H13.5 V10.5 H10.5")));
+                null, pen, Geometry.Parse("M 6.2,6 V3.8 H12.2 V9.8 H10")));
         }
 
         var image = new DrawingImage(group);
