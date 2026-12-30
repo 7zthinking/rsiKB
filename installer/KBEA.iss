@@ -51,6 +51,7 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 VersionInfoDescription={#MyAppName} installer
+VersionInfoVersion={#MyAppVersion}
 ; lowest = no UAC prompt, so the unsigned setup never shows "unknown publisher" elevation
 PrivilegesRequired=lowest
 ; Program lives in a dedicated dir, SEPARATE from user data (%APPDATA%\KBEA).
@@ -189,6 +190,7 @@ var
   OldInstallDir: string;
   HasOldInstall: Boolean;
   WasAppRunning: Boolean;
+  ExtractFailure: string;
 
 function IsSlimSelected: Boolean;
 begin
@@ -598,15 +600,16 @@ begin
   EnvPage := CreateCustomPage(wpSelectDir, '环境检测', '安装程序正在检测目标环境：');
   EnvMemo := TMemo.Create(WizardForm);
   EnvMemo.Parent := EnvPage.Surface;
-  EnvMemo.Left := 10; EnvMemo.Top := 10;
-  EnvMemo.Width := EnvPage.SurfaceWidth - 20; EnvMemo.Height := 150;
+  EnvMemo.Left := 10; EnvMemo.Top := 8;
+  EnvMemo.Width := EnvPage.SurfaceWidth - 20; EnvMemo.Height := 176;
   EnvMemo.ReadOnly := True;
   EnvMemo.ScrollBars := ssVertical;
   EnvMemo.WordWrap := True;
   NetStatusLabel := TLabel.Create(WizardForm);
   NetStatusLabel.Parent := EnvPage.Surface;
-  NetStatusLabel.Left := 10; NetStatusLabel.Top := 170;
-  NetStatusLabel.Width := EnvPage.SurfaceWidth - 20; NetStatusLabel.Height := 48;
+  NetStatusLabel.Left := 10; NetStatusLabel.Top := 190;
+  NetStatusLabel.Width := EnvPage.SurfaceWidth - 20; NetStatusLabel.Height := 72;
+  NetStatusLabel.AutoSize := False;
   NetStatusLabel.WordWrap := True;
   NetStatusLabel.Font.Style := [fsBold];
 end;
@@ -616,13 +619,14 @@ begin
   NetPage := CreateCustomPage(EnvPage.ID, '安装 .NET 8 运行时', '安装包已内置官方运行时安装器');
   NetInfoLabel := TLabel.Create(WizardForm);
   NetInfoLabel.Parent := NetPage.Surface;
-  NetInfoLabel.Left := 16; NetInfoLabel.Top := 16;
-  NetInfoLabel.Width := NetPage.SurfaceWidth - 32; NetInfoLabel.Height := 150;
+  NetInfoLabel.Left := 16; NetInfoLabel.Top := 12;
+  NetInfoLabel.Width := NetPage.SurfaceWidth - 32; NetInfoLabel.Height := 196;
+  NetInfoLabel.AutoSize := False;
   NetInfoLabel.WordWrap := True;
   NetInstallCheck := TCheckBox.Create(WizardForm);
   NetInstallCheck.Parent := NetPage.Surface;
-  NetInstallCheck.Left := 16; NetInstallCheck.Top := 180;
-  NetInstallCheck.Width := NetPage.SurfaceWidth - 32; NetInstallCheck.Height := 60;
+  NetInstallCheck.Left := 16; NetInstallCheck.Top := 216;
+  NetInstallCheck.Width := NetPage.SurfaceWidth - 32; NetInstallCheck.Height := 54;
   NetInstallCheck.Checked := True;
 end;
 
@@ -631,18 +635,18 @@ var
   S: string;
 begin
   if not Assigned(NetInfoLabel) then Exit;
-  S := '环境检测发现以下 .NET 8 运行时缺失，轻量版需要它们才能启动：' + NL + NL;
-  if not HasNetCore  then S := S + '  [缺失] .NET 8 基础运行时 (NETCore)' + NL;
-  if not HasDesktop then S := S + '  [缺失] .NET 8 桌面运行时 (WPF/WinForms)' + NL;
-  if not HasAspNet  then S := S + '  [缺失] .NET 8 ASP.NET Core 运行时' + NL;
+  S := '检测到以下 .NET 8 运行时缺失，轻量版需要它们才能启动：' + NL + NL;
+  if not HasNetCore  then S := S + '  · .NET 8 基础运行时 (NETCore)' + NL;
+  if not HasDesktop then S := S + '  · .NET 8 桌面运行时 (WPF/WinForms)' + NL;
+  if not HasAspNet  then S := S + '  · .NET 8 ASP.NET Core 运行时' + NL;
   S := S + NL +
-    '安装包已内置微软官方离线安装器（约 66 MB，已签名）。' + NL +
-    '安装时将弹出一次 Windows 用户账户控制（UAC）窗口，发布者为 Microsoft Corporation。' + NL +
-    '全部为静默安装，只需在 UAC 窗口点"是"。' + NL + NL +
-    '若取消 UAC 或安装失败，程序会自动改用绿色版（自带运行时）继续安装，不会中断。';
+    '安装包已内置微软官方离线安装器（约 66 MB，已签名）：' + NL +
+    '  · 安装时会弹出一次 Windows 用户账户控制（UAC），请点击「是」；' + NL +
+    '  · 运行时将静默安装，无需其他操作；' + NL +
+    '  · 若取消 UAC 或安装失败，会自动改用绿色版（自带运行时）继续安装。';
   NetInfoLabel.Caption := S;
   NetInstallCheck.Caption := '确认安装以上缺失的 .NET 8 运行时（推荐）' + NL +
-    '取消勾选则直接使用绿色版。';
+    '取消勾选则直接使用绿色版（无需管理员权限）。';
 end;
 
 procedure CreateGitPage(AfterPage: TWizardPage);
@@ -807,15 +811,22 @@ begin
   if Pos('KBEA-Setup-', Leaf) = 1 then begin Result := True; Exit; end;
 end;
 
+function IsUserDataDirPath(const Dir: string): Boolean;
+begin
+  Result := CompareText(RemoveBackslash(ExpandConstant('{userappdata}\KBEA')),
+                        RemoveBackslash(Dir)) = 0;
+end;
+
 procedure CleanOldProgramFiles;
 var
-  Manifest, Rel, Target, Base: string;
+  Manifest, Rel, Target, Base, GitDir: string;
   List: TStringList;
   I, Removed: Integer;
+  IsDataDir, HadProgramMarker: Boolean;
 begin
   { Inline Pascal cleanup - no PowerShell child process (avoids AV/sandbox
-    blocking installer->powershell->delete chains). Remove only manifest-listed
-    files, never user-data names. }
+    blocking installer->powershell->delete chains). Removes program leftovers
+    from a relocated old install while preserving legacy user-data names. }
   if (OldInstallDir = '') then Exit;
   if not DirExists(OldInstallDir) then Exit;
   if CompareText(RemoveBackslash(ExpandConstant('{app}')),
@@ -823,6 +834,9 @@ begin
   ExtractTemporaryFile('program-manifest.txt');
   Manifest := ExpandConstant('{tmp}\program-manifest.txt');
   Base := RemoveBackslash(OldInstallDir);
+  { Snapshot the marker BEFORE manifest deletion (the manifest lists KBEA.exe). }
+  HadProgramMarker := FileExists(Base + '\KBEA.exe') or FileExists(Base + '\KBEA.dll') or
+                      FileExists(Base + '\KBEA.Worker.exe') or FileExists(Base + '\KBEA.Core.dll');
   List := TStringList.Create;
   try
     List.LoadFromFile(Manifest);
@@ -842,9 +856,44 @@ begin
         end;
       end;
     end;
-    Log('[KBEA] old-dir cleanup: removed=' + IntToStr(Removed) + ' files');
+    Log('[KBEA] old-dir cleanup: removed=' + IntToStr(Removed) + ' manifest files');
   finally
     List.Free;
+  end;
+
+  { Bundled MinGit is unpacked to the app git subdirectory and is NOT in payload
+    manifest; without this a relocated upgrade leaves 122 MB of old Git behind. }
+  GitDir := Base + '\git';
+  if DirExists(GitDir) then
+  begin
+    if DelTree(GitDir, True, True, True) then
+      Log('[KBEA] old-dir cleanup: removed bundled git tree')
+    else
+      Log('[KBEA] old-dir cleanup: git tree removal incomplete: ' + GitDir);
+  end;
+
+  IsDataDir := IsUserDataDirPath(Base);
+  if IsDataDir then
+  begin
+    { Legacy layout installed app files into %APPDATA%\KBEA alongside user data.
+      Never remove the whole tree; only clear app-only resource dirs. }
+    if DirExists(Base + '\branding') then DelTree(Base + '\branding', True, True, True);
+    if DirExists(Base + '\certs') then DelTree(Base + '\certs', True, True, True);
+    if DirExists(Base + '\Assets') then DelTree(Base + '\Assets', True, True, True);
+    Log('[KBEA] old-dir cleanup: user-data dir kept: ' + Base);
+    Exit;
+  end;
+
+  { Dedicated program dir: remove the whole leftover tree (stale DLLs, old
+    plugins, empty folders, anything not in the current manifest). Guard root
+    paths and require a KBEA program marker so an unrelated directory is never
+    wiped. }
+  if (Length(Base) > 3) and HadProgramMarker then
+  begin
+    if DelTree(Base, True, True, True) then
+      Log('[KBEA] old-dir cleanup: removed whole old install dir: ' + Base)
+    else
+      Log('[KBEA] old-dir cleanup: old install dir incomplete (locked?): ' + Base);
   end;
 end;
 
@@ -941,10 +990,145 @@ begin
       Result := Result + Lines[I] + NL;
 end;
 
+function WillInstallBundledGit: Boolean;
+begin
+  Result := False;
+  #if GitBootstrap == 1
+  if HasSystemGit and (not ForceBundledGit) then Exit;
+  if (not ForceBundledGit) and (not BundledGitRequested) then Exit;
+  Result := True;
+  #endif
+end;
+
+function ParsePercentText(const S: string): Integer;
+var
+  I, V: Integer;
+begin
+  V := 0;
+  for I := 1 to Length(S) do
+  begin
+    if (S[I] >= '0') and (S[I] <= '9') then
+      V := V * 10 + (Ord(S[I]) - Ord('0'))
+    else
+      Break;
+  end;
+  if V < 0 then V := 0;
+  if V > 100 then V := 100;
+  Result := V;
+end;
+
+function ReadExtractProgress(const ProgressPath: string; out Percent: Integer;
+  out Status, Detail: string): Boolean;
+var
+  Lines: TArrayOfString;
+  I: Integer;
+  Line: string;
+begin
+  Result := False;
+  Percent := 0;
+  Status := '';
+  Detail := '';
+  if not LoadStringsFromFile(ProgressPath, Lines) then Exit;
+  for I := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Trim(Lines[I]);
+    if Pos('STATUS=', Line) = 1 then
+      Status := Copy(Line, 8, Length(Line))
+    else if Pos('PERCENT=', Line) = 1 then
+      Percent := ParsePercentText(Copy(Line, 9, Length(Line)))
+    else if Pos('MESSAGE=', Line) = 1 then
+      Detail := Copy(Line, 9, Length(Line));
+  end;
+  Result := Status <> '';
+end;
+
+procedure SetInstallProgress(const Caption: string; Position: Integer);
+begin
+  if WizardSilent then Exit;
+  if Position < 0 then Position := 0;
+  if Position > 100 then Position := 100;
+  if Assigned(WizardForm.ProgressGauge) then
+  begin
+    if WizardForm.ProgressGauge.Max <> 100 then
+      WizardForm.ProgressGauge.Max := 100;
+    WizardForm.ProgressGauge.Position := Position;
+  end;
+  if Assigned(WizardForm.StatusLabel) then
+    WizardForm.StatusLabel.Caption := Caption;
+  WizardForm.Refresh;
+end;
+
+{ Async PowerShell extraction with live progress polling.
+  A synchronous Exec keeps the wizard frozen at 0% until the whole ZIP is done;
+  instead launch PowerShell with ewNoWait and poll the progress file written by
+  extract-zip.ps1, mapping its 0..100% into [StartPct..EndPct]. }
+function RunExtractAsync(const Title, Zip, Dest, ErrLog, ProgressPath, Script: string;
+  StartPct, EndPct: Integer): Boolean;
+var
+  Ps, PsArgs, Status, Detail: string;
+  R, Percent, Mapped, Waited: Integer;
+  SawProgress: Boolean;
+begin
+  Result := False;
+  ExtractFailure := '';
+  if FileExists(ErrLog) then DeleteFile(ErrLog);
+  if FileExists(ProgressPath) then DeleteFile(ProgressPath);
+  Ps := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  if not FileExists(Ps) then Ps := 'powershell.exe';
+  PsArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" -Zip "' + Zip +
+            '" -Dest "' + Dest + '" -LogPath "' + ErrLog + '" -ProgressPath "' + ProgressPath + '"';
+  Log('[KBEA] extracting ' + Title + ' (async): ' + Dest);
+  SetInstallProgress('正在' + Title + ' 0%', StartPct);
+  if not Exec(Ps, PsArgs, '', SW_HIDE, ewNoWait, R) then
+  begin
+    ExtractFailure := '无法启动 PowerShell 解压程序';
+    Log('[KBEA] ' + Title + ' launch failed');
+    Exit;
+  end;
+  Waited := 0;
+  SawProgress := False;
+  while True do
+  begin
+    Sleep(120);
+    Waited := Waited + 120;
+    if ReadExtractProgress(ProgressPath, Percent, Status, Detail) then
+    begin
+      SawProgress := True;
+      if CompareText(Status, 'DONE') = 0 then
+      begin
+        SetInstallProgress('正在' + Title + ' 100%', EndPct);
+        Log('[KBEA] ' + Title + ' extracted OK');
+        Result := True;
+        Exit;
+      end;
+      if CompareText(Status, 'ERROR') = 0 then
+      begin
+        if Trim(Detail) = '' then Detail := Trim(LoadTextFile(ErrLog));
+        ExtractFailure := Detail;
+        Log('[KBEA] ' + Title + ' extraction failed: ' + Detail);
+        Exit;
+      end;
+      Mapped := StartPct + ((EndPct - StartPct) * Percent) div 100;
+      SetInstallProgress('正在' + Title + ' ' + IntToStr(Percent) + '%', Mapped);
+    end;
+    if (not SawProgress) and (Waited > 60000) then
+    begin
+      ExtractFailure := '解压脚本 60 秒内未启动';
+      Log('[KBEA] ' + Title + ' no progress file after 60s');
+      Exit;
+    end;
+    if Waited > 15 * 60 * 1000 then
+    begin
+      ExtractFailure := '解压超时（超过 15 分钟）';
+      Log('[KBEA] ' + Title + ' timed out');
+      Exit;
+    end;
+  end;
+end;
+
 procedure InstallBundledGit;
 var
-  Zip, Dest, Ps, PsArgs, Script, GitExe, ErrLog, Detail: string;
-  R: Integer;
+  Zip, Dest, Script, GitExe, ErrLog, ProgressPath: string;
 begin
   #if GitBootstrap == 1
   { Bundled MinGit is only needed when the machine has no system Git. }
@@ -964,39 +1148,31 @@ begin
   Dest := ExpandConstant('{app}\git');
   Script := ExpandConstant('{tmp}\extract-zip.ps1');
   ErrLog := ExpandConstant('{tmp}\KBEA-Git-Extract.log');
-  if FileExists(ErrLog) then DeleteFile(ErrLog);
-  Ps := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  if not FileExists(Ps) then Ps := 'powershell.exe';
-  PsArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" -Zip "' + Zip + '" -Dest "' + Dest + '"' +
-            ' -LogPath "' + ErrLog + '"';
-  Log('[KBEA] extracting bundled MinGit to ' + Dest);
-  if Exec(Ps, PsArgs, '', SW_HIDE, ewWaitUntilTerminated, R) and (R = 0) then
+  ProgressPath := ExpandConstant('{tmp}\KBEA-Git-Extract.progress');
+  if not RunExtractAsync('安装 Git 命令行', Zip, Dest, ErrLog, ProgressPath, Script, 65, 100) then
   begin
-    GitExe := Dest + '\cmd\git.exe';
-    if FileExists(GitExe) then
-      Log('[KBEA] bundled git installed: ' + GitExe)
-    else
-    begin
-      Log('[KBEA] bundled git extracted but git.exe missing');
-      MsgBox('随安装包附带的 Git 命令行解压后未找到 git.exe，Git 相关功能可能不可用。' + NL +
-             '可稍后自行安装 Git 后重启程序。', mbError, MB_OK);
-    end;
-  end
+    Log('[KBEA] bundled git extraction failed: ' + ExtractFailure);
+    MsgBox('随安装包附带的 Git 命令行安装失败。' + NL +
+           ExtractFailure + NL + NL +
+           '程序仍可正常使用；如需 Git 功能，可稍后自行安装 Git 或重新运行安装包。', mbError, MB_OK);
+    Exit;
+  end;
+  GitExe := Dest + '\cmd\git.exe';
+  if FileExists(GitExe) then
+    Log('[KBEA] bundled git installed: ' + GitExe)
   else
   begin
-    Detail := Trim(LoadTextFile(ErrLog));
-    Log('[KBEA] bundled git extraction failed, code=' + IntToStr(R) + ', detail=' + Detail);
-    MsgBox('随安装包附带的 Git 命令行安装失败（退出码 ' + IntToStr(R) + '）。' + NL +
-           Detail + NL + NL +
-           '程序仍可正常使用；如需 Git 功能，可稍后自行安装 Git 或重新运行安装包。', mbError, MB_OK);
+    Log('[KBEA] bundled git extracted but git.exe missing');
+    MsgBox('随安装包附带的 Git 命令行解压后未找到 git.exe，Git 相关功能可能不可用。' + NL +
+           '可稍后自行安装 Git 后重启程序。', mbError, MB_OK);
   end;
   #endif
 end;
 
 procedure ExtractPayload;
 var
-  Zip, Dest, Ps, PsArgs, Script: string;
-  R: Integer;
+  Zip, Dest, Script, ErrLog, ProgressPath: string;
+  ProgEnd: Integer;
 begin
   ExtractTemporaryFile('extract-zip.ps1');
   Script := ExpandConstant('{tmp}\extract-zip.ps1');
@@ -1013,16 +1189,12 @@ begin
   { No trailing backslash: a quoted path ending in backslash breaks argv parsing.
     extract-zip.ps1 normalizes the path itself. }
   Dest := ExpandConstant('{app}');
-  Ps := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  if not FileExists(Ps) then Ps := 'powershell.exe';
-  PsArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + Script + '" -Zip "' + Zip + '" -Dest "' + Dest + '"';
-  if Exec(Ps, PsArgs, '', SW_HIDE, ewWaitUntilTerminated, R) then
-  begin
-    if R <> 0 then
-      RaiseException('解压程序文件失败（退出码 ' + IntToStr(R) + '）。安装已中止。');
-  end
-  else
-    RaiseException('无法启动 PowerShell 解压程序文件。安装已中止。');
+  { Program payload maps 0-65% when bundled Git follows, else 0-100%. }
+  if WillInstallBundledGit then ProgEnd := 65 else ProgEnd := 100;
+  ErrLog := ExpandConstant('{tmp}\KBEA-Extract-Program.log');
+  ProgressPath := ExpandConstant('{tmp}\KBEA-Extract-Program.progress');
+  if not RunExtractAsync('安装程序文件', Zip, Dest, ErrLog, ProgressPath, Script, 0, ProgEnd) then
+    RaiseException('解压程序文件失败：' + ExtractFailure + '。安装已中止。');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
