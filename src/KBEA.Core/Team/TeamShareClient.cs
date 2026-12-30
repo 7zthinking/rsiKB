@@ -55,6 +55,9 @@ public sealed class TeamShareClient : IDisposable
 
         _sharesDebounce = new System.Timers.Timer(500) { AutoReset = false };
         _sharesDebounce.Elapsed += (_, _) => SharesChanged?.Invoke();
+        // 全新安装时 %APPDATA%\KBEA\teams 还不存在，FileSystemWatcher 对不存在目录会抛异常
+        // （此前导致首次启动在构造阶段崩溃、窗口不出现）。这里先确保目录存在。
+        Directory.CreateDirectory(_store.RootPath);
         _watcher = new FileSystemWatcher(_store.RootPath)
         {
             IncludeSubdirectories = true,

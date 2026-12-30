@@ -6,7 +6,7 @@
 #
 #  Usage:
 #    powershell -NoProfile -ExecutionPolicy Bypass -File eng/publish-slim.ps1
-#    powershell -NoProfile -ExecutionPolicy Bypass -File eng/publish-slim.ps1 -Version 0.8.4
+#    powershell -NoProfile -ExecutionPolicy Bypass -File eng/publish-slim.ps1 -Version 0.8.5
 #
 #  Notes (all comments/output ASCII on purpose: this file has no BOM,
 #  PS 5.1 parses it as ANSI and silently drops non-ASCII lines):

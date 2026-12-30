@@ -30,7 +30,7 @@
 
 #define MyAppName "知识库自进化助手"
 #define MyAppNameEn "KBEA"
-#define MyAppVersion "0.8.4"
+#define MyAppVersion "0.8.5"
 #define MyAppPublisher "7zThinking"
 #define MyAppURL "https://github.com/7zThinking/rsiKB"
 #define MyAppExeName "KBEA.exe"

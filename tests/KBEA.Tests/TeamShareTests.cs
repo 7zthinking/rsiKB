@@ -220,6 +220,19 @@ public class TeamShareTests : IDisposable
     }
 
     [Fact]
+    public void TeamShareClient_ConstructorCreatesMissingTeamsRoot_FirstLaunchDoesNotCrash()
+    {
+        // 模拟全新安装：teams 目录尚不存在（此前 FileSystemWatcher 会抛异常导致首启崩溃）
+        var missingRoot = Path.Combine(_root, "brand-new-user", "KBEA", "teams");
+        Assert.False(Directory.Exists(missingRoot));
+        var identity = CreateIdentity(Path.Combine(_root, "brand-new-user"));
+
+        using var client = new TeamShareClient(_ => { }, missingRoot, identity);
+
+        Assert.True(Directory.Exists(missingRoot));
+    }
+
+    [Fact]
     public void MetadataExporter_ExportsNdjsonWithHashes()
     {
         var spaceDir = Path.Combine(_root, "space");

@@ -33,25 +33,53 @@ public partial class App : Application
             DiagLog.Exception("Task", args.Exception);
             args.SetObserved();
         };
-        var services = new ServiceCollection();
-        var configIndex = Array.IndexOf(e.Args, "--config");
-        var configPath = configIndex >= 0 && configIndex + 1 < e.Args.Length ? e.Args[configIndex + 1] : null;
-        services.AddSingleton(new WorkspaceStore(configPath));
-        services.AddSingleton<FileBrowserService>();
-        // GitService 已随 P2 迁入 kbea-plugin-git：宿主经 GitOperationsProvider.Instance 解析 IGitOperations
-        // rsync 归档已随本次迁入 kbea-plugin-rsync：宿主经 ArchiveOperationsProvider.Instance 解析 IArchiveOperations
-        services.AddSingleton<PluginCatalog>();
-        services.AddSingleton<WorkerClient>();
-        services.AddSingleton<IWorkerClient>(sp => sp.GetRequiredService<WorkerClient>());
-        services.AddSingleton<IDialogService, DialogService>();
-        services.AddSingleton<MainViewModel>();
-        services.AddSingleton<MainWindow>();
-        _services = services.BuildServiceProvider();
-        var viewModel = _services.GetRequiredService<MainViewModel>();
-        ThemeService.Apply(viewModel.Configuration.Theme);
-        var window = _services.GetRequiredService<MainWindow>();
-        MainWindow = window;
-        window.Show();
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception ex) DiagLog.Exception("AppDomain", ex);
+        };
+        DiagLog.Write("App 启动");
+
+        ServiceProvider? provider = null;
+        MainViewModel viewModel;
+        MainWindow window;
+        try
+        {
+            var services = new ServiceCollection();
+            var configIndex = Array.IndexOf(e.Args, "--config");
+            var configPath = configIndex >= 0 && configIndex + 1 < e.Args.Length ? e.Args[configIndex + 1] : null;
+            services.AddSingleton(new WorkspaceStore(configPath));
+            services.AddSingleton<FileBrowserService>();
+            // GitService 已随 P2 迁入 kbea-plugin-git：宿主经 GitOperationsProvider.Instance 解析 IGitOperations
+            // rsync 归档已随本次迁入 kbea-plugin-rsync：宿主经 ArchiveOperationsProvider.Instance 解析 IArchiveOperations
+            services.AddSingleton<PluginCatalog>();
+            services.AddSingleton<WorkerClient>();
+            services.AddSingleton<IWorkerClient>(sp => sp.GetRequiredService<WorkerClient>());
+            services.AddSingleton<IDialogService, DialogService>();
+            services.AddSingleton<MainViewModel>();
+            services.AddSingleton<MainWindow>();
+            provider = services.BuildServiceProvider();
+            viewModel = provider.GetRequiredService<MainViewModel>();
+            ThemeService.Apply(viewModel.Configuration.Theme);
+            window = provider.GetRequiredService<MainWindow>();
+            MainWindow = window;
+            _services = provider;
+            window.Show();
+        }
+        catch (Exception ex)
+        {
+            // 启动期异常此前只写日志就静默退出，用户表现为「双击没反应」；这里明确弹窗并给出日志路径。
+            DiagLog.Exception("Startup", ex);
+            try { provider?.Dispose(); } catch { }
+            _services = null;
+            var logPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kbea-crash.log");
+            MessageBox.Show(
+                $"启动失败：{ex.Message}\n\n诊断日志已写入：{logPath}",
+                "知识库自进化助手",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            Shutdown(1);
+            return;
+        }
 
         // 设置窗口自检入口（调试用）：逐个切换全部分类面板，捕获加载期异常与 XAML 解析错误。
         // 外部 UIA 自动化点不到 WindowChrome 标题栏里的设置按钮，故在应用内驱动。
