@@ -1169,6 +1169,22 @@ public interface IAssistantSkillContribution
     IReadOnlyList<AssistantSkill> GetSkills();
 }
 
+/// <summary>
+/// 专题摘要规则贡献：插件声明自定义的专题层摘要规则（按文件类型/标签/路径筛选 + 摘要技能文本）。
+/// 宿主统一收录并做护栏（id 加 <c>plugin:&lt;pluginId&gt;:</c> 前缀、字段截断、单插件最多 32 条）。
+/// 匹配优先级：本库规则 → 引用知识库规则 → 插件规则 → 全局默认提示词。
+/// 能力声明：manifest <c>capabilities</c> 需含 <c>"wikisummaryrule"</c>。
+/// <para>
+/// 示例：<c>GetSummaryRules() =&gt; [ new WikiSummaryRule { Name = "环评摘要", Formats = ["pdf"], Tags = ["专题/环评"], Skill = "...{context}...{input}" } ]</c>。
+/// 技能文本可用占位符 <c>{context}</c> 背景信息、<c>{filename}</c> 文件名、<c>{input}</c> 正文、<c>{tags}</c> 标签。
+/// </para>
+/// </summary>
+public interface IWikiSummaryRuleContribution
+{
+    /// <summary>返回本插件提供的专题摘要规则（Enabled=false 的规则不参与匹配）。</summary>
+    IReadOnlyList<WikiSummaryRule> GetSummaryRules();
+}
+
 // ==================== 预览面板段落扩展（v0.8） ====================
 
 /// <summary>

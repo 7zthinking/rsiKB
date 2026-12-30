@@ -453,7 +453,9 @@ public sealed partial class KnowledgeIngestService
         foreach (var child in entry.Children.Take(60))
         {
             var kind = child.IsDirectory ? "目录" : "文件";
-            var summary = string.IsNullOrWhiteSpace(child.Summary) ? "（无摘要）" : child.Summary;
+            var summary = string.IsNullOrWhiteSpace(child.Summary)
+                ? "（无摘要）"
+                : child.Summary.Replace('\r', ' ').Replace('\n', ' ').Trim();
             lines.Add($"- [{kind}] {child.Name}：{summary}");
         }
         if (entry.Children.Count > 60)
@@ -518,7 +520,10 @@ public sealed partial class KnowledgeIngestService
             foreach (var child in entry.Children.Take(200))
             {
                 var size = child.IsDirectory ? "—" : DescribeSize(child.Size);
-                var summary = string.IsNullOrWhiteSpace(child.Summary) ? "" : child.Summary.Replace("|", "｜");
+                // 规则摘要可能是多行结构化文本：表格单元格里压成单行，避免破坏 markdown 表
+                var summary = string.IsNullOrWhiteSpace(child.Summary)
+                    ? ""
+                    : child.Summary.Replace("|", "｜").Replace('\r', ' ').Replace('\n', ' ').Trim();
                 builder.AppendLine($"| {child.Name.Replace("|", "｜")} | {(child.IsDirectory ? "目录" : DescribeFormat(child.Format))} | {size} | {summary} |");
             }
             if (entry.Children.Count > 200)

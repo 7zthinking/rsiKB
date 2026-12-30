@@ -1618,7 +1618,8 @@ public sealed partial class MountTabViewModel : ObservableObject
             var properties = new List<PluginFieldRow>();
             foreach (var (key, value) in entry.Properties.OrderBy(p => p.Key, StringComparer.Ordinal))
             {
-                if (key is "kb_summary" or "type_highlights" or "content_fingerprint" or "summary_source") continue;
+                if (key is "kb_summary" or "type_highlights" or "content_fingerprint" or "summary_source"
+                    or "summary_rule_id" or "summary_rule_name") continue;
                 if (key.EndsWith("_at", StringComparison.Ordinal)) continue;
                 if (string.IsNullOrWhiteSpace(value)) continue;
                 properties.Add(new PluginFieldRow(WikiFieldLabels.Resolve(key), value));
@@ -1631,7 +1632,9 @@ public sealed partial class MountTabViewModel : ObservableObject
             return new WikiPanelData(
                 HasRecord: true,
                 Summary: summary,
-                SummarySource: ResolveSummarySource(entry.Properties),
+                SummarySource: ResolveSummarySource(entry.Properties) +
+                    (entry.Properties.TryGetValue("summary_rule_name", out var ruleName)
+                     && !string.IsNullOrWhiteSpace(ruleName) ? $" · 规则：{ruleName}" : string.Empty),
                 Format: entry.Format,
                 Generated: generated,
                 Status: status,

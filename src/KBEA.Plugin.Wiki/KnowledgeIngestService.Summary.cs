@@ -84,12 +84,16 @@ public sealed partial class KnowledgeIngestService
                 {
                     entry.Properties.Remove("kb_summary");
                     entry.Properties.Remove("summary_source");
+                    entry.Properties.Remove("summary_rule_id");
+                    entry.Properties.Remove("summary_rule_name");
                     entry.Properties.Remove("metadata_semantic_at");
                 }
                 else
                 {
                     entry.Properties["kb_summary"] = trimmed;
                     entry.Properties["summary_source"] = "manual";
+                    entry.Properties.Remove("summary_rule_id");
+                    entry.Properties.Remove("summary_rule_name");
                     entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
                 }
                 store.Save(entry);
@@ -117,6 +121,8 @@ public sealed partial class KnowledgeIngestService
             var extensionLabel = Path.GetExtension(entry.PrimaryPath);
             entry.Properties["kb_summary"] = $"{DescribeFormat(entry.Format)}（{extensionLabel}）";
             entry.Properties["summary_source"] = "mechanical";
+            entry.Properties.Remove("summary_rule_id");
+            entry.Properties.Remove("summary_rule_name");
             entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
             store.Save(entry);
             return SummaryRefreshResult.Ok(entry.Properties["kb_summary"], "mechanical");
@@ -129,15 +135,31 @@ public sealed partial class KnowledgeIngestService
         // 正文预览与批量管线同源（ContentPreviewExtractor）；抽不出正文走弱信号（只凭文件名与目录）
         var input = ContentPreviewExtractor.Extract(filePath);
         var weak = string.IsNullOrWhiteSpace(input);
-        var prompt = BuildSummaryPrompt(entry, weak ? string.Empty : input!, weak);
 
-        var cleaned = GenerateOnce(model, prompt, SummaryMaxTokens, ct);
+        // 命中本库（或引用的其他知识库）的专题摘要规则时用规则技能生成，不再用默认提示词
+        var ruleContext = BuildRuleContext(spaceRoot);
+        var userTags = WikiSummaryRuleResolver.UserTagsFor(ruleContext.UserTags, entry);
+        var matched = WikiSummaryRuleResolver.Match(ruleContext.Rules, entry, userTags);
+        var customRule = matched is not null;
+        var prompt = BuildSummaryPrompt(entry, weak ? string.Empty : input!, weak, matched?.Rule, userTags);
+
+        var cleaned = GenerateOnce(model, prompt, customRule ? RuleSummaryMaxTokens : SummaryMaxTokens, ct, customRule);
         if (string.IsNullOrWhiteSpace(cleaned))
             return SummaryRefreshResult.Fail("模型输出不合格（为空或全是文件名复述），已保留原摘要。");
 
         entry.Properties["kb_summary"] = cleaned;
         entry.Properties["summary_source"] = weak ? "llm-filename" : "llm-body";
         entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
+        if (matched is not null)
+        {
+            entry.Properties["summary_rule_id"] = matched.Rule.Id;
+            entry.Properties["summary_rule_name"] = matched.Rule.Name;
+        }
+        else
+        {
+            entry.Properties.Remove("summary_rule_id");
+            entry.Properties.Remove("summary_rule_name");
+        }
         entry.Generator = $"semantic+llm:{model.Model}";
         store.Save(entry);
         return SummaryRefreshResult.Ok(cleaned, entry.Properties["summary_source"]);
@@ -265,7 +287,8 @@ public sealed partial class KnowledgeIngestService
     private static string? SummaryModelSkipReason;
 
     /// <summary>单条摘要的 LLM 调用：与批量管线相同的两次重试与清洗。</summary>
-    private static string GenerateOnce(ResolvedLlmModel model, string prompt, int maxTokens, CancellationToken ct)
+    private static string GenerateOnce(ResolvedLlmModel model, string prompt, int maxTokens, CancellationToken ct,
+        bool customRule = false)
     {
         var cleaned = string.Empty;
         for (var attempt = 0; attempt < 2 && string.IsNullOrWhiteSpace(cleaned); attempt++)
@@ -274,7 +297,7 @@ public sealed partial class KnowledgeIngestService
             var summary = LlmClient.ChatAsync(
                 model.Endpoint, model.Token, model.Model,
                 prompt, maxTokens: maxTokens, ct).GetAwaiter().GetResult();
-            cleaned = CleanSummary(summary);
+            cleaned = customRule ? CleanRuleSummary(summary) : CleanSummary(summary);
         }
         return cleaned;
     }

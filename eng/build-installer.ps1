@@ -147,10 +147,20 @@ $allRel = $slimSet + $portSet | Sort-Object -Unique
 $allRel | Set-Content -Path $manifest -Encoding UTF8
 Write-Host ("    program-manifest.txt : {0} entries" -f $allRel.Count) -ForegroundColor DarkGray
 # Root CA for the temporary cert step (public cert only).
-$certSrc = Join-Path $Artifacts 'KBEA-Light/certs/7zThinking-Root-CA.cer'
+# Also copy the public cert + one-click import script next to Setup.exe in
+# artifacts/installer so the distribution folder can ship them together.
+$certSrcDir = Join-Path $Artifacts 'KBEA-Light/certs'
+$certSrc = Join-Path $certSrcDir '7zThinking-Root-CA.cer'
 if (Test-Path $certSrc) {
     Copy-Item $certSrc (Join-Path $PayloadDir '7zThinking-Root-CA.cer') -Force
-    Write-Host '    7zThinking-Root-CA.cer copied' -ForegroundColor DarkGray
+    Copy-Item $certSrc (Join-Path $InstallerDir '7zThinking-Root-CA.cer') -Force
+    $importBat = Join-Path $certSrcDir 'import-signing-cert.bat'
+    if (Test-Path $importBat) {
+        Copy-Item $importBat (Join-Path $InstallerDir 'import-signing-cert.bat') -Force
+        Write-Host '    7zThinking-Root-CA.cer + import-signing-cert.bat copied to installer dir' -ForegroundColor DarkGray
+    } else {
+        Write-Host '[WARN] import-signing-cert.bat not found; only root CA copied.' -ForegroundColor Yellow
+    }
 } else {
     Write-Host '[WARN] root CA not found; cert step will fail if enabled.' -ForegroundColor Yellow
 }
@@ -225,5 +235,6 @@ Step 'Summary'
 Write-Host "    Setup.exe : $($exe.FullName)"
 Write-Host "    Slim ZIP  : $slimZip"
 Write-Host "    Portable  : $portZip"
+Write-Host "    Cert      : $(Join-Path $InstallerDir '7zThinking-Root-CA.cer') (+ import-signing-cert.bat)"
 Write-Host '    Done. Test: KBEA-Setup-*.exe /VERYSILENT /DIR="C:\Temp\KBEA-Install-Test"'
 exit 0

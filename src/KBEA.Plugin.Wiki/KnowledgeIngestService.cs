@@ -51,6 +51,8 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         progress?.Report($"已载入 {existing.Count} 条既有索引");
         var liveHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var entries = new List<CatalogEntry>();
+        // 专题层摘要规则：本库规则 + 引用的其他知识库规则（只在语义层需要）
+        var ruleContext = kind == MetadataJobKind.Semantic ? BuildRuleContext(root) : null;
 
         // 基础层做全量扫描；上层只处理目录内已存在的文件（增量）
         var files = EnumerateFiles(root, manifest).ToList();
@@ -69,7 +71,7 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
                 var entry = kind switch
                 {
                     MetadataJobKind.Basic => ProcessFile(file, root, manifest, existing, liveHashes),
-                    MetadataJobKind.Semantic => ProcessFileForSemantic(file, root, manifest, existing, liveHashes),
+                    MetadataJobKind.Semantic => ProcessFileForSemantic(file, root, manifest, existing, liveHashes, ruleContext!),
                     _ => ProcessFileForLayer(file, root, manifest, existing, liveHashes, kind)
                 };
                 if (entry is not null)
@@ -116,7 +118,7 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
 
         // 专题层：并发生成 LLM 语义摘要（Ollama 等本地模型；单文件失败保留机械摘要，不中断）
         if (kind == MetadataJobKind.Semantic)
-            GenerateSemanticSummaries(entries, progress, layerProgress, cancellationToken);
+            GenerateSemanticSummaries(entries, ruleContext!, progress, layerProgress, cancellationToken);
 
         // 版本聚类
         progress?.Report($"正在聚类版本谱系（{entries.Count} 个文件）…");
@@ -263,7 +265,7 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     {
         foreach (var (key, value) in old.Properties)
         {
-            if (key is not ("kb_summary" or "summary_source" or "type_highlights")
+            if (key is not ("kb_summary" or "summary_source" or "type_highlights" or "summary_rule_id" or "summary_rule_name")
                 && !key.StartsWith("metadata_", StringComparison.Ordinal)) continue;
             entry.Properties.TryAdd(key, value);
         }
@@ -396,7 +398,7 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     /// 完全没有语义摘要，覆盖率只有 55%。
     /// </remarks>
     private CatalogEntry? ProcessFileForSemantic(string filePath, string root, KbManifest manifest,
-        Dictionary<string, CatalogEntry> existing, HashSet<string> liveHashes)
+        Dictionary<string, CatalogEntry> existing, HashSet<string> liveHashes, SummaryRuleContext ruleContext)
     {
         var info = new FileInfo(filePath);
         if (!info.Exists) return null;
@@ -429,9 +431,6 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             PluginState = baseEntry.PluginState
         };
 
-        // 幂等：内容未变且上一轮已生成过摘要，直接沿用
-        if (entry.Properties.ContainsKey("kb_summary")) return entry;
-
         // 语义排除格式（设置 → 知识WIKI 可配置）：数据库数据文件、程序/脚本源码这类内容
         // 很难有一两句统一语义，小模型只会瞎猜 → 直接落「格式 + 扩展名」的机械描述，不调模型。
         // 单条「更新」对排除格式同样生效（RefreshItemSummary 走同一份排除清单）。
@@ -440,8 +439,24 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             var extensionLabel = Path.GetExtension(entry.PrimaryPath);
             entry.Properties["kb_summary"] = $"{DescribeFormat(entry.Format)}（{extensionLabel}）";
             entry.Properties["summary_source"] = "mechanical";
+            entry.Properties.Remove("summary_rule_id");
+            entry.Properties.Remove("summary_rule_name");
             entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
             return entry;
+        }
+
+        // 摘要规则匹配：命中的规则变更时需要重新生成（人工编辑永不覆盖）
+        var matched = WikiSummaryRuleResolver.Match(
+            ruleContext.Rules, entry, WikiSummaryRuleResolver.UserTagsFor(ruleContext.UserTags, entry));
+        var ruleKey = matched?.Rule.Id ?? "default";
+
+        // 幂等：内容未变、规则未变且上一轮已生成过摘要，直接沿用
+        if (entry.Properties.ContainsKey("kb_summary"))
+        {
+            var source = entry.Properties.GetValueOrDefault("summary_source");
+            var existingRule = entry.Properties.GetValueOrDefault("summary_rule_id") ?? "default";
+            if (source == "manual" || string.Equals(existingRule, ruleKey, StringComparison.OrdinalIgnoreCase))
+                return entry;
         }
 
         var preview = ContentPreviewExtractor.Extract(filePath);
@@ -478,7 +493,7 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     /// 修正后 15 个文件 4.0s 跑完。并发体在 Select 里已全部发起，
     /// 这里同步等待 WhenAll 不会饿死续体。
     /// </remarks>
-    private static void GenerateSemanticSummaries(List<CatalogEntry> entries,
+    private static void GenerateSemanticSummaries(List<CatalogEntry> entries, SummaryRuleContext ruleContext,
         IProgress<string>? progress, IProgress<LayerProgress>? layerProgress, CancellationToken ct)
     {
         // 临时属性不入库：先取出再摘除。
@@ -525,7 +540,11 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             await gate.WaitAsync(ct);
             try
             {
-                var prompt = BuildSummaryPrompt(item.Entry, item.Input, item.Mode == "weak");
+                var userTags = WikiSummaryRuleResolver.UserTagsFor(ruleContext.UserTags, item.Entry);
+                var matched = WikiSummaryRuleResolver.Match(ruleContext.Rules, item.Entry, userTags);
+                var customRule = matched is not null;
+                var prompt = BuildSummaryPrompt(item.Entry, item.Input, item.Mode == "weak", matched?.Rule, userTags);
+                var maxTokens = customRule ? RuleSummaryMaxTokens : SummaryMaxTokens;
                 var cleaned = string.Empty;
                 // 单次重试：实测本地 Ollama 并发 4 时偶发单次调用失败（两轮各丢 1 个文件，
                 // 且两次丢的不是同一个），不重试就会在知识库里留下随机空洞。
@@ -533,8 +552,8 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
                 {
                     var summary = await LlmClient.ChatAsync(
                         settings.Endpoint, settings.Token, settings.Model,
-                        prompt, maxTokens: SummaryMaxTokens, ct);
-                    cleaned = CleanSummary(summary);
+                        prompt, maxTokens: maxTokens, ct);
+                    cleaned = customRule ? CleanRuleSummary(summary) : CleanSummary(summary);
                 }
 
                 if (!string.IsNullOrWhiteSpace(cleaned))
@@ -544,6 +563,17 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
                     item.Entry.Properties["summary_source"] = item.Mode == "weak" ? "llm-filename" : "llm-body";
                     item.Entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
                     item.Entry.Generator = $"semantic+llm:{settings.Model}";
+                    // 记录命中的摘要规则（默认规则则清掉，便于下次判断规则是否变化）
+                    if (matched is not null)
+                    {
+                        item.Entry.Properties["summary_rule_id"] = matched.Rule.Id;
+                        item.Entry.Properties["summary_rule_name"] = matched.Rule.Name;
+                    }
+                    else
+                    {
+                        item.Entry.Properties.Remove("summary_rule_id");
+                        item.Entry.Properties.Remove("summary_rule_name");
+                    }
                 }
                 else
                 {
@@ -592,8 +622,23 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     /// 「政策 / 案例 / 原始 / md文件」这类目录名直接把主题域告诉模型。
     /// 大小只给量级（"约 4.1 MB"），不给字节数，避免模型把数字抄进摘要。
     /// </remarks>
-    internal static string BuildSummaryPrompt(CatalogEntry entry, string input, bool weak = false)
+    internal static string BuildSummaryPrompt(
+        CatalogEntry entry,
+        string input,
+        bool weak = false,
+        WikiSummaryRule? rule = null,
+        IReadOnlyCollection<string>? userTags = null)
     {
+        // 命中的专题摘要规则：技能文本整体作为提示词，占位符 {context}/{filename}/{input}/{tags} 由引擎替换。
+        if (rule is not null && !string.IsNullOrWhiteSpace(rule.Skill))
+        {
+            return rule.Skill
+                .Replace("{context}", BuildRuleContextBlock(entry, userTags))
+                .Replace("{filename}", Path.GetFileName(entry.PrimaryPath))
+                .Replace("{input}", input ?? string.Empty)
+                .Replace("{tags}", BuildRuleTagsText(entry, userTags));
+        }
+
         // 自定义模板（设置 → 知识WIKI 可编辑）：占位符 {context} 背景信息、{filename} 文件名、{input} 正文输入。
         // 模板一旦配置，强/弱信号模式共用（用户对输出形态负全责）；留空走内置默认。
         var template = WikiSemanticOptionsProvider.Current.PromptTemplate;
@@ -652,6 +697,30 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         lines.Add($"- 文件格式：{DescribeFormat(entry.Format)}");
         lines.Add($"- 文件大小：约 {DescribeSize(entry.Size)}");
         return string.Join('\n', lines);
+    }
+
+    /// <summary>规则提示词用的中性背景块：目录 / 格式 / 大小量级 / 标签（不含"不要写进摘要"等默认约束）。</summary>
+    internal static string BuildRuleContextBlock(CatalogEntry entry, IReadOnlyCollection<string>? userTags)
+    {
+        var directory = Path.GetDirectoryName(entry.PrimaryPath.Replace('\\', '/'))?.Replace('\\', '/');
+        var lines = new List<string> { "背景信息：" };
+        if (!string.IsNullOrWhiteSpace(directory))
+            lines.Add($"- 所在目录：{directory}");
+        lines.Add($"- 文件格式：{DescribeFormat(entry.Format)}");
+        lines.Add($"- 文件大小：约 {DescribeSize(entry.Size)}");
+        var tags = BuildRuleTagsText(entry, userTags);
+        if (!string.IsNullOrWhiteSpace(tags)) lines.Add($"- 标签：{tags}");
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>条目标签（catalog 规则标签 + 用户路径标签，去掉 size/ 这种噪声分面）。</summary>
+    internal static string BuildRuleTagsText(CatalogEntry entry, IReadOnlyCollection<string>? userTags)
+    {
+        var tags = entry.Tags
+            .Where(t => !t.StartsWith("size/", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (userTags is not null) tags.AddRange(userTags);
+        return string.Join("、", tags.Distinct(StringComparer.OrdinalIgnoreCase));
     }
 
     /// <summary>格式 → 人类可读名称（给模型的中文语境，比 "docx" 这种扩展名更容易被小模型理解）。</summary>
@@ -778,6 +847,64 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     /// <summary>空洞尾缀判废的长度阈值：超过此长度说明句子有实质内容，不算文件名复述。</summary>
     private const int EmptyTailMaxLength = 30;
 
+    /// <summary>命中摘要规则时的生成上限（token）：规则技能可能要求多段摘要/案例模板，比默认的 160 放宽。</summary>
+    private const int RuleSummaryMaxTokens = 600;
+
+    /// <summary>命中摘要规则时的输出硬上限（字符）。</summary>
+    private const int RuleSummaryHardMaxLength = 1200;
+
+    /// <summary>清洗摘要规则的模型输出：保留多行结构（规则可能要求案例模板），只做必要清理与限长。</summary>
+    internal static string CleanRuleSummary(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var text = raw.Trim();
+
+        // 模型爱把整段输出包进代码块：剥掉外层围栏
+        if (text.StartsWith("```", StringComparison.Ordinal) && text.EndsWith("```", StringComparison.Ordinal) && text.Length > 6)
+        {
+            var firstNewline = text.IndexOf('\n');
+            var lastFence = text.LastIndexOf("```", StringComparison.Ordinal);
+            if (firstNewline > 0 && lastFence > firstNewline)
+                text = text[(firstNewline + 1)..lastFence].Trim();
+        }
+
+        foreach (var prefix in new[] { "专题摘要：", "专题摘要:", "摘要：", "摘要:" })
+            if (text.StartsWith(prefix, StringComparison.Ordinal)) text = text[prefix.Length..].Trim();
+
+        text = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        while (text.Contains("\n\n\n", StringComparison.Ordinal))
+            text = text.Replace("\n\n\n", "\n\n", StringComparison.Ordinal);
+
+        if (text.Length > RuleSummaryHardMaxLength)
+            text = text[..RuleSummaryHardMaxLength].TrimEnd();
+
+        if (text.Length < 4) return string.Empty;
+        // 整段都是「无法判断」这类空话：判废，保留原摘要/不写
+        if (text.Length < 30 && text.Contains("无法判断", StringComparison.Ordinal)) return string.Empty;
+        return text.Trim();
+    }
+
+    /// <summary>专题层一次运行共用的摘要规则上下文：生效规则（本库 + 引用库）+ 用户标签索引。</summary>
+    internal sealed record SummaryRuleContext(
+        string SpaceRoot,
+        IReadOnlyList<ResolvedWikiSummaryRule> Rules,
+        IReadOnlyDictionary<string, List<string>> UserTags);
+
+    /// <summary>构建某个空间的摘要规则上下文；任何读取失败都退化为空规则，不影响默认摘要流程。</summary>
+    internal static SummaryRuleContext BuildRuleContext(string spaceRoot)
+    {
+        IReadOnlyList<ResolvedWikiSummaryRule> rules;
+        try
+        {
+            rules = WikiSummaryRuleResolver.LoadEffective(spaceRoot, WikiSemanticOptionsProvider.Current.AllSpaces);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            rules = [];
+        }
+        return new SummaryRuleContext(spaceRoot, rules, WikiSummaryRuleResolver.LoadUserTags(spaceRoot));
+    }
+
     /// <summary>
     /// 读取正文预览（非文本或读取失败返回 null）。
     /// 委托给 <see cref="ContentPreviewExtractor"/>：覆盖文本类、OOXML/ODF、PDF 文本流与 ZIP 条目清单。
@@ -865,8 +992,11 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             builder.AppendLine(llmSummary);
             // 摘要依据必须可见：正文摘要可信，文件名推断的摘要需要读者自行核对
             var source = entry.Properties.TryGetValue("summary_source", out var s) ? s : "llm-body";
+            var basis = source == "llm-filename" ? "文件名与所在目录（未读到正文）" : "文件正文";
+            if (entry.Properties.TryGetValue("summary_rule_name", out var ruleName) && !string.IsNullOrWhiteSpace(ruleName))
+                basis += $" · 规则：{ruleName}";
             builder.AppendLine();
-            builder.AppendLine($"> 摘要依据：{(source == "llm-filename" ? "文件名与所在目录（未读到正文）" : "文件正文")}");
+            builder.AppendLine($"> 摘要依据：{basis}");
         }
 
         var tags = entry.Tags.Where(t => !t.StartsWith("size/", StringComparison.Ordinal)).ToArray();

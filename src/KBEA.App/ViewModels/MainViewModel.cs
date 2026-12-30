@@ -877,7 +877,8 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             _dialogs.Info("该知识库当前不可用，无法查看元数据。");
             return;
         }
-        var window = new Views.MetadataConfigWindow(_worker, spaces)
+        // 传入完整配置：窗口里「引用本机其他知识库的规则」需要拿到全部空间列表
+        var window = new Views.MetadataConfigWindow(_worker, spaces, _configuration)
         {
             Owner = Application.Current.MainWindow
         };

@@ -94,10 +94,12 @@ internal static class Program
         try
         {
             var candidates = new PluginCatalog().DiscoverWithDirectories()
-                .Where(p => p.Manifest.Enabled && p.Manifest.HasCapability("metadata"))
+                .Where(p => p.Manifest.Enabled &&
+                    (p.Manifest.HasCapability("metadata") || p.Manifest.HasCapability("wikisummaryrule")))
                 .ToList();
             var loaded = new PluginLoader().Load(candidates, new WorkerPluginHost());
             var count = 0;
+            var summaryRules = new List<KBEA.Core.Knowledge.ResolvedWikiSummaryRule>();
             foreach (var plugin in loaded)
             {
                 if (plugin.SkipReason is not null)
@@ -112,8 +114,30 @@ internal static class Program
                 }
                 count++;
                 Log($"插件已加载：{plugin.Manifest.Id} v{plugin.Manifest.Version}");
+
+                // 专题摘要规则扩展点：插件声明 wikisummaryrule 能力并实现 IWikiSummaryRuleContribution
+                if (plugin.Manifest.HasCapability("wikisummaryrule")
+                    && plugin.Instance is KBEA.Core.Plugins.IWikiSummaryRuleContribution ruleContributor)
+                {
+                    try
+                    {
+                        var sanitized = KBEA.Core.Knowledge.WikiPluginSummaryRuleRegistry.Sanitize(
+                            plugin.Manifest.Id, plugin.Manifest.Name, ruleContributor.GetSummaryRules());
+                        foreach (var rule in sanitized)
+                        {
+                            if (summaryRules.Count >= KBEA.Core.Knowledge.WikiPluginSummaryRuleRegistry.MaxRules) break;
+                            summaryRules.Add(rule);
+                        }
+                        Log($"插件 {plugin.Manifest.Id} 贡献专题摘要规则 {sanitized.Count} 条");
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"插件 {plugin.Manifest.Id} 读取专题摘要规则失败：{ex.Message}");
+                    }
+                }
             }
-            Log($"已加载插件：{count} 个");
+            KBEA.Core.Knowledge.WikiPluginSummaryRuleRegistry.SetRules(summaryRules);
+            Log($"已加载插件：{count} 个（插件专题摘要规则 {summaryRules.Count} 条）");
         }
         catch (Exception ex)
         {

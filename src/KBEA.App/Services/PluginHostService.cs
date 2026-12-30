@@ -74,6 +74,7 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             return;
         }
 
+        var summaryRules = new List<KBEA.Core.Knowledge.ResolvedWikiSummaryRule>();
         foreach (var plugin in loaded)
         {
             var manifest = plugin.Manifest;
@@ -137,7 +138,25 @@ public sealed class PluginHostService : IPluginHostContext, IDisposable
             // 助手技能：插件声明技能，用户在设置里按需启用
             if (manifest.HasCapability("assistantskill") && plugin.Instance is IAssistantSkillContribution assistantSkills)
                 _assistantSkillContributors.Add((assistantSkills, manifest.Id));
+            // 专题摘要规则：插件声明自定义专题层摘要规则（WIKI 面板展示，专题层匹配时生效）
+            if (manifest.HasCapability("wikisummaryrule") && plugin.Instance is IWikiSummaryRuleContribution summaryRuleContributor)
+            {
+                try
+                {
+                    foreach (var rule in KBEA.Core.Knowledge.WikiPluginSummaryRuleRegistry.Sanitize(
+                                 manifest.Id, manifest.Name, summaryRuleContributor.GetSummaryRules()))
+                    {
+                        if (summaryRules.Count >= KBEA.Core.Knowledge.WikiPluginSummaryRuleRegistry.MaxRules) break;
+                        summaryRules.Add(rule);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DiagLog.Exception($"插件 {manifest.Id} 读取专题摘要规则失败", ex);
+                }
+            }
         }
+        KBEA.Core.Knowledge.WikiPluginSummaryRuleRegistry.SetRules(summaryRules);
     }
 
     // ==================== P4 扩展点宿主侧 ====================

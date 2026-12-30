@@ -56,11 +56,17 @@ public static class WikiOperationsProvider
 /// 知识WIKI 语义摘要配置（设置 → 知识WIKI；App 加载/保存配置、Worker 启动时灌入）。
 /// 插件经 <see cref="WikiSemanticOptionsProvider"/> 读取，避免插件直接依赖 AppConfiguration。
 /// </summary>
-public sealed record WikiSemanticOptions(IReadOnlyList<string> ExcludedFormats, string PromptTemplate)
+public sealed record WikiSemanticOptions(
+    IReadOnlyList<string> ExcludedFormats,
+    string PromptTemplate,
+    IReadOnlyList<WikiSpaceRef>? Spaces = null)
 {
     /// <summary>该格式是否不做 LLM 语义摘要（只落「格式 + 扩展名」的机械描述）。</summary>
     public bool IsFormatExcluded(string format) =>
         !string.IsNullOrWhiteSpace(format) && ExcludedFormats.Contains(format, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>全部本机知识库引用（解析「引用其他知识库的摘要规则」用）。</summary>
+    public IReadOnlyList<WikiSpaceRef> AllSpaces => Spaces ?? [];
 }
 
 /// <summary>WikiSemanticOptions 的进程内注入点（仿 <see cref="WikiOperationsProvider"/> 模式）。</summary>
@@ -76,7 +82,11 @@ public static class WikiSemanticOptionsProvider
             ? null
             : new WikiSemanticOptions(
                 [.. configuration.WikiSemanticExcludedFormats],
-                configuration.WikiSemanticPromptTemplate);
+                configuration.WikiSemanticPromptTemplate,
+                [.. configuration.Spaces
+                    .Where(s => !string.IsNullOrWhiteSpace(s.Path))
+                    // 远程空间/团队引用空间的元数据落在本机镜像目录，与 Worker 的 SpaceMount.Of 保持一致
+                    .Select(s => new WikiSpaceRef(s.Id.ToString(), s.Name, KBEA.Core.Storage.SpaceMount.Of(s)))]);
 
     /// <summary>清空（仅供测试隔离用）。</summary>
     public static void Reset() => _current = null;
