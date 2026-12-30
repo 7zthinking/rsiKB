@@ -79,6 +79,9 @@ public partial class MainWindow : Window
         // 气泡顶部把手：Thumb 会把鼠标事件标记为已处理，双击恢复默认尺寸同样要 handledEventsToo
         AssistantResizeGrip.AddHandler(Control.MouseDoubleClickEvent, new MouseButtonEventHandler(AssistantResize_Reset), true);
         WindowChromeService.Attach(this);
+        // 标题栏最大化/还原图标随窗口状态切换（最大化=单方框，还原=重叠双窗）
+        StateChanged += (_, _) => UpdateMaximizeRestoreUi();
+        UpdateMaximizeRestoreUi();
         // 最小宽度 = 屏幕 1/3
         MinWidth = SystemParameters.PrimaryScreenWidth / 3.0;
         SizeChanged += OnWindowSizeChanged;
@@ -591,9 +594,28 @@ public partial class MainWindow : Window
         SetChromeIcon(IconSearch, KBEA.Core.Plugins.ToolbarIcon.Search, color);
         SetChromeIcon(IconPreview, KBEA.Core.Plugins.ToolbarIcon.Preview, color);
         SetChromeIcon(IconSettings, KBEA.Core.Plugins.ToolbarIcon.Settings, color);
+        // 窗口控制图标颜色同样跟随主题重建
+        UpdateMaximizeRestoreUi();
         // 内置组重建按钮（图标取新主题色）；插件组同样重建
         EnsureBuiltinToolbarGroup();
         foreach (var group in CollectToolbarGroups()) group.RefreshIcons();
+    }
+
+    /// <summary>
+    /// 刷新标题栏最大化/还原按钮：按当前窗口状态切换图标与提示（最大化后显示「向下还原」双窗图标，
+    /// 普通状态显示「最大化」单方框）。图标颜色跟随主题 TextBrush。
+    /// </summary>
+    private void UpdateMaximizeRestoreUi()
+    {
+        if (IconMaximizeRestore is null || MaximizeRestoreButton is null) return;
+        var restored = WindowState == WindowState.Maximized;
+        var color = Application.Current.TryFindResource("TextBrush") as SolidColorBrush is { } b
+            ? b.Color
+            : System.Windows.Media.Colors.Black;
+        IconMaximizeRestore.Source = Controls.ToolbarIconLibrary.CreateWindowControlIcon(restored, color);
+        var tip = restored ? "向下还原" : "最大化";
+        MaximizeRestoreButton.ToolTip = tip;
+        System.Windows.Automation.AutomationProperties.SetName(MaximizeRestoreButton, tip);
     }
 
     private static void SetChromeIcon(System.Windows.Controls.Image? image, KBEA.Core.Plugins.ToolbarIcon icon, System.Windows.Media.Color color)

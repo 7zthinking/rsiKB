@@ -98,6 +98,44 @@ public static class ToolbarIconLibrary
             [ToolbarIcon.Share]    = PackIconLucideKind.Share2,
         };
 
+    /// <summary>
+    /// 窗口标题栏「最大化 / 还原」图标（16×16 细线，跟随主题前景色）：
+    /// 最大化 = 单一方框；还原 = 错位重叠的双窗口（后窗露出顶部、右侧与左下角之外的轮廓），
+    /// 与系统标题栏语义一致、两个状态清晰可辨。
+    /// </summary>
+    public static ImageSource CreateWindowControlIcon(bool restored, Color foreground)
+    {
+        var brush = new SolidColorBrush(foreground);
+        brush.Freeze();
+        var pen = new Pen(brush, 1.1)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round
+        };
+        pen.Freeze();
+
+        var group = new DrawingGroup();
+        if (!restored)
+        {
+            // 最大化：居中单一窗口方框
+            group.Children.Add(new GeometryDrawing(
+                null, pen, new RectangleGeometry(new Rect(3.5, 3.5, 9, 9), 1.2, 1.2)));
+        }
+        else
+        {
+            // 还原：前窗（左下）+ 后窗（右上错位，只画未被前窗遮挡的外框）
+            group.Children.Add(new GeometryDrawing(
+                null, pen, new RectangleGeometry(new Rect(2.5, 5.5, 8, 8), 1.2, 1.2)));
+            group.Children.Add(new GeometryDrawing(
+                null, pen, Geometry.Parse("M 5.5,5 V2.5 H13.5 V10.5 H10.5")));
+        }
+
+        var image = new DrawingImage(group);
+        image.Freeze();
+        return image;
+    }
+
     /// <summary>按当前前景色构造矢量图标（DrawingImage，不依赖 WPF Dispatcher）。</summary>
     public static ImageSource? Create(ToolbarIcon icon, Color foreground)
     {

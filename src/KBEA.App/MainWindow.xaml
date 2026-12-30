@@ -143,7 +143,9 @@
                 </Button>
                 <Border Width="1" Height="18" Background="{DynamicResource BorderBrush}" Margin="5,0" />
                 <Button Style="{StaticResource IconButton}" ToolTip="最小化" Content="—" Width="42" Click="Minimize_Click" AutomationProperties.Name="最小化" />
-                <Button Style="{StaticResource IconButton}" ToolTip="最大化或还原" Content="□" Width="42" Click="Maximize_Click" AutomationProperties.Name="最大化或还原" />
+                <Button x:Name="MaximizeRestoreButton" Style="{StaticResource IconButton}" ToolTip="最大化" Width="42" Click="Maximize_Click" AutomationProperties.Name="最大化">
+                    <Image x:Name="IconMaximizeRestore" Width="16" Height="16" />
+                </Button>
                 <Button Style="{StaticResource IconButton}" ToolTip="关闭" Content="×" FontSize="18" Width="46" Click="Close_Click" AutomationProperties.Name="关闭" />
             </StackPanel>
         </Grid>
