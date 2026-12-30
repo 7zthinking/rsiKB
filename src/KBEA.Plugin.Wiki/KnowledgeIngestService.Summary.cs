@@ -86,6 +86,7 @@ public sealed partial class KnowledgeIngestService
                     entry.Properties.Remove("summary_source");
                     entry.Properties.Remove("summary_rule_id");
                     entry.Properties.Remove("summary_rule_name");
+                    entry.Properties.Remove("summary_rule_signature");
                     entry.Properties.Remove("metadata_semantic_at");
                 }
                 else
@@ -94,6 +95,7 @@ public sealed partial class KnowledgeIngestService
                     entry.Properties["summary_source"] = "manual";
                     entry.Properties.Remove("summary_rule_id");
                     entry.Properties.Remove("summary_rule_name");
+                    entry.Properties.Remove("summary_rule_signature");
                     entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
                 }
                 store.Save(entry);
@@ -123,6 +125,7 @@ public sealed partial class KnowledgeIngestService
             entry.Properties["summary_source"] = "mechanical";
             entry.Properties.Remove("summary_rule_id");
             entry.Properties.Remove("summary_rule_name");
+            entry.Properties.Remove("summary_rule_signature");
             entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
             store.Save(entry);
             return SummaryRefreshResult.Ok(entry.Properties["kb_summary"], "mechanical");
@@ -154,11 +157,13 @@ public sealed partial class KnowledgeIngestService
         {
             entry.Properties["summary_rule_id"] = matched.Rule.Id;
             entry.Properties["summary_rule_name"] = matched.Rule.Name;
+            entry.Properties["summary_rule_signature"] = WikiSummaryRuleResolver.RuleSignature(matched.Rule);
         }
         else
         {
             entry.Properties.Remove("summary_rule_id");
             entry.Properties.Remove("summary_rule_name");
+            entry.Properties.Remove("summary_rule_signature");
         }
         entry.Generator = $"semantic+llm:{model.Model}";
         store.Save(entry);

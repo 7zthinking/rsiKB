@@ -43,29 +43,86 @@ public sealed class WikiSummaryRuleTests
     }
 
     [Fact]
-    public void LoadEffective_本库规则优先_按单条引用其他知识库规则且可动态更新()
+    public void LoadEffective_共享规则池_按当前库勾选应用且编辑立即生效()
     {
         using var temp = new TestDirectory();
         var rootA = temp.SubDirectory("kbA");
         var rootB = temp.SubDirectory("kbB");
         var idA = Guid.NewGuid().ToString();
         var idB = Guid.NewGuid().ToString();
-
-        new WikiSummaryRuleStore(rootA).Save(new WikiSummaryRuleConfig
-        {
-            Rules = [new WikiSummaryRule { Id = "a1", Name = "A 规则", Formats = ["pdf"], Skill = "A 技能" }],
-            ReferencedRules =
-            [
-                new WikiSummaryRuleRef { SpaceId = idB, RuleId = "b1" }, // 只引用 B 的 b1，不引用 b2
-                new WikiSummaryRuleRef { SpaceId = idA, RuleId = "a1" }  // 自引用应被跳过
-            ]
-        });
-        new WikiSummaryRuleStore(rootB).Save(new WikiSummaryRuleConfig
+        var poolStore = new WikiSummaryRulePoolStore(Path.Combine(temp.Path, "pool.json"));
+        poolStore.Save(new WikiSummaryRulePoolConfig
         {
             Rules =
             [
+                new WikiSummaryRule { Id = "a1", Name = "A 规则", Formats = ["pdf"], Skill = "A 技能" },
                 new WikiSummaryRule { Id = "b1", Name = "B 规则", Formats = ["docx"], Skill = "B 技能" },
-                new WikiSummaryRule { Id = "b2", Name = "B 未引用规则", Formats = ["xlsx"], Skill = "B 技能 2" }
+                new WikiSummaryRule { Id = "b2", Name = "B 未选规则", Formats = ["xlsx"], Skill = "B 技能 2" }
+            ]
+        });
+        // 各库只保存勾选的应用列表（不区分归属）
+        new WikiSummaryRuleStore(rootA).Save(new WikiSummaryRuleConfig { AppliedRuleIds = ["a1", "b1"] });
+        new WikiSummaryRuleStore(rootB).Save(new WikiSummaryRuleConfig { AppliedRuleIds = [] });
+
+        var allSpaces = new[]
+        {
+            new WikiSpaceRef(idA, "知识库A", rootA),
+            new WikiSpaceRef(idB, "知识库B", rootB)
+        };
+
+        var effective = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces, null, poolStore);
+        Assert.Equal(2, effective.Count);
+        Assert.Equal("a1", effective[0].Rule.Id);
+        Assert.Equal("b1", effective[1].Rule.Id);
+        Assert.All(effective, r => Assert.False(r.IsReferenced));
+        Assert.All(effective, r => Assert.Equal(WikiSummaryRuleSource.Local, r.Source));
+        Assert.DoesNotContain(effective, r => r.Rule.Id == "b2");
+
+        // 共享池规则编辑后，所有勾选该规则的知识库重新加载即生效
+        var pool = poolStore.Load();
+        pool.Rules.First(r => r.Id == "b1").Skill = "B 新技能";
+        poolStore.Save(pool);
+        var updated = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces, null, poolStore);
+        Assert.Equal(2, updated.Count);
+        Assert.Equal("B 新技能", updated[1].Rule.Skill);
+
+        // 勾选变化只在当前库生效，其他库未勾选则没有生效规则
+        new WikiSummaryRuleStore(rootA).Save(new WikiSummaryRuleConfig { AppliedRuleIds = ["a1", "b2"] });
+        var selected = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces, null, poolStore);
+        Assert.Equal(2, selected.Count);
+        Assert.Contains(selected, r => r.Rule.Id == "b2");
+        Assert.DoesNotContain(selected, r => r.Rule.Id == "b1");
+        Assert.Empty(WikiSummaryRuleResolver.LoadEffective(rootB, allSpaces, null, poolStore));
+    }
+
+    [Fact]
+    public void Migration_旧版本库规则合并到共享池_并按原启用与引用生成勾选()
+    {
+        using var temp = new TestDirectory();
+        var rootA = temp.SubDirectory("kbA");
+        var rootB = temp.SubDirectory("kbB");
+        var idA = Guid.NewGuid().ToString();
+        var idB = Guid.NewGuid().ToString();
+        var poolStore = new WikiSummaryRulePoolStore(Path.Combine(temp.Path, "pool.json"));
+
+        // 旧版 schema 1：A 自有 a1 启用、a2 停用，并引用 B 的 b1；B 自有 b1、b2
+        new WikiSummaryRuleStore(rootA).Save(new WikiSummaryRuleConfig
+        {
+            SchemaVersion = 1,
+            Rules =
+            [
+                new WikiSummaryRule { Id = "a1", Name = "A1", Enabled = true, Skill = "A1 技能" },
+                new WikiSummaryRule { Id = "a2", Name = "A2", Enabled = false, Skill = "A2 技能" }
+            ],
+            ReferencedRules = [new WikiSummaryRuleRef { SpaceId = idB, RuleId = "b1" }]
+        });
+        new WikiSummaryRuleStore(rootB).Save(new WikiSummaryRuleConfig
+        {
+            SchemaVersion = 1,
+            Rules =
+            [
+                new WikiSummaryRule { Id = "b1", Name = "B1", Enabled = true, Skill = "B1 技能" },
+                new WikiSummaryRule { Id = "b2", Name = "B2", Enabled = true, Skill = "B2 技能" }
             ]
         });
 
@@ -74,45 +131,34 @@ public sealed class WikiSummaryRuleTests
             new WikiSpaceRef(idA, "知识库A", rootA),
             new WikiSpaceRef(idB, "知识库B", rootB)
         };
+        WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces, null, poolStore);
 
-        var effective = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces);
-        Assert.Equal(2, effective.Count);
-        Assert.Equal("a1", effective[0].Rule.Id);
-        Assert.False(effective[0].IsReferenced);
-        Assert.Equal("b1", effective[1].Rule.Id);
-        Assert.True(effective[1].IsReferenced);
-        Assert.Equal(WikiSummaryRuleSource.ReferencedSpace, effective[1].Source);
-        Assert.Contains("知识库B", effective[1].DisplayName);
-        Assert.DoesNotContain(effective, r => r.Rule.Id == "b2");
+        var pool = poolStore.Load();
+        Assert.Equal(["a1", "a2", "b1", "b2"], pool.Rules.Select(r => r.Id).ToArray());
+        // 迁移后 shared pool 的规则由勾选控制，均标记为可用
+        Assert.All(pool.Rules, r => Assert.True(r.Enabled));
 
-        // 被引用知识库修改规则内容后，引用方重新加载即生效（规则按文件实时读取，不是拷贝）
-        new WikiSummaryRuleStore(rootB).Save(new WikiSummaryRuleConfig
-        {
-            Rules =
-            [
-                new WikiSummaryRule { Id = "b1", Name = "B 规则", Formats = ["docx"], Skill = "B 新技能" },
-                new WikiSummaryRule { Id = "b2", Name = "B 未引用规则", Formats = ["xlsx"], Skill = "B 技能 2" },
-                new WikiSummaryRule { Id = "b3", Name = "B 新规则", Formats = ["csv"], Skill = "B 技能 3" }
-            ]
-        });
-        var updated = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces);
-        Assert.Equal(2, updated.Count);
-        Assert.Equal("B 新技能", updated[1].Rule.Skill);
+        var selectionA = new WikiSummaryRuleStore(rootA).Load();
+        Assert.Equal(2, selectionA.SchemaVersion);
+        Assert.False(selectionA.IsLegacy);
+        Assert.Equal(["a1", "b1"], selectionA.AppliedRuleIds.ToArray());
+        var selectionB = new WikiSummaryRuleStore(rootB).Load();
+        Assert.Equal(["b1", "b2"], selectionB.AppliedRuleIds.ToArray());
 
-        // 之后勾选 b3 引用：新增生效，b2 仍未引用
-        new WikiSummaryRuleStore(rootA).Save(new WikiSummaryRuleConfig
-        {
-            Rules = [new WikiSummaryRule { Id = "a1", Name = "A 规则", Formats = ["pdf"], Skill = "A 技能" }],
-            ReferencedRules =
-            [
-                new WikiSummaryRuleRef { SpaceId = idB, RuleId = "b1" },
-                new WikiSummaryRuleRef { SpaceId = idB, RuleId = "b3" }
-            ]
-        });
-        var selected = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces);
-        Assert.Equal(3, selected.Count);
-        Assert.Contains(selected, r => r.Rule.Id == "b3" && r.IsReferenced);
-        Assert.DoesNotContain(selected, r => r.Rule.Id == "b2");
+        // A 生效规则 = a1 + b1（a2 旧版停用且未被引用）
+        var effective = WikiSummaryRuleResolver.LoadEffective(rootA, allSpaces, null, poolStore);
+        Assert.Equal(["a1", "b1"], effective.Select(r => r.Rule.Id).ToArray());
+    }
+
+    [Fact]
+    public void RuleSignature_标记默认与规则内容变化()
+    {
+        Assert.Equal("default", WikiSummaryRuleResolver.RuleSignature(null));
+        var rule = new WikiSummaryRule { Id = "r1", Name = "规则", Skill = "技能 A" };
+        var first = WikiSummaryRuleResolver.RuleSignature(rule);
+        Assert.NotEqual("default", first);
+        rule.Skill = "技能 B";
+        Assert.NotEqual(first, WikiSummaryRuleResolver.RuleSignature(rule));
     }
 
     [Fact]
@@ -168,14 +214,16 @@ public sealed class WikiSummaryRuleTests
     }
 
     [Fact]
-    public void PluginRules_收集护栏并参与生效匹配_排在本库与引用之后()
+    public void PluginRules_收集护栏并参与生效匹配_排在共享池已选规则之后()
     {
         using var temp = new TestDirectory();
         var root = temp.SubDirectory("kb");
-        new WikiSummaryRuleStore(root).Save(new WikiSummaryRuleConfig
+        var poolStore = new WikiSummaryRulePoolStore(Path.Combine(temp.Path, "pool.json"));
+        poolStore.Save(new WikiSummaryRulePoolConfig
         {
             Rules = [new WikiSummaryRule { Id = "local1", Name = "本库规则", Formats = ["pdf"], Skill = "本库技能" }]
         });
+        new WikiSummaryRuleStore(root).Save(new WikiSummaryRuleConfig { AppliedRuleIds = ["local1"] });
 
         try
         {
@@ -195,8 +243,8 @@ public sealed class WikiSummaryRuleTests
             WikiPluginSummaryRuleRegistry.SetRules(sanitized);
             Assert.Equal(3, WikiPluginSummaryRuleRegistry.Rules.Count);
 
-            // 生效规则 = 本库 1 条 + 插件启用 2 条（插件的停用规则被过滤）
-            var effective = WikiSummaryRuleResolver.LoadEffective(root, []);
+            // 生效规则 = 共享池已勾选 1 条 + 插件启用 2 条（插件的停用规则被过滤）
+            var effective = WikiSummaryRuleResolver.LoadEffective(root, [], null, poolStore);
             Assert.Equal(3, effective.Count);
             Assert.Equal(WikiSummaryRuleSource.Local, effective[0].Source);
             var pluginRules = effective.Where(r => r.Source == WikiSummaryRuleSource.Plugin).ToList();
@@ -230,7 +278,7 @@ public sealed class WikiSummaryRuleTests
         Directory.CreateDirectory(Path.Combine(temp.Path, ".7z"));
         File.WriteAllText(store.FilePath, "{ not json");
         var config = store.Load();
+        Assert.Empty(config.AppliedRuleIds);
         Assert.Empty(config.Rules);
-        Assert.Empty(config.ReferencedSpaceIds);
     }
 }

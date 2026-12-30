@@ -265,7 +265,7 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
     {
         foreach (var (key, value) in old.Properties)
         {
-            if (key is not ("kb_summary" or "summary_source" or "type_highlights" or "summary_rule_id" or "summary_rule_name")
+            if (key is not ("kb_summary" or "summary_source" or "type_highlights" or "summary_rule_id" or "summary_rule_name" or "summary_rule_signature")
                 && !key.StartsWith("metadata_", StringComparison.Ordinal)) continue;
             entry.Properties.TryAdd(key, value);
         }
@@ -441,21 +441,25 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
             entry.Properties["summary_source"] = "mechanical";
             entry.Properties.Remove("summary_rule_id");
             entry.Properties.Remove("summary_rule_name");
+            entry.Properties.Remove("summary_rule_signature");
             entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
             return entry;
         }
 
-        // 摘要规则匹配：命中的规则变更时需要重新生成（人工编辑永不覆盖）
+        // 摘要规则匹配：命中的规则变更（含同一条规则编辑了技能/筛选条件）时需要重新生成（人工编辑永不覆盖）
         var matched = WikiSummaryRuleResolver.Match(
             ruleContext.Rules, entry, WikiSummaryRuleResolver.UserTagsFor(ruleContext.UserTags, entry));
         var ruleKey = matched?.Rule.Id ?? "default";
+        var ruleSignature = WikiSummaryRuleResolver.RuleSignature(matched?.Rule);
 
-        // 幂等：内容未变、规则未变且上一轮已生成过摘要，直接沿用
+        // 幂等：内容未变、规则及其内容签名未变且上一轮已生成过摘要，直接沿用
         if (entry.Properties.ContainsKey("kb_summary"))
         {
             var source = entry.Properties.GetValueOrDefault("summary_source");
             var existingRule = entry.Properties.GetValueOrDefault("summary_rule_id") ?? "default";
-            if (source == "manual" || string.Equals(existingRule, ruleKey, StringComparison.OrdinalIgnoreCase))
+            var existingSignature = entry.Properties.GetValueOrDefault("summary_rule_signature") ?? "default";
+            if (source == "manual" || (string.Equals(existingRule, ruleKey, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(existingSignature, ruleSignature, StringComparison.OrdinalIgnoreCase)))
                 return entry;
         }
 
@@ -568,11 +572,13 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
                     {
                         item.Entry.Properties["summary_rule_id"] = matched.Rule.Id;
                         item.Entry.Properties["summary_rule_name"] = matched.Rule.Name;
+                        item.Entry.Properties["summary_rule_signature"] = WikiSummaryRuleResolver.RuleSignature(matched.Rule);
                     }
                     else
                     {
                         item.Entry.Properties.Remove("summary_rule_id");
                         item.Entry.Properties.Remove("summary_rule_name");
+                        item.Entry.Properties.Remove("summary_rule_signature");
                     }
                 }
                 else

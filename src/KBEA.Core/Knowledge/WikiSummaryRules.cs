@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using KBEA.Core.Team;
 
 namespace KBEA.Core.Knowledge;
 
@@ -40,7 +41,7 @@ public sealed class WikiSummaryRule
     }
 }
 
-/// <summary>引用的本机其他知识库的单条规则：来源知识库 id + 规则 id（本机规则共享池）。</summary>
+/// <summary>旧版（schema 1）引用的其他知识库规则：仅用于迁移读取。</summary>
 public sealed class WikiSummaryRuleRef
 {
     public string SpaceId { get; set; } = string.Empty;
@@ -48,20 +49,36 @@ public sealed class WikiSummaryRuleRef
     public string RuleId { get; set; } = string.Empty;
 }
 
-/// <summary>单个知识库的摘要规则配置：自有规则 + 引用的本机其他知识库规则（按单条规则勾选）。</summary>
+/// <summary>
+/// 单个知识库的摘要规则选择（<c>.7z/summary-rules.json</c>）：
+/// 新版只保存「应用到本知识库的共享规则 id 列表」；规则本体统一放在本机共享规则池
+/// （<c>%APPDATA%\KBEA\wiki-summary-rules.json</c>），不再区分「本库规则」与「其他库规则」。
+/// 旧版 schema 1 的 Rules / ReferencedRules / ReferencedSpaceIds 仅用于自动迁移。
+/// </summary>
 public sealed class WikiSummaryRuleConfig
+{
+    public int SchemaVersion { get; set; } = 2;
+
+    /// <summary>应用到本知识库的共享规则 id（列表顺序即匹配优先级，第一条命中生效）。</summary>
+    public List<string> AppliedRuleIds { get; set; } = [];
+
+    // —— 旧版（schema 1）字段：仅迁移读取 ——
+    public List<WikiSummaryRule> Rules { get; set; } = [];
+
+    public List<WikiSummaryRuleRef> ReferencedRules { get; set; } = [];
+
+    public List<string> ReferencedSpaceIds { get; set; } = [];
+
+    /// <summary>是否仍是旧版（未迁移到共享规则池 + AppliedRuleIds）。</summary>
+    public bool IsLegacy => SchemaVersion < 2 || Rules.Count > 0 || ReferencedRules.Count > 0 || ReferencedSpaceIds.Count > 0;
+}
+
+/// <summary>本机共享规则池（<c>%APPDATA%\KBEA\wiki-summary-rules.json</c>）：所有本机知识库共用同一份规则。</summary>
+public sealed class WikiSummaryRulePoolConfig
 {
     public int SchemaVersion { get; set; } = 1;
 
     public List<WikiSummaryRule> Rules { get; set; } = [];
-
-    /// <summary>引用的其他知识库规则（SpaceId + RuleId），本机共享所有规则、按需勾选。</summary>
-    public List<WikiSummaryRuleRef> ReferencedRules { get; set; } = [];
-
-    /// <summary>
-    /// 旧版配置（按知识库整库引用）：仅解析时兼容读取，界面不再写入。
-    /// </summary>
-    public List<string> ReferencedSpaceIds { get; set; } = [];
 }
 
 /// <summary>本机知识库引用信息（解析「引用其他知识库的规则」用，由 AppConfiguration.Spaces 投影）。</summary>
@@ -194,16 +211,18 @@ public sealed class WikiSummaryRuleStore
             if (!File.Exists(FilePath)) return new WikiSummaryRuleConfig();
             var config = JsonSerializer.Deserialize<WikiSummaryRuleConfig>(File.ReadAllText(FilePath));
             if (config is null) return new WikiSummaryRuleConfig();
+            config.AppliedRuleIds ??= [];
             config.Rules ??= [];
             config.ReferencedRules ??= [];
             config.ReferencedSpaceIds ??= [];
+            config.AppliedRuleIds = config.AppliedRuleIds
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
             config.ReferencedRules.RemoveAll(r => r is null || string.IsNullOrWhiteSpace(r.SpaceId) || string.IsNullOrWhiteSpace(r.RuleId));
             foreach (var rule in config.Rules)
             {
-                rule.Formats ??= [];
-                rule.Tags ??= [];
-                rule.PathKeywords ??= [];
-                if (string.IsNullOrWhiteSpace(rule.Id)) rule.Id = Guid.NewGuid().ToString("N");
+                NormalizeRule(rule);
             }
             return config;
         }
@@ -220,6 +239,169 @@ public sealed class WikiSummaryRuleStore
         var tmp = FilePath + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(config, JsonOptions));
         File.Move(tmp, FilePath, overwrite: true);
+    }
+
+    internal static void NormalizeRule(WikiSummaryRule rule)
+    {
+        rule.Formats ??= [];
+        rule.Tags ??= [];
+        rule.PathKeywords ??= [];
+        if (string.IsNullOrWhiteSpace(rule.Id)) rule.Id = Guid.NewGuid().ToString("N");
+    }
+}
+
+/// <summary>
+/// 本机共享摘要规则池存储：<c>%APPDATA%\KBEA\wiki-summary-rules.json</c>（测试可传显式路径隔离）。
+/// 规则不再归属某个知识库，所有本机知识库共同读写这一份；各库通过 AppliedRuleIds 选择生效子集。
+/// </summary>
+public sealed class WikiSummaryRulePoolStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public string FilePath { get; }
+
+    public WikiSummaryRulePoolStore(string? filePath = null)
+    {
+        FilePath = string.IsNullOrWhiteSpace(filePath) ? DefaultFilePath() : filePath;
+    }
+
+    /// <summary>本机共享池默认路径；遵循 KBEA_DATA_DIR（便携/测试隔离）。</summary>
+    public static string DefaultFilePath()
+    {
+        var baseDir = MachineIdentity.DataDirOverride;
+        if (string.IsNullOrWhiteSpace(baseDir))
+            baseDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return Path.Combine(baseDir, "KBEA", "wiki-summary-rules.json");
+    }
+
+    public WikiSummaryRulePoolConfig Load()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return new WikiSummaryRulePoolConfig();
+            var config = JsonSerializer.Deserialize<WikiSummaryRulePoolConfig>(File.ReadAllText(FilePath));
+            if (config is null) return new WikiSummaryRulePoolConfig();
+            config.Rules ??= [];
+            config.Rules.RemoveAll(r => r is null);
+            foreach (var rule in config.Rules) WikiSummaryRuleStore.NormalizeRule(rule);
+            return config;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new WikiSummaryRulePoolConfig();
+        }
+    }
+
+    public void Save(WikiSummaryRulePoolConfig config)
+    {
+        var directory = Path.GetDirectoryName(FilePath)!;
+        Directory.CreateDirectory(directory);
+        var tmp = FilePath + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(config, JsonOptions));
+        File.Move(tmp, FilePath, overwrite: true);
+    }
+}
+
+/// <summary>
+/// 旧版（按知识库存储规则）→ 本机共享规则池的自动迁移：
+/// 把各空间旧 <c>.7z/summary-rules.json</c> 的 Rules 合并进共享池，
+/// 并把「旧版自有启用规则 + 旧版引用的规则」转为该空间的 AppliedRuleIds。
+/// 幂等：迁移后各空间 SchemaVersion=2 且旧字段清空，不会重复执行。
+/// </summary>
+public static class WikiSummaryRuleMigration
+{
+    public static void EnsureMigrated(IReadOnlyList<WikiSpaceRef>? allSpaces, WikiSummaryRulePoolStore? poolStore = null)
+    {
+        if (allSpaces is null || allSpaces.Count == 0) return;
+        var store = poolStore ?? new WikiSummaryRulePoolStore();
+
+        var spaces = new List<(WikiSpaceRef Space, string Root, WikiSummaryRuleConfig Config)>();
+        foreach (var space in allSpaces)
+        {
+            if (string.IsNullOrWhiteSpace(space.Path)) continue;
+            try
+            {
+                var root = Path.GetFullPath(space.Path);
+                if (!Directory.Exists(root)) continue;
+                var config = new WikiSummaryRuleStore(root).Load();
+                spaces.Add((space, root, config));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException
+                or IOException or UnauthorizedAccessException)
+            {
+                // 单个空间读取失败不影响其他空间迁移
+            }
+        }
+        if (!spaces.Any(s => s.Config.IsLegacy)) return;
+
+        var pool = store.Load();
+        var poolById = new Dictionary<string, WikiSummaryRule>(StringComparer.OrdinalIgnoreCase);
+        var orderedPool = new List<WikiSummaryRule>();
+        foreach (var rule in pool.Rules)
+        {
+            if (poolById.ContainsKey(rule.Id)) continue;
+            poolById[rule.Id] = rule;
+            orderedPool.Add(rule);
+        }
+
+        // 旧字段快照（迁移过程中会清空/改写，先按空间保存）
+        var legacySpaceRules = new Dictionary<string, List<WikiSummaryRule>>(StringComparer.OrdinalIgnoreCase);
+        var legacyOwnEnabledIds = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (space, _, config) in spaces)
+        {
+            if (!config.IsLegacy) continue;
+            var enabled = config.Rules.Where(r => r.Enabled && !string.IsNullOrWhiteSpace(r.Skill)).ToList();
+            legacySpaceRules[space.Id] = enabled;
+            legacyOwnEnabledIds[space.Id] = enabled.Select(r => r.Id).ToList();
+            foreach (var rule in config.Rules)
+            {
+                WikiSummaryRuleStore.NormalizeRule(rule);
+                rule.Enabled = true; // 新版由各知识库「应用到本知识库」勾选控制
+                if (!poolById.TryGetValue(rule.Id, out var existing))
+                {
+                    poolById[rule.Id] = rule;
+                    orderedPool.Add(rule);
+                }
+                else if (string.IsNullOrWhiteSpace(existing.Skill) && !string.IsNullOrWhiteSpace(rule.Skill))
+                {
+                    poolById[rule.Id] = rule;
+                    orderedPool[orderedPool.IndexOf(existing)] = rule;
+                }
+            }
+        }
+
+        foreach (var (space, root, config) in spaces)
+        {
+            if (!config.IsLegacy) continue;
+            var applied = new List<string>();
+            void Add(string? id)
+            {
+                if (string.IsNullOrWhiteSpace(id) || !poolById.ContainsKey(id)) return;
+                if (!applied.Contains(id, StringComparer.OrdinalIgnoreCase)) applied.Add(id);
+            }
+
+            if (legacyOwnEnabledIds.TryGetValue(space.Id, out var ownIds))
+                foreach (var id in ownIds) Add(id);
+            foreach (var reference in config.ReferencedRules)
+                Add(reference.RuleId);
+            foreach (var spaceId in config.ReferencedSpaceIds)
+                if (legacySpaceRules.TryGetValue(spaceId, out var rules))
+                    foreach (var rule in rules) Add(rule.Id);
+
+            var migrated = new WikiSummaryRuleConfig
+            {
+                SchemaVersion = 2,
+                AppliedRuleIds = applied
+            };
+            new WikiSummaryRuleStore(root).Save(migrated);
+        }
+
+        pool.Rules = orderedPool;
+        store.Save(pool);
     }
 }
 
@@ -259,101 +441,58 @@ public static class WikiSummaryRuleTemplates
 
 /// <summary>
 /// 摘要规则的生效解析与匹配：
-/// 自有规则按配置顺序优先，未命中再依次尝试引用的其他知识库规则（各库内按顺序），
-/// 最后是第三方插件贡献的规则（<see cref="WikiPluginSummaryRuleRegistry"/>），仍无命中走全局默认提示词。
+/// 本机共享规则池中的规则按本知识库的 <see cref="WikiSummaryRuleConfig.AppliedRuleIds"/> 顺序匹配，
+/// 未命中再尝试第三方插件贡献的规则（<see cref="WikiPluginSummaryRuleRegistry"/>），仍无命中走全局默认提示词。
 /// 筛选条件语义：不同条件组之间为「同时满足」（AND），同一组内为「任一满足」（OR）；无条件组 = 匹配全部。
 /// </summary>
 public static class WikiSummaryRuleResolver
 {
     /// <summary>
-    /// 加载某个知识库的生效规则：本库规则在前，引用的其他知识库规则在后。
-    /// 引用的知识库不可用 / 自引用 / 重复引用会被跳过，不抛异常。
+    /// 加载某个知识库的生效规则：按 AppliedRuleIds 顺序从本机共享规则池取已勾选规则；
+    /// 首次调用会自动把旧版按知识库存储的规则迁移进共享池。任何读取异常都退化为空规则。
     /// </summary>
     public static IReadOnlyList<ResolvedWikiSummaryRule> LoadEffective(
         string spacePath,
-        IReadOnlyList<WikiSpaceRef>? allSpaces,
-        string? selfSpaceId = null)
+        IReadOnlyList<WikiSpaceRef>? allSpaces = null,
+        string? selfSpaceId = null,
+        WikiSummaryRulePoolStore? poolStore = null)
     {
         var result = new List<ResolvedWikiSummaryRule>();
         if (string.IsNullOrWhiteSpace(spacePath)) return result;
 
         var root = Path.GetFullPath(spacePath);
-        var own = new WikiSummaryRuleStore(root).Load();
+        var store = poolStore ?? new WikiSummaryRulePoolStore();
+        try
+        {
+            WikiSummaryRuleMigration.EnsureMigrated(allSpaces, store);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // 迁移失败不阻断摘要流程（仍按现有共享池解析）
+        }
+
         var selfId = selfSpaceId ?? FindSpaceId(allSpaces, root) ?? string.Empty;
         var selfName = allSpaces?.FirstOrDefault(s =>
             string.Equals(s.Id, selfId, StringComparison.OrdinalIgnoreCase))?.Name
             ?? Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
 
-        foreach (var rule in own.Rules)
+        var selection = new WikiSummaryRuleStore(root).Load();
+        var pool = store.Load();
+        var poolById = new Dictionary<string, WikiSummaryRule>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in pool.Rules)
         {
-            if (!rule.Enabled || string.IsNullOrWhiteSpace(rule.Skill)) continue;
+            if (string.IsNullOrWhiteSpace(rule.Id)) continue;
+            poolById.TryAdd(rule.Id, rule);
+        }
+
+        foreach (var ruleId in selection.AppliedRuleIds)
+        {
+            if (!poolById.TryGetValue(ruleId, out var rule)) continue;
+            if (string.IsNullOrWhiteSpace(rule.Skill)) continue;
             result.Add(new ResolvedWikiSummaryRule(rule, selfId, selfName, root, false));
         }
 
-        // 引用的其他知识库规则（本机共享规则池）：按单条规则勾选，来源知识库不可用时跳过
-        var referencedSpaceCache = new Dictionary<string, (WikiSpaceRef Space, string Root, WikiSummaryRuleConfig Config)?>(
-            StringComparer.OrdinalIgnoreCase);
-        var seenReferenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        (WikiSpaceRef Space, string Root, WikiSummaryRuleConfig Config)? ResolveReferencedSpace(string spaceId)
-        {
-            if (referencedSpaceCache.TryGetValue(spaceId, out var cached)) return cached;
-            (WikiSpaceRef, string, WikiSummaryRuleConfig)? resolved = null;
-            var space = allSpaces?.FirstOrDefault(s =>
-                string.Equals(s.Id, spaceId, StringComparison.OrdinalIgnoreCase));
-            if (space is not null && !string.IsNullOrWhiteSpace(space.Path))
-            {
-                try
-                {
-                    var referencedRoot = Path.GetFullPath(space.Path);
-                    if (!string.Equals(referencedRoot, root, StringComparison.OrdinalIgnoreCase)
-                        && Directory.Exists(referencedRoot))
-                    {
-                        resolved = (space, referencedRoot, new WikiSummaryRuleStore(referencedRoot).Load());
-                    }
-                }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
-            }
-            referencedSpaceCache[spaceId] = resolved;
-            return resolved;
-        }
-
-        foreach (var reference in own.ReferencedRules)
-        {
-            if (!seenReferenced.Add($"{reference.SpaceId}|{reference.RuleId}")) continue;
-            var target = ResolveReferencedSpace(reference.SpaceId);
-            if (target is not { } spaceInfo) continue;
-            var rule = spaceInfo.Config.Rules.FirstOrDefault(r =>
-                string.Equals(r.Id, reference.RuleId, StringComparison.OrdinalIgnoreCase));
-            if (rule is null || !rule.Enabled || string.IsNullOrWhiteSpace(rule.Skill)) continue;
-            result.Add(new ResolvedWikiSummaryRule(
-                rule, spaceInfo.Space.Id, spaceInfo.Space.Name, spaceInfo.Root, true,
-                WikiSummaryRuleSource.ReferencedSpace));
-        }
-
-        // 旧版兼容：按知识库整库引用 → 视为引用该库全部启用规则（已单独勾选过的不重复）
-        if (own.ReferencedSpaceIds.Count > 0)
-        {
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { root };
-            foreach (var referencedId in own.ReferencedSpaceIds)
-            {
-                var target = ResolveReferencedSpace(referencedId);
-                if (target is not { } spaceInfo) continue;
-                if (!seenPaths.Add(spaceInfo.Root)) continue;
-                foreach (var rule in spaceInfo.Config.Rules)
-                {
-                    if (!rule.Enabled || string.IsNullOrWhiteSpace(rule.Skill)) continue;
-                    if (own.ReferencedRules.Any(r =>
-                            string.Equals(r.SpaceId, spaceInfo.Space.Id, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(r.RuleId, rule.Id, StringComparison.OrdinalIgnoreCase))) continue;
-                    result.Add(new ResolvedWikiSummaryRule(
-                        rule, spaceInfo.Space.Id, spaceInfo.Space.Name, spaceInfo.Root, true,
-                        WikiSummaryRuleSource.ReferencedSpace));
-                }
-            }
-        }
-
-        // 第三方插件贡献的专题摘要规则：排在引用知识库之后、全局默认提示词之前
+        // 第三方插件贡献的专题摘要规则：排在共享池已选规则之后、全局默认提示词之前
         foreach (var pluginRule in WikiPluginSummaryRuleRegistry.Rules)
         {
             if (!pluginRule.Rule.Enabled || string.IsNullOrWhiteSpace(pluginRule.Rule.Skill)) continue;
@@ -361,6 +500,24 @@ public static class WikiSummaryRuleResolver
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// 规则签名：id + 名称 + 筛选条件 + 技能文本的哈希。
+    /// 专题层幂等跳过用签名而非仅 rule id——用户编辑同一条规则的技能/条件后重跑会重新生成摘要。
+    /// </summary>
+    public static string RuleSignature(WikiSummaryRule? rule)
+    {
+        if (rule is null) return "default";
+        var builder = new System.Text.StringBuilder();
+        builder.Append(rule.Id).Append('\n')
+            .Append(rule.Name).Append('\n')
+            .Append(string.Join(',', rule.Formats)).Append('\n')
+            .Append(string.Join(',', rule.Tags)).Append('\n')
+            .Append(string.Join(',', rule.PathKeywords)).Append('\n')
+            .Append(rule.Skill);
+        var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(builder.ToString()));
+        return Convert.ToHexString(bytes)[..16].ToLowerInvariant();
     }
 
     private static string? FindSpaceId(IReadOnlyList<WikiSpaceRef>? allSpaces, string root)

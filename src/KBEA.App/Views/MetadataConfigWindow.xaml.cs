@@ -15,8 +15,8 @@ namespace KBEA.App.Views;
 /// 知识 WIKI 面板：
 /// <list type="bullet">
 /// <item>运行状态页：整体构建概览 + 各知识库三层级（基础/类型/专题）进度与插件明细 + 自动执行计划。</item>
-/// <item>专题摘要规则页：为当前知识库配置专题层摘要技能（按文件类型/标签/路径等元数据筛选 + 技能模板），
-/// 支持引用本机其他知识库的规则，并展示第三方插件贡献的专题规则（只读）。</item>
+/// <item>专题摘要规则页：本机所有知识库共享同一份规则池（按文件类型/标签/路径等元数据筛选 + 技能模板），
+/// 当前知识库通过勾选决定应用哪些规则；同时展示第三方插件贡献的专题规则（只读）。</item>
 /// </list>
 /// </summary>
 public partial class MetadataConfigWindow : Window
@@ -610,20 +610,28 @@ public partial class MetadataConfigWindow : Window
 
     // ==================== 专题摘要规则页 ====================
 
-    /// <summary>规则文件随空间的 .7z 走；远程/团队引用空间落在本机镜像目录。</summary>
-    private static WikiSummaryRuleStore StoreFor(SpaceDefinition space) =>
+    /// <summary>当前知识库的规则选择文件（.7z/summary-rules.json，仅记录 AppliedRuleIds）。</summary>
+    private static WikiSummaryRuleStore SelectionStoreFor(SpaceDefinition space) =>
         new(SpaceMount.Of(space));
 
+    /// <summary>本机共享规则池（所有知识库共用同一份规则本体）。</summary>
+    private static WikiSummaryRulePoolStore PoolStore => new();
+
+    private static List<SpaceDefinition> AllLocalSpaces(AppConfiguration? configuration, IReadOnlyList<SpaceDefinition> fallback)
+    {
+        if (configuration is null) return [.. fallback];
+        return configuration.Spaces.Where(s => !string.IsNullOrWhiteSpace(s.Path)).ToList();
+    }
+
     private IReadOnlyList<WikiSpaceRef> AllSpaces() =>
-        (_configuration?.Spaces ?? _spaces)
-            .Where(s => !string.IsNullOrWhiteSpace(s.Path))
+        AllLocalSpaces(_configuration, _spaces)
             .Select(s => new WikiSpaceRef(s.Id.ToString(), s.Name, SpaceMount.Of(s)))
             .ToList();
 
-    /// <summary>保存规则并刷新进程内配置快照（App 进程内单条「更新」会立即使用新规则）。</summary>
-    private void SaveRules(SpaceDefinition space, WikiSummaryRuleConfig config)
+    /// <summary>保存当前知识库的规则勾选，并刷新进程内配置快照。</summary>
+    private void SaveSelection(SpaceDefinition space, WikiSummaryRuleConfig config)
     {
-        StoreFor(space).Save(config);
+        SelectionStoreFor(space).Save(config);
         if (_configuration is not null)
             WikiSemanticOptionsProvider.Update(_configuration);
     }
@@ -671,7 +679,7 @@ public partial class MetadataConfigWindow : Window
         if (RulesPage.Visibility == Visibility.Visible) RefreshRulesTab();
     }
 
-    /// <summary>重绘当前知识库的专题摘要规则页（本库规则 / 引用其他知识库 / 插件规则）。</summary>
+    /// <summary>重绘当前知识库的专题摘要规则页（统一共享规则池 + 插件规则）。</summary>
     private void RefreshRulesTab()
     {
         RulesContentPanel.Children.Clear();
@@ -700,23 +708,25 @@ public partial class MetadataConfigWindow : Window
             ToolTip = SpaceMount.Of(space)
         });
         heading.Children.Add(SettingsUi.Hint(
-            "为专题层（语义摘要）配置摘要技能：按文件类型、标签、路径等元数据筛选文件，命中后用技能文本生成摘要。" +
-            "匹配顺序：本库规则 → 引用知识库规则 → 插件规则 → 全局默认提示词。规则保存后在下次专题层运行时生效" +
+            "规则保存在本机共享规则池，所有本机知识库共用同一份规则；勾选即应用到当前知识库。" +
+            "匹配顺序：已勾选的共享规则 → 插件规则 → 全局默认提示词。保存/勾选后在下次专题层（语义摘要）运行时生效" +
             "（到「运行状态」点专题层「重跑」可立即应用）。",
             new Thickness(0, 8, 0, 0)));
         RulesContentPanel.Children.Add(heading);
 
-        var config = StoreFor(space).Load();
-        BuildOwnRulesCard(space, config);
-        BuildReferencesCard(space, config);
+        // 先迁移旧版本规则（若有）再读取共享池与当前库勾选
+        try { WikiSummaryRuleMigration.EnsureMigrated(AllSpaces()); } catch (Exception ex) { DiagLog.Write($"[WIKI规则] 迁移失败：{ex.Message}"); }
+        var selection = SelectionStoreFor(space).Load();
+        BuildRulesCard(space, selection);
         BuildPluginRulesCard();
     }
 
-    /// <summary>本库规则卡片：摘要统计 + 新增按钮 + 规则列表 + 内联编辑区。</summary>
-    private void BuildOwnRulesCard(SpaceDefinition space, WikiSummaryRuleConfig config)
+    /// <summary>共享规则卡片：摘要统计 + 新增按钮 + 全部规则列表（勾选应用到本库）+ 内联编辑区。</summary>
+    private void BuildRulesCard(SpaceDefinition space, WikiSummaryRuleConfig selection)
     {
-        var card = SettingsUi.AddCard(RulesContentPanel, "本库规则",
-            "规则按列表顺序匹配，第一条命中的规则生效；停用的规则不参与匹配。多个条件组之间为「同时满足」，同组内为「任一满足」；筛选条件全留空表示匹配全部文件（兜底）。");
+        var pool = PoolStore.Load();
+        var card = SettingsUi.AddCard(RulesContentPanel, "摘要规则",
+            "本机所有知识库共享同一份规则池：勾选「应用到本知识库」即生效，可新增、编辑、删除规则；规则按列表顺序匹配，第一条命中的生效。筛选条件组之间为「同时满足」、同组内为「任一满足」，全留空表示匹配全部文件（兜底）。");
 
         var topRow = new Grid { Margin = new Thickness(0, 0, 0, 10) };
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -739,7 +749,7 @@ public partial class MetadataConfigWindow : Window
             Style = (Style)FindResource("PrimaryButton"),
             Padding = new Thickness(14, 6, 14, 6),
             FontSize = 12,
-            ToolTip = "为当前知识库添加一条专题摘要规则（筛选条件 + 摘要技能）"
+            ToolTip = "新增一条共享摘要规则，并自动应用到当前知识库"
         };
         addButton.Click += (_, _) => OpenRuleEditor(space, null);
         Grid.SetColumn(addButton, 1);
@@ -748,15 +758,15 @@ public partial class MetadataConfigWindow : Window
 
         _ruleListHost = new StackPanel();
         card.Children.Add(_ruleListHost);
-        if (config.Rules.Count == 0)
+        if (pool.Rules.Count == 0)
         {
             _ruleListHost.Children.Add(BuildEmptyPanel(
-                "还没有配置本库规则。点击「新增规则」创建第一条，或直接使用全局默认提示词生成摘要。"));
+                "还没有共享规则。点击「新增规则」创建第一条并自动应用到当前知识库，或直接使用全局默认提示词生成摘要。"));
         }
         else
         {
-            for (var i = 0; i < config.Rules.Count; i++)
-                _ruleListHost.Children.Add(BuildRuleRow(space, config.Rules[i], i, config.Rules.Count));
+            for (var i = 0; i < pool.Rules.Count; i++)
+                _ruleListHost.Children.Add(BuildRuleRow(space, selection, pool.Rules[i], i, pool.Rules.Count));
         }
 
         _ruleEditorHost = new ContentControl { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
@@ -768,15 +778,17 @@ public partial class MetadataConfigWindow : Window
     private void UpdateRulesSummaryText(SpaceDefinition space)
     {
         if (_rulesSummaryText is null) return;
-        var config = StoreFor(space).Load();
+        var pool = PoolStore.Load();
+        var selection = SelectionStoreFor(space).Load();
         var effective = WikiSummaryRuleResolver.LoadEffective(SpaceMount.Of(space), AllSpaces());
+        var applied = selection.AppliedRuleIds.Count(id => pool.Rules.Any(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase)));
         var pluginCount = WikiPluginSummaryRuleRegistry.Rules.Count(r => r.Rule.Enabled && !string.IsNullOrWhiteSpace(r.Rule.Skill));
         _rulesSummaryText.Text =
-            $"本库 {config.Rules.Count(r => r.Enabled)}/{config.Rules.Count} 条启用 · 引用 {config.ReferencedRules.Count} 条规则 · 插件 {pluginCount} 条 · 当前生效 {effective.Count} 条";
+            $"共享规则 {pool.Rules.Count} 条 · 已应用到本知识库 {applied} 条 · 插件 {pluginCount} 条 · 当前生效 {effective.Count} 条";
     }
 
-    /// <summary>构造单条规则行：启用开关、名称、筛选条件胶囊、技能预览与操作按钮。</summary>
-    private FrameworkElement BuildRuleRow(SpaceDefinition space, WikiSummaryRule rule, int index, int count)
+    /// <summary>构造单条共享规则行：应用勾选、名称、筛选条件胶囊、技能预览与操作按钮。</summary>
+    private FrameworkElement BuildRuleRow(SpaceDefinition space, WikiSummaryRuleConfig selection, WikiSummaryRule rule, int index, int count)
     {
         var border = new Border
         {
@@ -790,16 +802,16 @@ public partial class MetadataConfigWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         border.Child = grid;
 
-        var enabledBox = new CheckBox
+        var appliedBox = new CheckBox
         {
-            IsChecked = rule.Enabled,
+            IsChecked = selection.AppliedRuleIds.Contains(rule.Id, StringComparer.OrdinalIgnoreCase),
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 2, 10, 0),
-            ToolTip = "启用 / 停用该规则"
+            ToolTip = "应用到当前知识库"
         };
-        enabledBox.Checked += (_, _) => SetRuleEnabled(space, rule.Id, true);
-        enabledBox.Unchecked += (_, _) => SetRuleEnabled(space, rule.Id, false);
-        grid.Children.Add(enabledBox);
+        appliedBox.Checked += (_, _) => SetRuleApplied(space, rule.Id, true);
+        appliedBox.Unchecked += (_, _) => SetRuleApplied(space, rule.Id, false);
+        grid.Children.Add(appliedBox);
 
         var text = new StackPanel();
         text.Children.Add(new TextBlock
@@ -831,10 +843,10 @@ public partial class MetadataConfigWindow : Window
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(10, 0, 0, 0)
         };
-        actions.Children.Add(RuleActionButton("↑", "上移（提高匹配优先级）", () => MoveRule(space, rule.Id, -1), index > 0));
-        actions.Children.Add(RuleActionButton("↓", "下移（降低匹配优先级）", () => MoveRule(space, rule.Id, 1), index < count - 1));
-        actions.Children.Add(RuleActionButton("编辑", "编辑这条规则的筛选条件与摘要技能", () => OpenRuleEditor(space, rule)));
-        actions.Children.Add(RuleActionButton("删除", "删除这条规则", () => DeleteRule(space, rule)));
+        actions.Children.Add(RuleActionButton("↑", "上移（提高匹配优先级）", () => MoveRule(rule.Id, -1), index > 0));
+        actions.Children.Add(RuleActionButton("↓", "下移（降低匹配优先级）", () => MoveRule(rule.Id, 1), index < count - 1));
+        actions.Children.Add(RuleActionButton("编辑", "编辑这条规则的筛选条件与摘要技能（本机所有知识库共享）", () => OpenRuleEditor(space, rule)));
+        actions.Children.Add(RuleActionButton("删除", "从本机共享规则池删除这条规则", () => DeleteRule(space, rule)));
         Grid.SetColumn(actions, 2);
         grid.Children.Add(actions);
 
@@ -883,39 +895,64 @@ public partial class MetadataConfigWindow : Window
         return button;
     }
 
-    private void SetRuleEnabled(SpaceDefinition space, string ruleId, bool enabled)
+    /// <summary>勾选/取消「应用到当前知识库」：只改当前空间 .7z/summary-rules.json 的 AppliedRuleIds。</summary>
+    private void SetRuleApplied(SpaceDefinition space, string ruleId, bool applied)
     {
-        var store = StoreFor(space);
+        var store = SelectionStoreFor(space);
         var config = store.Load();
-        var target = config.Rules.FirstOrDefault(r => string.Equals(r.Id, ruleId, StringComparison.OrdinalIgnoreCase));
-        if (target is null) return;
-        target.Enabled = enabled;
-        SaveRules(space, config);
+        var exists = config.AppliedRuleIds.Contains(ruleId, StringComparer.OrdinalIgnoreCase);
+        if (applied)
+        {
+            if (!exists) config.AppliedRuleIds.Add(ruleId);
+        }
+        else
+        {
+            config.AppliedRuleIds.RemoveAll(id => string.Equals(id, ruleId, StringComparison.OrdinalIgnoreCase));
+        }
+        SaveSelection(space, config);
         UpdateRulesSummaryText(space);
+        StatusChanged?.Invoke(this, applied
+            ? $"已将该规则应用到“{space.Name}”：下次专题层运行时生效。"
+            : $"已取消该规则在“{space.Name}”的应用。");
     }
 
-    private void MoveRule(SpaceDefinition space, string ruleId, int delta)
+    /// <summary>调整共享规则池的匹配顺序（对所有知识库生效。已在各库勾选的规则按新顺序匹配）。</summary>
+    private void MoveRule(string ruleId, int delta)
     {
-        var store = StoreFor(space);
-        var config = store.Load();
-        var index = config.Rules.FindIndex(r => string.Equals(r.Id, ruleId, StringComparison.OrdinalIgnoreCase));
+        var pool = PoolStore.Load();
+        var index = pool.Rules.FindIndex(r => string.Equals(r.Id, ruleId, StringComparison.OrdinalIgnoreCase));
         var next = index + delta;
-        if (index < 0 || next < 0 || next >= config.Rules.Count) return;
-        (config.Rules[index], config.Rules[next]) = (config.Rules[next], config.Rules[index]);
-        SaveRules(space, config);
+        if (index < 0 || next < 0 || next >= pool.Rules.Count) return;
+        (pool.Rules[index], pool.Rules[next]) = (pool.Rules[next], pool.Rules[index]);
+        PoolStore.Save(pool);
         RefreshRulesTab();
     }
 
     private void DeleteRule(SpaceDefinition space, WikiSummaryRule rule)
     {
-        if (MessageBox.Show(this, $"确定删除规则“{rule.Name}”吗？", "删除摘要规则",
-                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        var store = StoreFor(space);
-        var config = store.Load();
-        config.Rules.RemoveAll(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-        SaveRules(space, config);
+        if (MessageBox.Show(this,
+                $"确定从本机共享规则池删除规则“{rule.Name}”吗？删除后所有本机知识库都将不再可见/生效。",
+                "删除摘要规则", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+        var pool = PoolStore.Load();
+        pool.Rules.RemoveAll(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
+        PoolStore.Save(pool);
+
+        // 清理各知识库的勾选，避免留下失效 id
+        foreach (var local in AllLocalSpaces(_configuration, _spaces))
+        {
+            try
+            {
+                var selection = SelectionStoreFor(local).Load();
+                if (selection.AppliedRuleIds.RemoveAll(id => string.Equals(id, rule.Id, StringComparison.OrdinalIgnoreCase)) > 0)
+                    SaveSelection(local, selection);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                DiagLog.Write($"[WIKI规则] 清理“{local.Name}”失效勾选失败：{ex.Message}");
+            }
+        }
         RefreshRulesTab();
-        StatusChanged?.Invoke(this, $"已删除“{space.Name}”的摘要规则“{rule.Name}”。");
+        StatusChanged?.Invoke(this, $"已从本机共享规则池删除规则“{rule.Name}”。");
     }
 
     /// <summary>打开内联规则编辑区（新增或编辑）：名称、筛选条件与摘要技能模板。</summary>
@@ -959,7 +996,7 @@ public partial class MetadataConfigWindow : Window
             FontWeight = FontWeights.SemiBold
         });
         panel.Children.Add(SettingsUi.Hint(
-            "规则只作用于当前知识库。填写筛选条件与摘要技能（新建时已预填模板，可直接修改）。",
+            "规则保存在本机共享规则池，所有本机知识库共用；新建规则会自动应用到当前知识库，已有规则是否生效由各库的勾选决定。",
             new Thickness(0, 3, 0, 10)));
 
         var nameBox = MakeSingleLineInput(rule.Name);
@@ -1060,17 +1097,30 @@ public partial class MetadataConfigWindow : Window
             rule.PathKeywords = ParseRuleList(keywordsBox.Text);
             rule.Skill = skillBox.Text;
 
-            var store = StoreFor(space);
-            var config = store.Load();
+            rule.Enabled = true; // 新版由各知识库的勾选控制是否应用
+            var pool = PoolStore.Load();
             var index = existing is null
                 ? -1
-                : config.Rules.FindIndex(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-            if (index >= 0) config.Rules[index] = rule;
-            else config.Rules.Add(rule);
-            SaveRules(space, config);
+                : pool.Rules.FindIndex(r => string.Equals(r.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0) pool.Rules[index] = rule;
+            else pool.Rules.Add(rule);
+            PoolStore.Save(pool);
+
+            // 新建规则自动应用到当前知识库；编辑已有规则不改动各库原有勾选
+            if (existing is null)
+            {
+                var selection = SelectionStoreFor(space).Load();
+                if (!selection.AppliedRuleIds.Contains(rule.Id, StringComparer.OrdinalIgnoreCase))
+                    selection.AppliedRuleIds.Add(rule.Id);
+                SaveSelection(space, selection);
+            }
+            else if (_configuration is not null)
+            {
+                WikiSemanticOptionsProvider.Update(_configuration);
+            }
             CloseRuleEditor();
             RefreshRulesTab();
-            StatusChanged?.Invoke(this, $"已保存“{space.Name}”的摘要规则“{name}”：下次专题层运行时生效。");
+            StatusChanged?.Invoke(this, $"已保存共享规则“{name}”：下次专题层运行时生效（已勾选该规则的知识库会按新内容重新生成）。");
         };
 
         _ruleEditorHost.Content = editor;
@@ -1125,175 +1175,12 @@ public partial class MetadataConfigWindow : Window
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    /// <summary>
-    /// 引用其他知识库规则卡片：把本机其他知识库已建立的规则逐条列出，勾选即可引用（相当于本机共享规则池）。
-    /// 被引用规则修改后在下次解析时实时生效，不复制副本。
-    /// </summary>
-    private void BuildReferencesCard(SpaceDefinition space, WikiSummaryRuleConfig config)
-    {
-        var card = SettingsUi.AddCard(RulesContentPanel, "引用本机其他知识库的规则",
-            "把本机其他知识库已建立的规则逐条列出，按需勾选引用（本机共享所有规则）；被引用规则改动会实时生效，不复制副本。引用规则排在本库规则之后、插件规则之前。");
-
-        var others = (_configuration?.Spaces ?? _spaces)
-            .Where(s => !string.IsNullOrWhiteSpace(s.Path))
-            .Where(s => s.Id != space.Id)
-            .Where(s => !string.Equals(SafeFullPath(SpaceMount.Of(s)), SafeFullPath(SpaceMount.Of(space)),
-                StringComparison.OrdinalIgnoreCase))
-            .ToList();
-
-        if (others.Count == 0)
-        {
-            card.Children.Add(BuildEmptyPanel("本机没有其他知识库可引用。"));
-            return;
-        }
-
-        var candidates = new List<(SpaceDefinition Space, WikiSummaryRule Rule)>();
-        foreach (var other in others)
-        {
-            var otherConfig = StoreFor(other).Load();
-            // 只列出已建立（名称非空且技能非空）的规则；停用的规则显示为不可勾选
-            foreach (var rule in otherConfig.Rules)
-            {
-                if (string.IsNullOrWhiteSpace(rule.Name) && string.IsNullOrWhiteSpace(rule.Skill)) continue;
-                candidates.Add((other, rule));
-            }
-        }
-
-        if (candidates.Count == 0)
-        {
-            card.Children.Add(BuildEmptyPanel("本机其他知识库还没有建立规则。先在对应知识库的「本库规则」中创建规则，这里就会列出供勾选引用。"));
-            return;
-        }
-
-        foreach (var (other, rule) in candidates)
-        {
-            var spaceId = other.Id.ToString();
-            var usable = rule.Enabled && !string.IsNullOrWhiteSpace(rule.Skill);
-            var referenced = !string.IsNullOrWhiteSpace(rule.Id) && config.ReferencedRules.Any(r =>
-                string.Equals(r.SpaceId, spaceId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(r.RuleId, rule.Id, StringComparison.OrdinalIgnoreCase));
-
-            var row = new Border
-            {
-                Style = (Style)FindResource("WikiSoftPanel"),
-                Margin = new Thickness(0, 0, 0, 8),
-                Opacity = usable ? 1.0 : 0.55
-            };
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.Child = grid;
-
-            var check = new CheckBox
-            {
-                IsChecked = referenced,
-                IsEnabled = usable,
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 2, 10, 0),
-                ToolTip = usable ? "勾选即引用这条规则" : "该规则已停用或技能为空，启用后才可以引用"
-            };
-            check.Checked += (_, _) => ToggleRuleReference(space, other, rule, true);
-            check.Unchecked += (_, _) => ToggleRuleReference(space, other, rule, false);
-            grid.Children.Add(check);
-
-            var body = new StackPanel();
-            var header = new StackPanel { Orientation = Orientation.Horizontal };
-            header.Children.Add(new TextBlock
-            {
-                Text = string.IsNullOrWhiteSpace(rule.Name) ? "（未命名规则）" : rule.Name,
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            if (!rule.Enabled)
-            {
-                header.Children.Add(new TextBlock
-                {
-                    Text = "（已停用）",
-                    FontSize = 11,
-                    Foreground = SettingsUi.SecondaryText(),
-                    Margin = new Thickness(6, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-            header.Children.Add(new Border
-            {
-                Background = (Brush)FindResource("AccentSoftBrush"),
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(6, 1, 6, 1),
-                Margin = new Thickness(8, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = SpaceMount.Of(other),
-                Child = new TextBlock
-                {
-                    Text = other.Name,
-                    FontSize = 10,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = (Brush)FindResource("AccentStrongBrush")
-                }
-            });
-            body.Children.Add(header);
-
-            var chips = new WrapPanel { Margin = new Thickness(0, 5, 0, 4) };
-            foreach (var chip in BuildFilterChipElements(rule)) chips.Children.Add(chip);
-            body.Children.Add(chips);
-
-            var preview = rule.Skill.Replace('\r', ' ').Replace('\n', ' ').Trim();
-            if (preview.Length > 100) preview = preview[..100] + "…";
-            body.Children.Add(new TextBlock
-            {
-                Text = "技能：" + preview,
-                FontSize = 11.5,
-                Foreground = SettingsUi.SecondaryText(),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = rule.Skill
-            });
-
-            Grid.SetColumn(body, 1);
-            grid.Children.Add(body);
-            card.Children.Add(row);
-        }
-    }
-
-    private static string SafeFullPath(string path)
-    {
-        try { return Path.GetFullPath(path); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return path; }
-    }
-
-    private void ToggleRuleReference(SpaceDefinition space, SpaceDefinition other, WikiSummaryRule rule, bool referenced)
-    {
-        var store = StoreFor(space);
-        var config = store.Load();
-        var spaceId = other.Id.ToString();
-        if (referenced)
-        {
-            if (!config.ReferencedRules.Any(r =>
-                    string.Equals(r.SpaceId, spaceId, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(r.RuleId, rule.Id, StringComparison.OrdinalIgnoreCase)))
-            {
-                config.ReferencedRules.Add(new WikiSummaryRuleRef { SpaceId = spaceId, RuleId = rule.Id });
-            }
-        }
-        else
-        {
-            config.ReferencedRules.RemoveAll(r =>
-                string.Equals(r.SpaceId, spaceId, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(r.RuleId, rule.Id, StringComparison.OrdinalIgnoreCase));
-        }
-        SaveRules(space, config);
-        UpdateRulesSummaryText(space);
-        StatusChanged?.Invoke(this, referenced
-            ? $"已引用“{other.Name}”的规则“{rule.Name}”。"
-            : $"已取消引用“{other.Name}”的规则“{rule.Name}”。");
-    }
 
     /// <summary>插件提供的规则卡片（只读）：展示第三方插件经 IWikiSummaryRuleContribution 贡献的专题规则。</summary>
     private void BuildPluginRulesCard()
     {
         var card = SettingsUi.AddCard(RulesContentPanel, "插件提供的规则",
-            "第三方插件实现 IWikiSummaryRuleContribution 并在 plugin.json 声明 wikisummaryrule 能力后，其规则自动列入此处并参与匹配（只读，随插件启停生效；排在本库与引用规则之后）。");
+            "第三方插件实现 IWikiSummaryRuleContribution 并在 plugin.json 声明 wikisummaryrule 能力后，其规则自动列入此处并参与匹配（只读，随插件启停生效；排在共享池已勾选规则之后）。");
 
         var rules = WikiPluginSummaryRuleRegistry.Rules;
         if (rules.Count == 0)

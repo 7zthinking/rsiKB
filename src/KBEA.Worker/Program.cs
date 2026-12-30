@@ -39,7 +39,15 @@ internal static class Program
         LoadPlugins();
 
         var spaces = LoadSpaces(options.ConfigPath);
-        var scheduler = new MetadataScheduler(jobStore, () => spaces);
+        // 每次校验定时计划/执行任务前都重读配置：设置页改了模型、知识库或专题层配置后无需重启 Worker
+        var scheduler = new MetadataScheduler(jobStore, () =>
+        {
+            spaces = LoadSpaces(options.ConfigPath);
+            return spaces;
+        })
+        {
+            BeforeJob = () => spaces = LoadSpaces(options.ConfigPath)
+        };
 
         using var shutdown = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>

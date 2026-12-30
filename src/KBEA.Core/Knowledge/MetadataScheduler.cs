@@ -19,6 +19,12 @@ public sealed class MetadataScheduler
     /// <summary>定时检查间隔。</summary>
     public TimeSpan ScheduleCheckInterval { get; set; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// 每个任务开始执行前调用：Worker 用于重新读取配置快照（模型端点、专题层设置、空间列表），
+    /// 避免 Worker 启动后用户在设置里新增/修改模型、知识库或摘要规则时仍用旧快照。
+    /// </summary>
+    public Action? BeforeJob { get; set; }
+
     public MetadataScheduler(MetadataJobStore jobs, Func<IReadOnlyList<SpaceDefinitionLite>>? spaceProvider = null)
     {
         _jobs = jobs;
@@ -44,6 +50,8 @@ public sealed class MetadataScheduler
     {
         try
         {
+            BeforeJob?.Invoke();
+
             // 文件清单索引层：建 SQLite file_index/file_fts（文件浏览与全文检索底座）。
             // 与元数据整理同在 Worker 进程执行——App 侧不再同步跑全量扫描（大目录会卡 UI）。
             if (job.Kind == MetadataJobKind.Index)
