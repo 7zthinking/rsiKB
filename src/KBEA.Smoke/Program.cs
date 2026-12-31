@@ -91,7 +91,7 @@ try
             while (DateTime.UtcNow < deadline && panel is null)
             {
                 Thread.Sleep(400);
-                panel = FindWindowByName(window, "知识WIKI元数据");
+                panel = FindWindowByName(window, "知识 WIKI");
             }
             Console.WriteLine(panel is not null ? "PASS 元数据面板已打开" : "FAIL 未找到元数据面板窗口");
             if (panel is not null)
