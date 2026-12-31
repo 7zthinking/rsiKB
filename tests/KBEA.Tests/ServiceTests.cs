@@ -20,6 +20,17 @@ public class AutoStartManagerTests
     }
 
     [Fact]
+    public void BuildCommand_WithConfigPath_AppendsConfigArgument()
+    {
+        const string exe = @"C:\Apps\KBEA\KBEA.Worker.exe";
+        const string db = @"C:\Data\jobs.db";
+        const string cfg = @"C:\Data\workspaces.json";
+        Assert.Equal(
+            $"\"{exe}\" --standalone --db \"{db}\" --config \"{cfg}\"",
+            AutoStartManager.BuildCommand(exe, db, cfg));
+    }
+
+    [Fact]
     public void RunKeyPath_IsCurrentUserRun()
     {
         Assert.Equal(@"Software\Microsoft\Windows\CurrentVersion\Run", AutoStartManager.RunKeyPath);

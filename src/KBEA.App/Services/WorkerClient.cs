@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using KBEA.Core.Knowledge;
+using KBEA.Core.Storage;
+using KBEA.Core.Versioning;
 
 namespace KBEA.App.Services;
 
@@ -33,10 +35,19 @@ public interface IWorkerClient
 public sealed class WorkerClient : IWorkerClient, IDisposable
 {
     private readonly MetadataJobStore _jobs;
+    private readonly string? _configPath;
     private Process? _worker;
 
-    public WorkerClient()
+    /// <summary>
+    /// 当前 App 进程使用的 workspaces.json 路径（静态记录，供设置页「重启后台服务」与
+    /// 自启注册复用）：Worker 必须读同一份配置，否则会报「没配大模型」之类的假象。
+    /// </summary>
+    public static string? ActiveConfigPath { get; private set; }
+
+    public WorkerClient(WorkspaceStore? store = null)
     {
+        _configPath = store?.ConfigPath;
+        ActiveConfigPath = _configPath;
         _jobs = new MetadataJobStore();
         _jobs.Initialize();
     }
@@ -87,17 +98,80 @@ public sealed class WorkerClient : IWorkerClient, IDisposable
         if (IsWorkerRunning) return true;
 
         // 上一次 App 退出后 Worker 仍在运行（常驻设计）：按进程名复用已有实例，
-        // 避免拉起双 Worker 抢 MCP 服务端口与任务队列
+        // 避免拉起双 Worker 抢 MCP 服务端口与任务队列。
+        // 但升级覆盖后旧进程仍在跑旧逻辑（0.8.4 的 Worker 只在启动时读一次配置，
+        // 配完模型也会一直报「没配大模型、专题层跳过」），且自定义 --config 的
+        // 进程会读错配置——复用前必须校验版本/路径/映像更新时间，不一致就重启。
         var existing = Process.GetProcessesByName("KBEA.Worker").FirstOrDefault(p => !p.HasExited);
         if (existing is not null)
         {
-            _worker = existing;
-            return true;
+            var target = ResolveWorkerPath();
+            if (target is not null && ShouldReplaceExisting(existing, target))
+            {
+                if (KillProcess(existing))
+                {
+                    existing = null;
+                }
+                else
+                {
+                    // 杀不掉（权限不足/卡死）时保守复用，避免起第二个 Worker 抢端口
+                    _worker = existing;
+                    return true;
+                }
+            }
+            else
+            {
+                _worker = existing;
+                return true;
+            }
         }
 
         var path = ResolveWorkerPath();
         if (path is null) return false;
 
+        _worker = LaunchWorker(path, _jobs.DatabasePath);
+        return _worker is not null;
+    }
+
+    /// <summary>运行中的 Worker 是否应被替换（版本/路径/映像更新时间不一致）。</summary>
+    private static bool ShouldReplaceExisting(Process existing, string targetPath)
+    {
+        string? runningExe = null;
+        string? runningVersion = null;
+        DateTime? started = null;
+        try
+        {
+            var module = existing.MainModule;
+            runningExe = module?.FileName;
+            runningVersion = module?.FileVersionInfo?.ProductVersion;
+            started = existing.StartTime.ToUniversalTime();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception
+            or NotSupportedException or UnauthorizedAccessException)
+        {
+            // 读不到进程映像信息（权限/已退出）：仅凭能拿到的项判断
+        }
+
+        DateTime? written = null;
+        try
+        {
+            if (File.Exists(targetPath)) written = File.GetLastWriteTimeUtc(targetPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        var mismatch = WorkerProcessPolicy.DescribeMismatch(
+            targetPath, runningExe, started, written, runningVersion, AppVersion.Version);
+        if (mismatch is null) return false;
+
+        DiagLog.Write($"[Worker] 重启已运行的 Worker：{mismatch}");
+        return true;
+    }
+
+    /// <summary>拉起 Worker 进程（统一传 --db 与 --config，保证与 App 读写同一份配置）。</summary>
+    private static Process? LaunchWorker(string path, string databasePath, string? configPath = null)
+    {
         try
         {
             var info = new ProcessStartInfo
@@ -109,15 +183,34 @@ public sealed class WorkerClient : IWorkerClient, IDisposable
                 WorkingDirectory = Path.GetDirectoryName(path)!
             };
             info.ArgumentList.Add("--db");
-            info.ArgumentList.Add(_jobs.DatabasePath);
-
-            _worker = Process.Start(info);
-            return _worker is not null;
+            info.ArgumentList.Add(databasePath);
+            var config = configPath ?? ActiveConfigPath;
+            if (!string.IsNullOrWhiteSpace(config))
+            {
+                info.ArgumentList.Add("--config");
+                info.ArgumentList.Add(config);
+            }
+            return Process.Start(info);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException
             or System.IO.IOException)
         {
-            return false;
+            return null;
+        }
+    }
+
+    /// <summary>结束指定 Worker 进程；成功返回 true。</summary>
+    private static bool KillProcess(Process process)
+    {
+        try
+        {
+            process.Kill();
+            return process.WaitForExit(4000);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception
+            or NotSupportedException)
+        {
+            return process.HasExited;
         }
     }
 
@@ -153,7 +246,7 @@ public sealed class WorkerClient : IWorkerClient, IDisposable
     /// 重启后台服务进程（设置页「重启后台服务」）：Kill 全部 KBEA.Worker → 重新拉起。
     /// 静态实现以便设置窗口直接调用（不依赖 MainViewModel 实例）。
     /// </summary>
-    public static bool RestartWorker()
+    public static bool RestartWorker(string? configPath = null)
     {
         foreach (var process in Process.GetProcessesByName("KBEA.Worker"))
         {
@@ -169,26 +262,9 @@ public sealed class WorkerClient : IWorkerClient, IDisposable
         }
         var path = ResolveWorkerPath();
         if (path is null) return false;
-        try
-        {
-            var jobs = new MetadataJobStore();
-            jobs.Initialize();
-            var info = new ProcessStartInfo
-            {
-                FileName = path,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                WorkingDirectory = Path.GetDirectoryName(path)!
-            };
-            info.ArgumentList.Add("--db");
-            info.ArgumentList.Add(jobs.DatabasePath);
-            return Process.Start(info) is not null;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
-        {
-            return false;
-        }
+        var jobs = new MetadataJobStore();
+        jobs.Initialize();
+        return LaunchWorker(path, jobs.DatabasePath, configPath) is not null;
     }
 
     public void Dispose()

@@ -154,6 +154,8 @@ internal static class Program
         }
     }
 
+    private static string? _lastLlmStatus;
+
     private static IReadOnlyList<SpaceDefinitionLite> LoadSpaces(string? configPath)
     {
         try
@@ -164,6 +166,7 @@ internal static class Program
             KBEA.Core.Models.LlmSettingsProvider.UpdateConfiguration(configuration);
             // 知识WIKI 语义摘要配置：批量整理跑在 Worker，插件从这里读排除格式与提示词模板
             KBEA.Core.Knowledge.WikiSemanticOptionsProvider.Update(configuration);
+            LogLlmStatusOnce(KBEA.Core.Models.LlmSettingsProvider.Resolve(KBEA.Core.Models.LlmFeatures.WikiSummary));
             return configuration.Spaces
                 .Where(s => !string.IsNullOrWhiteSpace(s.Path))
                 // 远程空间的 .7z/计划在本机镜像目录；Worker 的定时元数据任务同样落在镜像上
@@ -175,6 +178,17 @@ internal static class Program
             Log($"读取空间配置失败：{ex.Message}");
             return [];
         }
+    }
+
+    /// <summary>专题层模型解析状态变化时记一行日志（每次任务都会重读配置，避免刷屏）。</summary>
+    private static void LogLlmStatusOnce(KBEA.Core.Models.LlmModelResolution resolution)
+    {
+        var status = resolution.Model is { } model
+            ? $"可用：{model.Model}（{model.EndpointName}）"
+            : $"不可用：{resolution.Error}";
+        if (status == _lastLlmStatus) return;
+        _lastLlmStatus = status;
+        Log($"专题层模型{status}");
     }
 
     private static void Log(string message) => Services.WorkerLog.Write($"[{DateTime.Now:HH:mm:ss}] {message}");

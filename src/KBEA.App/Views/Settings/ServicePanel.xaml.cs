@@ -86,7 +86,7 @@ public partial class ServicePanel : UserControl
             }
             var dbPath = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KBEA", "metadata-jobs.db");
-            if (!AutoStartManager.Enable(workerPath, dbPath))
+            if (!AutoStartManager.Enable(workerPath, dbPath, WorkerClient.ActiveConfigPath))
             {
                 MessageBox.Show(Window.GetWindow(this), "写入注册表失败（权限不足）。", "服务与进程", MessageBoxButton.OK, MessageBoxImage.Warning);
                 autoStartCheck.IsChecked = false;
