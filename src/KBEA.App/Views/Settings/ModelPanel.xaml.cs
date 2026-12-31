@@ -510,7 +510,7 @@ public partial class ModelPanel : UserControl
             _endpoints.Add(new LlmEndpointConfig
             {
                 Name = $"模型 {_endpoints.Count + 1}",
-                Endpoint = "http://localhost:11434/v1",
+                Endpoint = string.Empty,
                 Model = string.Empty
             });
             RefreshEndpointList();

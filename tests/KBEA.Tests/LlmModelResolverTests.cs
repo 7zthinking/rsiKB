@@ -19,6 +19,28 @@ public class LlmModelResolverTests
         new() { Name = name, Endpoint = url, Token = "t", Model = model };
 
     [Fact]
+    public void NewConfiguration_DoesNotPrefillAnyModelDefaults()
+    {
+        var config = new AppConfiguration();
+
+        Assert.Empty(config.LlmEndpoints);
+        Assert.Equal(string.Empty, config.LlmModel);
+        Assert.Equal(string.Empty, config.DefaultModelRef);
+        Assert.False(LlmModelResolver.Resolve(config).Ok);
+    }
+
+    [Fact]
+    public void Migrate_WithoutLegacyModelDoesNotInventDefaultEndpoint()
+    {
+        var config = Config(Endpoint("A", "model-a"));
+
+        LlmModelResolver.Migrate(config);
+
+        Assert.Equal(string.Empty, config.DefaultModelRef);
+        Assert.False(LlmModelResolver.Resolve(config).Ok);
+    }
+
+    [Fact]
     public void Resolve_WithoutEndpointsFails()
     {
         var result = LlmModelResolver.Resolve(Config());

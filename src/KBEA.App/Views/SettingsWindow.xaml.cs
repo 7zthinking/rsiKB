@@ -52,10 +52,7 @@ public partial class SettingsWindow : Window
 
         DataContext = clone;
 
-        // 把 LlmEndpoints 同步到可观察集合供 DataGrid 使用；为空时预填本地 Ollama 默认端点
-        if (clone.LlmEndpoints.Count == 0)
-            clone.LlmEndpoints.Add(new LlmEndpointConfig { Name = "本地 Ollama", Endpoint = "http://localhost:11434/v1", Token = "" });
-        // 旧配置迁移：全局模型名落到端点行 + 推导默认模型引用（幂等）
+        // 把 LlmEndpoints 同步到可观察集合供列表使用；不预填任何默认端点，模型配置完全由用户填写并保存在本地配置
         KBEA.Core.Models.LlmModelResolver.Migrate(clone);
         foreach (var ep in clone.LlmEndpoints)
             LlmEndpoints.Add(ep);

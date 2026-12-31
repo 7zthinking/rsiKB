@@ -31,8 +31,9 @@ public sealed class AppConfiguration
     /// <summary>
     /// 旧字段：全局默认模型名。已被 <see cref="DefaultModelRef"/> + 端点行内的
     /// <see cref="LlmEndpointConfig.Model"/> 取代；仅在 <see cref="LlmModelResolver.Migrate"/> 迁移时读取。
+    /// 新建配置留空，不预置任何厂商 / 本地模型默认值。
     /// </summary>
-    public string LlmModel { get; set; } = "qwen3.5:4b";
+    public string LlmModel { get; set; } = string.Empty;
 
     /// <summary>
     /// 默认模型引用：指向 <see cref="LlmEndpoints"/> 中某一行的 <see cref="LlmEndpointConfig.Name"/>。

@@ -61,7 +61,11 @@ public static class LlmModelResolver
     /// <summary>
     /// 旧配置迁移：把全局 <see cref="AppConfiguration.LlmModel"/> 落到第一个端点行的
     /// <see cref="LlmEndpointConfig.Model"/>，并把它设为默认模型。
-    /// <para>幂等：已有 <see cref="AppConfiguration.DefaultModelRef"/> 或端点行已填模型名时不做任何事。</para>
+    /// <para>
+    /// 幂等：已有 <see cref="AppConfiguration.DefaultModelRef"/> 或端点行已填模型名时不做任何事。
+    /// 新建配置没有旧字段值（<see cref="AppConfiguration.LlmModel"/> 为空），此时不推导默认模型——
+    /// 是否设为默认由用户在「模型连接」里点「设为默认」决定，不替用户预填。
+    /// </para>
     /// </summary>
     public static void Migrate(AppConfiguration config)
     {
@@ -73,14 +77,14 @@ public static class LlmModelResolver
             // 只补空行：用户已经逐行配过模型名时不覆盖
             foreach (var endpoint in config.LlmEndpoints)
                 if (string.IsNullOrWhiteSpace(endpoint.Model)) endpoint.Model = legacy;
-        }
 
-        if (string.IsNullOrWhiteSpace(config.DefaultModelRef))
-        {
-            // 优先选第一个填了模型名的行；都没有就选第一行（后续解析会因缺模型名报错，提示用户去补）
-            var candidate = config.LlmEndpoints.FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Model))
-                            ?? config.LlmEndpoints[0];
-            config.DefaultModelRef = candidate.Name;
+            if (string.IsNullOrWhiteSpace(config.DefaultModelRef))
+            {
+                // 优先选第一个填了模型名的行；都没有就选第一行（后续解析会因缺模型名报错，提示用户去补）
+                var candidate = config.LlmEndpoints.FirstOrDefault(e => !string.IsNullOrWhiteSpace(e.Model))
+                                ?? config.LlmEndpoints[0];
+                config.DefaultModelRef = candidate.Name;
+            }
         }
 
         // 引用可能因改名/删除失效：清掉指向不存在端点的功能指定，避免「配了却没生效」的错觉
