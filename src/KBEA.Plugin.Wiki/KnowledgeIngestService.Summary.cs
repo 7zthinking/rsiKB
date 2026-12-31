@@ -99,6 +99,7 @@ public sealed partial class KnowledgeIngestService
                     entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
                 }
                 store.Save(entry);
+                SyncIndexEntry(spaceRoot, entry);
                 return SummaryRefreshResult.Ok(trimmed, "manual");
             }
         }
@@ -128,6 +129,7 @@ public sealed partial class KnowledgeIngestService
             entry.Properties.Remove("summary_rule_signature");
             entry.Properties["metadata_semantic_at"] = DateTimeOffset.Now.ToString("O");
             store.Save(entry);
+            SyncIndexEntry(spaceRoot, entry);
             return SummaryRefreshResult.Ok(entry.Properties["kb_summary"], "mechanical");
         }
 
@@ -167,7 +169,24 @@ public sealed partial class KnowledgeIngestService
         }
         entry.Generator = $"semantic+llm:{model.Model}";
         store.Save(entry);
+        SyncIndexEntry(spaceRoot, entry);
         return SummaryRefreshResult.Ok(cleaned, entry.Properties["summary_source"]);
+    }
+
+    /// <summary>
+    /// 单条摘要写回后同步检索投影（增量只更新这一条）：避免「刚更新了摘要但检索里搜不到」。
+    /// best-effort：索引同步失败不影响摘要保存，下次整理/检索会自动修复。
+    /// </summary>
+    private static void SyncIndexEntry(string spaceRoot, CatalogEntry entry)
+    {
+        try
+        {
+            new KnowledgeSearchService(Path.Combine(spaceRoot, ".7z")).UpdateEntries([entry]);
+        }
+        catch (Exception)
+        {
+            // 索引同步失败不阻断摘要保存
+        }
     }
 
     // ---------- 目录 ----------

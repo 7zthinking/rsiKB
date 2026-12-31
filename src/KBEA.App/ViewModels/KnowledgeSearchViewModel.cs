@@ -59,8 +59,11 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     public ObservableCollection<string> FacetChips { get; } = [];
     public ObservableCollection<string> Understanding { get; } = [];
 
-    // 逐条揭示队列：检索在后台线程完成，UI 线程按帧分批把命中放进 Hits，形成「结果流入」动画。
-    private readonly Queue<KnowledgeSearchService.SearchHit> _pendingHits = new();
+    // 逐条揭示队列：检索在后台线程流式产出，UI 线程按帧分批放进 Hits，形成「结果流入」动画。
+    // 队列按 (分数降序, 修改时间降序) 排序——后到的高分命中会先揭示并插入到列表前面。
+    private readonly List<KnowledgeSearchService.SearchHit> _pendingHits = [];
+    // 已入队/已展示命中的去重键（流式分批与跨空间批次可能重叠）
+    private readonly HashSet<string> _seenHitKeys = new(StringComparer.OrdinalIgnoreCase);
     private DispatcherTimer? _revealTimer;
     private bool _searchFinished;
     private int _totalCandidates;
@@ -119,6 +122,7 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     {
         _revealTimer?.Stop();
         _pendingHits.Clear();
+        _seenHitKeys.Clear();
         _searchFinished = false;
         Hits.Clear();
         FacetChips.Clear();
@@ -132,6 +136,21 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
         OnPropertyChanged(nameof(HasResult));
     }
 
+    /// <summary>并入查询理解（解析出的分面/关键词提示）；流式检索首个事件就会带过来。</summary>
+    public void ApplyQuery(QueryParser.ParsedQuery query)
+    {
+        foreach (var note in query.Notes)
+            if (!Understanding.Contains(note)) Understanding.Add(note);
+        if (query.RemainingText.Length > 0)
+        {
+            var chip = $"关键词：{query.RemainingText}";
+            if (!FacetChips.Contains(chip)) FacetChips.Add(chip);
+        }
+    }
+
+    /// <summary>更新候选总数（流式检索最终结果返回后由宿主写入，标题定稿用）。</summary>
+    public void SetCandidateCount(int count) => _totalCandidates = count;
+
     /// <summary>
     /// 追加一批检索命中（后台检索完一个空间/一次问答就调用一次）。命中先入队，
     /// 由 DispatcherTimer 在 UI 线程按帧揭示，避免一次性构造大量 SearchHitItem 卡界面。
@@ -139,22 +158,27 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     /// </summary>
     public void AppendBatch(KnowledgeSearchService.SearchOutcome outcome)
     {
-        foreach (var note in outcome.Query.Notes)
-            if (!Understanding.Contains(note)) Understanding.Add(note);
-        if (outcome.Query.RemainingText.Length > 0)
-        {
-            var chip = $"关键词：{outcome.Query.RemainingText}";
-            if (!FacetChips.Contains(chip)) FacetChips.Add(chip);
-        }
-
+        ApplyQuery(outcome.Query);
         _totalCandidates += outcome.TotalCandidates;
         AppendHits(outcome.Hits);
     }
 
-    /// <summary>把一批命中入队并启动动态揭示（团队共享命中也走同一条流入通道）。</summary>
+    /// <summary>
+    /// 把一批命中按名次入队并启动动态揭示（团队共享命中也走同一条流入通道）。
+    /// 队列按 (Score desc, Mtime desc) 有序插入：界面已经显示旧结果时，后到的更高分命中会插到前面。
+    /// </summary>
     public void AppendHits(IEnumerable<KnowledgeSearchService.SearchHit> hits)
     {
-        foreach (var hit in hits) _pendingHits.Enqueue(hit);
+        if (!IsSearching) return;
+        var added = false;
+        foreach (var hit in hits)
+        {
+            var key = HitKey(hit);
+            if (!_seenHitKeys.Add(key)) continue;
+            InsertPending(hit);
+            added = true;
+        }
+        if (!added) return;
         if (_revealTimer is null)
         {
             _revealTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -163,18 +187,65 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
         if (!_revealTimer.IsEnabled) _revealTimer.Start();
     }
 
+    private static string HitKey(KnowledgeSearchService.SearchHit hit) =>
+        hit.Hash + "\u0001" + hit.SpacePath + "\u0001" + hit.RelativePath;
+
+    private static int CompareRank(KnowledgeSearchService.SearchHit left, KnowledgeSearchService.SearchHit right)
+    {
+        var score = right.Score.CompareTo(left.Score);
+        if (score != 0) return score;
+        var mtime = right.Mtime.CompareTo(left.Mtime);
+        if (mtime != 0) return mtime;
+        return string.Compare(left.Hash, right.Hash, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void InsertPending(KnowledgeSearchService.SearchHit hit)
+    {
+        if (_pendingHits.Count == 0 || CompareRank(hit, _pendingHits[^1]) >= 0)
+        {
+            _pendingHits.Add(hit);
+            return;
+        }
+        var low = 0;
+        var high = _pendingHits.Count;
+        while (low < high)
+        {
+            var mid = (low + high) / 2;
+            if (CompareRank(hit, _pendingHits[mid]) < 0) high = mid;
+            else low = mid + 1;
+        }
+        _pendingHits.Insert(low, hit);
+    }
+
+    /// <summary>按名次把命中插入 Hits（后到的高分项插到列表前面）。</summary>
+    private void InsertHit(SearchHitItem item)
+    {
+        var low = 0;
+        var high = Hits.Count;
+        while (low < high)
+        {
+            var mid = (low + high) / 2;
+            if (CompareRank(item.Hit, Hits[mid].Hit) < 0) high = mid;
+            else low = mid + 1;
+        }
+        if (low == Hits.Count) Hits.Add(item);
+        else Hits.Insert(low, item);
+    }
+
     /// <summary>逐帧把队列里的命中揭示到列表，制造动态流入效果。</summary>
     private void RevealTick(object? sender, EventArgs e)
     {
-        // 每帧最多 6 条：既看得到流入过程，又不会拖慢整体呈现。
-        for (var i = 0; i < 6 && _pendingHits.Count > 0; i++)
+        // 每帧最多 6 条；积压很多时（大库兜底浏览）加快节奏，避免几千条要数秒才显示完
+        var perTick = _pendingHits.Count > 120 ? 24 : 6;
+        for (var i = 0; i < perTick && _pendingHits.Count > 0; i++)
         {
-            var hit = _pendingHits.Dequeue();
+            var hit = _pendingHits[0];
+            _pendingHits.RemoveAt(0);
             var item = new SearchHitItem(hit);
             item.BuildTags();
             var icon = IconResolver?.Invoke(hit);
             if (icon is { } value) item.ResolveIcon(value.Path);
-            Hits.Add(item);
+            InsertHit(item);
         }
         if (SelectedHit is null && Hits.Count > 0) SelectedHit = Hits[0];
         OnPropertyChanged(nameof(HasResult));
@@ -210,22 +281,24 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     {
         _revealTimer?.Stop();
         _pendingHits.Clear();
+        _seenHitKeys.Clear();
         Hits.Clear();
         FacetChips.Clear();
         Understanding.Clear();
 
-        foreach (var note in outcome.Query.Notes) Understanding.Add(note);
-        if (outcome.Query.RemainingText.Length > 0) FacetChips.Add($"关键词：{outcome.Query.RemainingText}");
+        ApplyQuery(outcome.Query);
 
         foreach (var hit in outcome.Hits)
         {
+            _seenHitKeys.Add(HitKey(hit));
             var item = new SearchHitItem(hit);
             item.BuildTags();
             var icon = IconResolver?.Invoke(hit);
             if (icon is { } value) item.ResolveIcon(value.Path);
-            Hits.Add(item);
+            InsertHit(item);
         }
 
+        _totalCandidates = outcome.TotalCandidates;
         ResultTitle = outcome.Hits.Count == 0
             ? "未找到匹配文件"
             : $"找到 {outcome.Hits.Count} 项（候选 {outcome.TotalCandidates} 项）";
@@ -239,6 +312,7 @@ public sealed partial class KnowledgeSearchViewModel : ObservableObject
     {
         _revealTimer?.Stop();
         _pendingHits.Clear();
+        _seenHitKeys.Clear();
         Hits.Clear();
         FacetChips.Clear();
         Understanding.Clear();

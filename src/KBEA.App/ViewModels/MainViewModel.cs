@@ -742,7 +742,23 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     /// <summary>在当前空间执行语义检索：规则解析分面 → 过滤 → 稀疏排序 → 版本簇展开。</summary>
     private async Task RunKnowledgeSearchAsync() => await RunKnowledgeSearchAsync(recordHistory: true);
 
-    /// <summary>执行语义检索；<paramref name="recordHistory"/> 为 false 表示历史恢复重放（位置已由标签入栈）。</summary>
+    /// <summary>当前进行中的语义检索取消源（导航离开/重新检索时取消旧检索）。</summary>
+    private CancellationTokenSource? _activeSearchCts;
+
+    /// <summary>取消当前进行中的检索（导航离开检索视图、重新检索前调用）。</summary>
+    private void CancelActiveSearch()
+    {
+        var cts = _activeSearchCts;
+        _activeSearchCts = null;
+        if (cts is null) return;
+        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+        cts.Dispose();
+    }
+
+    /// <summary>
+    /// 执行语义检索；<paramref name="recordHistory"/> 为 false 表示历史恢复重放（位置已由标签入栈）。
+    /// 本地检索在后台流式产出命中（边查边显示，后到的高分项插到列表前面），团队命中并行检索。
+    /// </summary>
     private async Task RunKnowledgeSearchAsync(bool recordHistory)
     {
         var tab = SelectedTab;
@@ -760,6 +776,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             return;
         }
 
+        CancellationTokenSource? cts = null;
         try
         {
             IsBusy = true;
@@ -774,7 +791,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
             OnPropertyChanged(nameof(IsEmptyView));
             OnPropertyChanged(nameof(IsBrowserChromeVisible));
 
-            // 索引检查、语义检索、团队命中合并全部在后台线程完成，UI 只负责展示。
+            // 索引检查在后台线程完成，UI 只负责展示。
             var hasCatalog = await Task.Run(() =>
                 Directory.Exists(catalogDirectory) && Directory.EnumerateFiles(catalogDirectory, "*.json").Any());
 
@@ -788,12 +805,56 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
                 return;
             }
 
+            CancelActiveSearch();
+            cts = new CancellationTokenSource();
+            _activeSearchCts = cts;
+            var searchCts = cts;
+            var dispatcher = Application.Current?.Dispatcher;
+
+            // 后台流式回调封送到 UI 线程：同步 Invoke 保证批次按顺序到达，
+            // 已取消/已被新检索替换的会话直接丢弃（避免旧结果混进新列表）。
+            void OnProgress(KnowledgeSearchService.SearchProgress progress)
+            {
+                if (searchCts.IsCancellationRequested) return;
+                void Apply()
+                {
+                    if (searchCts.IsCancellationRequested || !ReferenceEquals(_activeSearchCts, searchCts)) return;
+                    if (progress.Query is not null) KnowledgeSearch.ApplyQuery(progress.Query);
+                    if (progress.Hits.Count > 0) KnowledgeSearch.AppendHits(progress.Hits);
+                }
+                if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+                else dispatcher.Invoke(Apply);
+            }
+
             var service = new KnowledgeSearchService(metadataPath);
-            var (outcome, teamHits) = await Task.Run(() =>
-                (service.Search(query), _teamShare.BuildTeamHits(query)));
-            KnowledgeSearch.AppendBatch(outcome);
+            var options = new KnowledgeSearchService.SearchOptions { Query = query };
+            var localTask = Task.Run(() => service.Search(options, OnProgress, searchCts.Token), searchCts.Token);
+            var teamTask = Task.Run(() => _teamShare.BuildTeamHits(query), searchCts.Token);
+
+            KnowledgeSearchService.SearchOutcome outcome;
+            IReadOnlyList<KnowledgeSearchService.SearchHit> teamHits;
+            try
+            {
+                await Task.WhenAll(localTask, teamTask);
+                outcome = await localTask;
+                teamHits = await teamTask;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (searchCts.IsCancellationRequested || !ReferenceEquals(_activeSearchCts, searchCts)) return;
+            // 用户已清空/退出检索视图：不再把结果显示回去（保留其浏览状态）
+            if (!KnowledgeSearch.IsSearching) return;
+
+            KnowledgeSearch.SetCandidateCount(outcome.TotalCandidates);
             KnowledgeSearch.AppendHits(teamHits);
             KnowledgeSearch.FinishSearch();
+            _activeSearchCts = null;
+            cts.Dispose();
+            cts = null;
+
             if (teamHits.Count > 0)
                 GlobalStatus = $"本地命中之外，团队共享另有 {teamHits.Count} 项（点击取回预览）。";
             // 地址栏切到 search:// 协议并入历史（后退可回到检索结果）
@@ -806,11 +867,31 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
                 ? "未找到匹配文件。"
                 : $"语义检索命中 {outcome.Hits.Count} 项（候选 {outcome.TotalCandidates} 项）。";
         }
+        catch (OperationCanceledException)
+        {
+            // 检索被新检索/导航取消：不提示错误
+        }
         catch (Exception ex)
         {
             _dialogs.Info($"检索失败：{ex.Message}");
         }
-        finally { IsBusy = false; }
+        finally
+        {
+            if (cts is not null)
+            {
+                // 只有当前检索仍持有活跃取消源时才收起忙碌态；已被新检索接手则让新检索继续持有
+                if (ReferenceEquals(_activeSearchCts, cts))
+                {
+                    _activeSearchCts = null;
+                    IsBusy = false;
+                }
+                cts.Dispose();
+            }
+            else if (_activeSearchCts is null)
+            {
+                IsBusy = false;
+            }
+        }
     }
 
     /// <summary>打开知识索引构建面板：只显示当前打开标签对应的工作空间。</summary>
@@ -901,6 +982,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     public void ExitSearchIfActive()
     {
         if (!KnowledgeSearch.IsSearching) return;
+        CancelActiveSearch();
         KnowledgeSearch.Reset(); // IsSearching 变更会经构造器转发器刷新视图属性
         SelectedTab?.ExitSearchLocation();
     }
@@ -913,6 +995,7 @@ public sealed class MainViewModel : ObservableObject, IShellContext, IDisposable
     {
         if (sender is MountTabViewModel tab && !ReferenceEquals(SelectedTab, tab)) return;
         if (!KnowledgeSearch.IsSearching) return;
+        CancelActiveSearch();
         KnowledgeSearch.Reset();
         OnPropertyChanged(nameof(IsSearchView));
         OnPropertyChanged(nameof(IsBrowserView));

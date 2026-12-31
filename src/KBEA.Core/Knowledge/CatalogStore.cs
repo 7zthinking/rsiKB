@@ -157,15 +157,24 @@ public sealed class CatalogStore
     }
 
     /// <summary>删除不再存在的文件对应的 catalog 记录，返回删除数量。</summary>
-    public int RemoveStale(IReadOnlySet<string> liveHashes)
+    public int RemoveStale(IReadOnlySet<string> liveHashes) => RemoveStaleWithHashes(liveHashes).Count;
+
+    /// <summary>
+    /// 删除不再存在的文件对应的 catalog 记录，返回被删除的 hash 列表（供检索索引增量同步）。
+    /// </summary>
+    public IReadOnlyList<string> RemoveStaleWithHashes(IReadOnlySet<string> liveHashes)
     {
-        if (!Directory.Exists(CatalogDirectory)) return 0;
-        var removed = 0;
+        var removed = new List<string>();
+        if (!Directory.Exists(CatalogDirectory)) return removed;
         foreach (var file in Directory.EnumerateFiles(CatalogDirectory, "*.json"))
         {
             var hash = Path.GetFileNameWithoutExtension(file);
             if (liveHashes.Contains(hash)) continue;
-            try { File.Delete(file); removed++; }
+            try
+            {
+                File.Delete(file);
+                removed.Add(hash);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         return removed;

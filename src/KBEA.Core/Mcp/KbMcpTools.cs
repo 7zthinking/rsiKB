@@ -242,7 +242,8 @@ public static class KbMcpTools
             var expandVersions = GetBool(args, "expand_versions") ?? true;
 
             var options = BuildSearchOptions(args, query, limit, offset, allowFallback, expandVersions);
-            var service = new KnowledgeSearchService(MetadataPath(space), () => CachedEntries(MetadataPath(space)));
+            // 检索完全走 meta.db（SQLite），不再依赖 catalog JSON 内存缓存
+            var service = new KnowledgeSearchService(MetadataPath(space));
             var outcome = service.Search(options);
 
             return Task.FromResult<object?>(new

@@ -150,8 +150,9 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         }
         progress?.Report($"索引写入完成：{written} 条");
 
-        // 清理已删除文件的记录
-        report.Removed = store.RemoveStale(liveHashes);
+        // 清理已删除文件的记录（同时记录被删 hash，供检索索引增量删除）
+        var removedHashes = store.RemoveStaleWithHashes(liveHashes);
+        report.Removed = removedHashes.Count;
 
         // 清理孤儿描述文件（catalog 已无对应记录）
         report.RemovedDescribes = store.RemoveStaleDescribes(liveHashes);
@@ -160,11 +161,13 @@ public sealed partial class KnowledgeIngestService : IWikiOperations
         // 放在文件之后，目录的子项清单才能读到本轮刚产出的文件标签与语义摘要。
         report.Directories = ProcessDirectories(root, manifest, kind, existing, entries, progress, layerProgress, cancellationToken);
 
-        // 重建查询投影
-        layerProgress?.Report(new LayerProgress("重建检索索引", 0, 1));
+        // 增量同步检索投影：只重写内容指纹变化的条目（新增/摘要更新/标签变化），未变条目不碰；
+        // 累计变更达到阈值时 SyncIndex 内部自动执行 FTS5 optimize（持续优化，不再每次全量重建 + VACUUM）。
+        layerProgress?.Report(new LayerProgress("更新检索索引", 0, 1));
         var search = new KnowledgeSearchService(metadataPath);
-        search.RebuildIndex();
-        layerProgress?.Report(new LayerProgress("重建检索索引", 1, 1));
+        var sync = search.SyncIndex(entries, removedHashes, cancellationToken);
+        layerProgress?.Report(new LayerProgress(
+            sync.Rebuilt ? "检索索引已重建" : $"检索索引已更新：新增 {sync.Added} / 更新 {sync.Updated} / 移除 {sync.Removed}", 1, 1));
 
         manifest.LastIngestAt = DateTimeOffset.Now;
         store.SaveManifest(manifest);
